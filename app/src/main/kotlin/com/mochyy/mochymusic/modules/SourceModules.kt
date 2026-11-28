@@ -18,6 +18,7 @@ import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.module.applemusic.AppleMusicModule
 import com.mochyy.mochymusic.module.jiosaavn.JioSaavnModule
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.modules.web.WebModule
 import com.mochyy.mochymusic.utils.DataSaver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -125,7 +126,8 @@ class SourceModules @Inject constructor(
     }
 
     /** whether [id] can give a download: youtube always, since downloads have always fallen back to it, a module when on and signed in */
-    fun isUsableForDownload(id: String): Boolean = id == YouTubeId || isUsable(id)
+    fun isUsableForDownload(id: String): Boolean = id == YouTubeId ||
+        (isUsable(id) && (module(id) as? WebModule)?.downloadsAllowed != false)
 
     fun nameOf(id: String): String = if (id == YouTubeId) "YouTube Music" else module(id)?.info?.name ?: id
 

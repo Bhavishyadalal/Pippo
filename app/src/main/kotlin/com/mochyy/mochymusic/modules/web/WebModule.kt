@@ -115,6 +115,12 @@ internal class WebModule(
     private fun option(id: String, label: Int, detail: Int) = StreamOption(id, resources.getString(label), resources.getString(detail))
 
     private lateinit var host: ModuleHost
+    // Scope the checked policy to this endpoint and installed manifest revision.
+    private val downloadPolicyKey = "downloads_allowed:${base.hashCode()}:${manifest.version}:${manifest.downloadsAllowed}"
+    @Volatile
+    var downloadsAllowed: Boolean = manifest.downloadsAllowed
+        private set
+
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private data class LookupKey(val track: TrackQuery, val tier: String, val atmos: Boolean)
     private data class DirectStream(val url: String, val fetchedAt: Long)
@@ -130,6 +136,12 @@ internal class WebModule(
 
     override fun attach(host: ModuleHost) {
         this.host = host
+        downloadsAllowed = host.storage.get(downloadPolicyKey)?.toBooleanStrictOrNull() ?: manifest.downloadsAllowed
+    }
+
+    internal fun useInstalledDownloadPolicy() {
+        host.storage.set(downloadPolicyKey, null)
+        downloadsAllowed = manifest.downloadsAllowed
     }
 
     override fun accountState(): AccountState {
@@ -141,6 +153,12 @@ internal class WebModule(
     override suspend fun verifyAccount(): AccountState {
         val response = runCatching { host.http(HttpRequest("$base/manifest.json", headers = headers)) }.getOrNull()
         return if (response?.ok == true) {
+            WebModuleManifest.parse(response.text)
+                ?.takeIf { WebModuleManifest.idFor(base, it) == info.id }
+                ?.let { checked ->
+                    host.storage.set(downloadPolicyKey, checked.downloadsAllowed.toString())
+                    downloadsAllowed = checked.downloadsAllowed
+                }
             host.storage.set("unreachable", null)
             AccountState.SignedIn("$NO_ACCOUNT_LABEL · $siteName answers")
         } else {

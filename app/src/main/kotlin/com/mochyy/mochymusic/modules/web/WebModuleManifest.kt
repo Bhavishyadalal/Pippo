@@ -41,7 +41,12 @@ internal data class WebModuleManifest(
     val pages: JsonElement? = null,
     val actions: JsonElement? = null,
     val glass: JsonElement? = null,
+    val allowDownloads: JsonElement? = null,
 ) {
+    /** An omitted flag preserves support for older modules. */
+    val downloadsAllowed: Boolean
+        get() = allowDownloads.queryValue()?.trim()?.lowercase() !in setOf("0", "false")
+
     @Serializable
     data class Setting(
         val key: String = "",

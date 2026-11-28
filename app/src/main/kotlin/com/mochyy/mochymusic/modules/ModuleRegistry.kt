@@ -100,6 +100,7 @@ data class ModuleEntry(
     val checkedAt: Long? = null,
     /** the name of a look above this one that takes some of what it brings, null when nothing of it is covered */
     val coveredBy: String? = null,
+    val downloadsAllowed: Boolean = true,
 ) {
     val id: String get() = module.info.id
 
@@ -230,6 +231,7 @@ class ModuleRegistry @Inject constructor(
                 source = updates.source(id),
                 update = updates.update(id),
                 checkedAt = updates.checkedAt(id),
+                downloadsAllowed = (module as? WebModule)?.downloadsAllowed ?: true,
             )
         }.sortedBy { entry -> order.indexOf(entry.id).let { if (it < 0) Int.MAX_VALUE else it } }
         // the looks that are on, highest first: where two bring the same setting, player, font or glass, the higher one wins
@@ -457,6 +459,7 @@ class ModuleRegistry @Inject constructor(
             }
             if (!prefs.contains("added_$id")) prefs.edit { putLong("added_$id", System.currentTimeMillis()) }
             module.attach(hostFor(module))
+            if (module is WebModule) module.useInstalledDownloadPolicy()
             handValues(module)
             loaded = modules.filter { it.first.info.id != id } + (module to origin)
         }

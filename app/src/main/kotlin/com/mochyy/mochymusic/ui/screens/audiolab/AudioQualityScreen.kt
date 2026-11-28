@@ -107,7 +107,11 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
     // a module that's switched off isn't part of this page at all, only youtube and the modules that are on show up
     val shownModules = entries.filter { it.enabled && it.adds(ModuleFeature.AudioSource) }
     val shownOrder = order.filter { id -> id == SourceModules.YouTubeId || shownModules.any { it.id == id } }
-    val shownDownloadOrder = downloadOrder.filter { id -> id == SourceModules.YouTubeId || shownModules.any { it.id == id } }
+    val shownDownloadOrder = downloadOrder.filter { id ->
+        id == SourceModules.YouTubeId ||
+            (SourceModules.supportsDownloadQuality(id, downloadQuality) &&
+                shownModules.any { it.id == id && it.downloadsAllowed })
+    }
     val subtitle = when {
         shownModules.any { usable(it.id) } -> stringResource(R.string.aq_automatic_provider)
         youTubeOn -> {

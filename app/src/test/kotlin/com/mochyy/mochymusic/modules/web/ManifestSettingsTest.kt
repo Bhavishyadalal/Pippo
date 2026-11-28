@@ -107,6 +107,18 @@ class ManifestSettingsTest {
     }
 
     @Test
+    fun downloadPolicyAcceptsAddonFlagsAndKeepsOlderManifestsCompatible() {
+        fun allows(flag: String) = manifest("""{"id":"example","allowDownloads":$flag}""").downloadsAllowed
+        for (flag in listOf("0", "false", "\"0\"", "\"FALSE\"")) {
+            assertFalse(flag, allows(flag))
+        }
+        for (flag in listOf("1", "true", "\"1\"", "\"true\"", "null", "{}")) {
+            assertTrue(flag, allows(flag))
+        }
+        assertTrue(manifest("""{"id":"example"}""").downloadsAllowed)
+    }
+
+    @Test
     fun metadataIsAResource() {
         val facts = manifest("""{ "id": "facts", "resources": ["metadata"] }""")
         assertTrue(facts.hasMetadata)
