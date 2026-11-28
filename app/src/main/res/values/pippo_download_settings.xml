@@ -16,14 +16,15 @@
     <string name="download_settings_medium_detail">Standard quality with smaller files</string>
     <string name="download_settings_low_detail">Smallest files for limited storage</string>
     <string name="download_settings_app_storage">Pippo storage</string>
-    <string name="download_settings_default_folder_note">Choose a folder to also save downloads as audio files you can open in Files.</string>
-    <string name="download_settings_folder_note">Completed downloads are saved as audio files in this folder. Pippo keeps an offline copy for playback.</string>
+    <string name="download_settings_default_folder_note">Downloads are saved in Pippo. Choose a folder to save new downloads directly as audio files you can open in Files.</string>
+    <string name="download_settings_folder_note">New downloads are saved directly in this folder. Pippo plays these files offline from here. Changing the folder only affects new downloads.</string>
     <string name="download_settings_change_folder">Change folder</string>
     <string name="download_settings_choose_folder">Choose folder</string>
     <string name="download_settings_use_app_storage">Save only in Pippo</string>
-    <string name="download_settings_copy_existing">Copy existing downloads</string>
+    <string name="download_settings_copy_existing">Copy older app downloads</string>
     <string name="download_settings_copy_progress">Saving audio files…</string>
-    <string name="download_settings_copy_error">Some files could not be saved. Check folder access and tap Copy existing downloads to retry.</string>
+    <string name="download_settings_copy_error">Some files could not be saved. Check folder access and tap Copy older app downloads to retry.</string>
+    <string name="download_settings_save_error">A download could not be saved. Check folder access and free space, then retry the download.</string>
     <string name="download_settings_folder_error">Pippo needs permission to read and write in this folder. Choose it again or select another folder.</string>
     <string name="download_settings_picked_folder">Selected folder</string>
 </resources>

@@ -1,0 +1,336 @@
+package com.mochyy.mochymusic.playback
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.Log
+import androidx.core.net.toUri
+import androidx.media3.common.C
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.Downloader
+import com.mochyy.mochymusic.utils.DocumentTree
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+
+/** Tracks documents owned by Pippo. Only their addresses and sizes are held in app storage. */
+internal class FolderDownloads(private val context: Context) {
+    private val resolver = context.contentResolver
+    private val prefs = context.getSharedPreferences("folder_download_documents", Context.MODE_PRIVATE)
+
+    data class Saved(val uri: Uri, val length: Long, val extension: String)
+
+    // A storage failure needs user action. Media3 only automatically retries IOExceptions.
+    class StorageFailure(cause: Exception) : Exception(cause.message, cause)
+
+    private class TransferFailure(cause: IOException) : Exception(cause.message, cause)
+
+    private data class Document(
+        val tree: Uri,
+        val uri: Uri?,
+        val name: String,
+        val extension: String,
+        val length: Long = 0,
+    )
+
+    private fun document(id: String): Document? = prefs.getString(id, null)?.let { raw ->
+        val record = JSONObject(raw)
+        Document(
+            record.getString("tree").toUri(), record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
+            record.getString("name"),
+            record.getString("extension"), record.getLong("length"),
+        )
+    }
+
+    private fun save(id: String, doc: Document) {
+        val record = JSONObject()
+            .put("tree", doc.tree.toString()).put("uri", doc.uri?.toString().orEmpty()).put("name", doc.name)
+            .put("extension", doc.extension).put("length", doc.length)
+        if (!prefs.edit().putString(id, record.toString()).commit()) throw IOException("Couldn't record the download file")
+    }
+
+    fun saved(id: String): Saved? {
+        val doc = document(id)?.takeIf { it.length > 0 } ?: return null
+        val uri = doc.uri ?: return null
+        val size = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+        }.getOrNull() ?: return null
+        return Saved(uri, doc.length, doc.extension).takeIf { size < 0 || size == doc.length }
+    }
+
+    fun hasDocument(id: String): Boolean = prefs.contains(id)
+
+    fun isDirectTransfer(id: String): Boolean =
+        hasDocument(id) || !prefs.getString("destination:$id", null).isNullOrEmpty()
+
+    fun canRepair(id: String): Boolean {
+        val doc = document(id) ?: return true
+        return hasFolderAccess(doc.tree)
+    }
+
+    private fun hasFolderAccess(tree: Uri): Boolean =
+        resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }
+
+    fun clearDestination(id: String) {
+        prefs.edit().remove("destination:$id").apply()
+    }
+
+    private fun destinationFor(id: String, choose: () -> Uri?): Uri? {
+        val key = "destination:$id"
+        prefs.getString(key, null)?.let { return it.takeIf(String::isNotEmpty)?.toUri() }
+        val tree = choose()
+        if (!prefs.edit().putString(key, tree?.toString().orEmpty()).commit()) {
+            throw IOException("Couldn't record the download destination")
+        }
+        return tree
+    }
+
+    private fun delete(id: String) {
+        val doc = document(id) ?: return
+        // Querying explicitly distinguishes a deleted document from a folder we can no longer access.
+        val tree = DocumentTree(resolver, doc.tree)
+        val uri = doc.uri
+        val exists = uri != null && runCatching {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+                ?.use { it.moveToFirst() } == true
+        }.getOrDefault(false)
+        val owned = when {
+            exists -> uri
+            doc.length > 0 -> tree.findDocument(doc.name)?.takeIf { it == doc.uri }
+            else -> tree.findDocument(doc.name) ?: tree.findDocument("${doc.name}.partial")
+        }
+        if (owned != null && !DocumentsContract.deleteDocument(resolver, owned)) {
+            throw IOException("Couldn't remove the download from its folder")
+        }
+        if (!prefs.edit().remove(id).commit()) throw IOException("Couldn't update the download record")
+    }
+
+    fun downloader(
+        request: DownloadRequest,
+        cached: Downloader,
+        sourceFactory: DataSource.Factory,
+        destination: () -> Uri?,
+        clearStream: () -> Unit,
+    ): Downloader = object : Downloader {
+        @Volatile private var cancelled = false
+        private var furthestByte = 0L
+        private var attempts = 0
+
+        override fun download(progressListener: Downloader.ProgressListener?) {
+            checkActive()
+            // A completed document can survive a process stop before Media3 committed its state.
+            val previous = document(request.id)
+            val tree = previous?.tree ?: storage { destinationFor(request.id, destination) }
+            if (tree == null) {
+                cached.download(progressListener)
+                return
+            }
+            try {
+                storage {
+                    if (!hasFolderAccess(tree)) throw IOException("Pippo no longer has access to the chosen download folder")
+                }
+                saved(request.id)?.let {
+                    progressListener?.onProgress(it.length, it.length, 100f)
+                    return
+                }
+                storage { delete(request.id) }
+                attempts++
+                val progress = Downloader.ProgressListener { length, bytes, percent ->
+                    // Media3 resets retries when bytes advance. A retry starts at zero, so report
+                    // only new progress until it passes the point the previous attempt reached.
+                    if (bytes >= furthestByte || percent == 100f) {
+                        furthestByte = bytes
+                        progressListener?.onProgress(length, bytes, percent)
+                    }
+                }
+                write(request, tree, sourceFactory, progress, ::checkActive)
+            } catch (error: Exception) {
+                if (document(request.id)?.length == 0L) {
+                    runCatching { delete(request.id) }
+                        .onFailure { Log.w("FolderDownloads", "Couldn't clean up an incomplete file", it) }
+                }
+                checkActive()
+                if (error is IOException) {
+                    clearStream()
+                    // Each direct retry starts from zero. Cap attempts even if Media3 sees progress.
+                    if (attempts >= MaxAttempts) throw TransferFailure(error)
+                }
+                throw error
+            }
+        }
+
+        private fun checkActive() {
+            if (cancelled || Thread.currentThread().isInterrupted) throw InterruptedException()
+        }
+
+        override fun cancel() {
+            cancelled = true
+            cached.cancel()
+        }
+
+        override fun remove() {
+            try {
+                delete(request.id)
+            } finally {
+                clearDestination(request.id)
+                cached.remove()
+            }
+        }
+    }
+
+    private inline fun <T> storage(action: () -> T): T = try {
+        action()
+    } catch (interrupted: InterruptedException) {
+        throw interrupted
+    } catch (error: Exception) {
+        throw StorageFailure(error)
+    }
+
+    private fun write(
+        request: DownloadRequest,
+        tree: Uri,
+        sourceFactory: DataSource.Factory,
+        listener: Downloader.ProgressListener?,
+        checkActive: () -> Unit,
+    ) {
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val source = sourceFactory.createDataSource()
+        try {
+            val spec = DataSpec.Builder().setUri(request.uri).setKey(request.customCacheKey ?: request.id).build()
+            val length = source.open(spec)
+            checkActive()
+            val mime = source.responseHeaders.entries
+                .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                ?.value?.firstOrNull()?.substringBefore(';')?.trim()?.lowercase()
+            if (mime?.startsWith("text/") == true || mime == "application/json" ||
+                mime == "application/vnd.apple.mpegurl" || mime == "application/x-mpegurl" || mime == "application/dash+xml"
+            ) {
+                throw IOException("The provider did not send an audio file")
+            }
+            val input = BufferedInputStream(object : InputStream() {
+                private val singleByte = ByteArray(1)
+                override fun read(): Int = if (read(singleByte, 0, 1) < 0) -1 else singleByte[0].toInt() and 0xff
+                override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
+                    checkActive()
+                    return source.read(buffer, offset, count)
+                }
+            }, 64 * 1024)
+            val header = ByteArray(64)
+            input.mark(header.size)
+            var read = 0
+            while (read < header.size) {
+                val count = input.read(header, read, header.size - read)
+                if (count < 0) break
+                read += count
+            }
+            input.reset()
+            if (read == 0) throw IOException("The provider sent an empty audio file")
+            val extension = downloadAudioExtension(header, read)
+            val title = DocumentTree.safeName(request.data.decodeToString(), "Song")
+            val name = "$title [${UUID.randomUUID().toString().take(12)}].$extension"
+            val planned = Document(tree, null, name, extension)
+            val staged = storage {
+                // Record the name before creation so an interrupted write can always be cleaned up.
+                save(request.id, planned)
+                val uri = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", "$name.partial")
+                    ?: throw IOException("Couldn't create the download in the chosen folder")
+                save(request.id, planned.copy(uri = uri))
+                uri
+            }
+            var written = 0L
+            val output = storage {
+                resolver.openOutputStream(staged, "wt") ?: throw IOException("Couldn't open the download file")
+            }
+            val stream = output.buffered(64 * 1024)
+            var transferFailure: Throwable? = null
+            try {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    written += count
+                    if (length >= 0 && written > length) throw IOException("The provider sent more bytes than expected")
+                    storage { stream.write(buffer, 0, count) }
+                    val progress = if (length > 0) {
+                        (written * 100.0 / length).toFloat().coerceAtMost(99f)
+                    } else C.PERCENTAGE_UNSET.toFloat()
+                    listener?.onProgress(length, written, progress)
+                }
+            } catch (error: Throwable) {
+                transferFailure = error
+                throw error
+            } finally {
+                if (transferFailure == null) storage { stream.close() }
+                else runCatching { stream.close() }
+            }
+            if (length >= 0 && written != length) throw IOException("The download ended before the entire file arrived")
+            checkActive()
+            storage {
+                val uri = DocumentsContract.renameDocument(resolver, staged, name)
+                    ?: throw IOException("This folder couldn't publish the completed download")
+                save(request.id, planned.copy(uri = uri, length = written))
+            }
+            listener?.onProgress(written, written, 100f)
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+
+    private companion object {
+        const val MaxAttempts = 4
+    }
+}
+
+internal fun downloadAudioExtension(head: ByteArray, read: Int): String {
+    if (read < 4) return "m4a"
+    fun at(offset: Int, text: String) = text.indices.all { head[offset + it] == text[it].code.toByte() }
+    return when {
+        at(0, "fLaC") -> "flac"
+        at(0, "OggS") -> if (read >= 36 && (28..read - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
+        at(0, "ADIF") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xF6) == 0xF0) -> "aac"
+        at(0, "ID3") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3"
+        at(0, "RIFF") -> "wav"
+        head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> "webm"
+        else -> "m4a"
+    }
+}
+
+/** Keeps content-provider reads out of both audio caches and preserves scheme-less cache requests. */
+internal class DownloadPlaybackDataSource(
+    private val content: DataSource,
+    private val cached: DataSource,
+) : DataSource {
+    private var active: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        content.addTransferListener(transferListener)
+        cached.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        check(active == null)
+        val source = if (dataSpec.uri.scheme == "content") content else cached
+        active = source
+        return source.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        checkNotNull(active).read(buffer, offset, length)
+
+    override fun getUri(): Uri? = active?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = active?.responseHeaders.orEmpty()
+
+    override fun close() {
+        try {
+            active?.close()
+        } finally {
+            active = null
+        }
+    }
+}

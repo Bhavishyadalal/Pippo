@@ -12,10 +12,13 @@ import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.media3.database.DatabaseProvider
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
@@ -143,6 +146,8 @@ constructor(
     internal val losslessFailures = unavailableLossless.asStateFlow()
     private val _providerFailures = MutableStateFlow<Map<String, Pair<String, DownloadQuality>>>(emptyMap())
     internal val providerFailures = _providerFailures.asStateFlow()
+    private val _folderFailures = MutableStateFlow<Set<String>>(emptySet())
+    internal val folderFailures = _folderFailures.asStateFlow()
 
     private val _batch = MutableStateFlow(TransferBatch())
 
@@ -176,6 +181,7 @@ constructor(
             ),
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
+            if (OfflineMode.isOn) throw com.music.innertube.OfflineModeException()
             val selection = selections.getOrPut(mediaId) {
                 val prefs = runBlocking(Dispatchers.IO) { context.dataStore.data.first() }
                 DownloadSelection(
@@ -279,6 +285,18 @@ constructor(
                 .withRequestHeaders(dataSpec.httpRequestHeaders + playbackData.streamHeaders)
         }
 
+    private val folderDownloads = FolderDownloads(context)
+
+    internal fun folderDownload(id: String): FolderDownloads.Saved? =
+        if (downloads.value[id]?.state == Download.STATE_COMPLETED) folderDownloads.saved(id) else null
+
+    internal fun isFolderDownload(id: String): Boolean = folderDownloads.hasDocument(id)
+
+    private val cachedDownloadFactory = DefaultDownloaderFactory(
+        CacheDataSource.Factory().setCache(downloadCache).setUpstreamDataSourceFactory(dataSourceFactory),
+        Executor(Runnable::run),
+    )
+
     val downloadNotificationHelper =
         DownloadNotificationHelper(context, ExoDownloadService.CHANNEL_ID)
 
@@ -286,11 +304,22 @@ constructor(
     val downloadManager: DownloadManager =
         DownloadManager(
             context,
-            databaseProvider,
-            downloadCache,
-            dataSourceFactory,
-            Executor(Runnable::run)
-        ).apply {
+            DefaultDownloadIndex(databaseProvider),
+        ) { request ->
+            folderDownloads.downloader(
+                request,
+                cachedDownloadFactory.createDownloader(request),
+                dataSourceFactory,
+                destination = {
+                    val folder = runBlocking(Dispatchers.IO) { context.dataStore.data.first()[DownloadFolderKey] }
+                    folder?.takeIf(String::isNotBlank)?.toUri()?.also {
+                        // This request will use a complete file from byte zero in the chosen folder.
+                        downloadCache.removeResource(request.customCacheKey ?: request.id)
+                    }
+                },
+                clearStream = { forgetStream(request.id) },
+            )
+        }.apply {
             maxParallelDownloads = 3
             addListener(
                 object : DownloadManager.Listener {
@@ -303,19 +332,21 @@ constructor(
                         if (download.state != Download.STATE_REMOVING) pendingDownloadRequests.remove(id)
                         downloads.update { it + (id to download) }
                         val causes = generateSequence<Throwable>(finalException) { it.cause }
+                        val folderFailed = download.state == Download.STATE_FAILED && causes.any { it is FolderDownloads.StorageFailure }
+                        _folderFailures.update { if (folderFailed) it + id else it - id }
                         val providerFailure = causes.filterIsInstance<SelectedDownloadUnavailable>().firstOrNull()
                             ?.takeIf { download.state == Download.STATE_FAILED }
                         val losslessFailed = download.state == Download.STATE_FAILED &&
                             (providerFailure?.quality == DownloadQuality.LOSSLESS || causes.any { it is NoLosslessDownload })
                         unavailableLossless.update { if (losslessFailed) it + id else it - id }
-                        val failedSelection = if (download.state == Download.STATE_FAILED && finalException != null) {
+                        val failedSelection = if (download.state == Download.STATE_FAILED && finalException != null && !folderFailed) {
                             selections[id]?.let { selection -> selection.providerId?.let { it to selection.quality } }
                                 ?: providerFailure?.let { it.providerId to it.quality }
                         } else null
                         _providerFailures.update { failures ->
                             when {
                                 failedSelection != null -> failures + (id to failedSelection)
-                                download.state == Download.STATE_FAILED -> failures
+                                download.state == Download.STATE_FAILED && !folderFailed -> failures
                                 else -> failures - id
                             }
                         }
@@ -335,6 +366,8 @@ constructor(
                                     Download.STATE_FAILED -> {
                                         database.updateDownloadedInfo(id, false, null)
                                         forgetStream(id)
+                                        if (folderFailed) failedProviders.remove(id)
+                                        folderDownloads.clearDestination(id)
                                         selections.remove(id)
                                         // Release builds keep this log so a failure has a diagnostic reason.
                                         android.util.Log.w(LOG_TAG, "Download of $id failed", finalException)
@@ -345,14 +378,7 @@ constructor(
                                 }
                                 download.state == Download.STATE_COMPLETED
                             }
-                            if (completed) {
-                                runCatching {
-                                    context.dataStore.data.first()[DownloadFolderKey]?.let { folder ->
-                                        DownloadFolderWorker.enqueue(context, id, folder)
-                                    }
-                                }.onFailure { android.util.Log.w(LOG_TAG, "Couldn't schedule folder copy of $id", it) }
-                                saveLyrics(id)
-                            }
+                            if (completed) saveLyrics(id)
                         }
                     }
 
@@ -362,6 +388,7 @@ constructor(
                         downloads.update { it - id }
                         unavailableLossless.update { it - id }
                         _providerFailures.update { it - id }
+                        _folderFailures.update { it - id }
                         songUrlCache.remove(id)
                         moduleDownloads.remove(id)
                         failedProviders.remove(id)
@@ -446,6 +473,8 @@ constructor(
     }
 
     private fun rememberDownloadStream(mediaId: String, identity: String, position: Long) {
+        // Folder transfers retry from the first byte and never write spans to this cache.
+        if (folderDownloads.isDirectTransfer(mediaId)) return
         val previous = downloadCache.getContentMetadata(mediaId).get(streamIdentityKey, "")
         val hasPartialBytes = position > 0L || downloadCache.getCachedSpans(mediaId).any { it.isCached }
         if (hasPartialBytes && previous != identity) {
@@ -544,12 +573,14 @@ constructor(
      */
     private suspend fun recordDownloadedLength(download: Download) {
         val key = download.request.customCacheKey ?: download.request.uri.toString()
+        val folderFile = folderDownload(download.request.id)
         val metadataLength = ContentMetadata.getContentLength(downloadCache.getContentMetadata(key))
-        val length = download.contentLength.takeIf { it > 0 }
+        val length = folderFile?.length
+            ?: download.contentLength.takeIf { it > 0 }
             ?: metadataLength.takeIf { it > 0 }
             ?: download.bytesDownloaded.takeIf { it > 0 }
             ?: return
-        if (metadataLength <= 0 && downloadCache.isCached(key, 0, length)) {
+        if (folderFile == null && metadataLength <= 0 && downloadCache.isCached(key, 0, length)) {
             runCatching {
                 val metadata = ContentMetadataMutations.setContentLength(ContentMetadataMutations(), length)
                 downloadCache.applyContentMetadataMutations(key, metadata)
@@ -673,7 +704,9 @@ constructor(
 
     internal fun needsPlaylistRepair(download: Download?): Boolean = when (download?.state) {
         null, Download.STATE_FAILED -> true
-        Download.STATE_COMPLETED -> {
+        Download.STATE_COMPLETED -> if (isFolderDownload(download.request.id)) {
+            folderDownloads.canRepair(download.request.id) && folderDownload(download.request.id) == null
+        } else {
             val cacheKey = download.request.customCacheKey ?: download.request.uri.toString()
             val length = download.contentLength.takeIf { it > 0 }
                 ?: ContentMetadata.getContentLength(downloadCache.getContentMetadata(cacheKey)).takeIf { it > 0 }

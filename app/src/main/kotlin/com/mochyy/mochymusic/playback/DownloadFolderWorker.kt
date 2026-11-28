@@ -24,7 +24,7 @@ interface DownloadFolderEntryPoint {
     fun downloadExporter(): DownloadExporter
 }
 
-/** Copies offline audio to Files after Media3 finishes writing it. Work survives app restarts. */
+/** Copies older app-storage downloads to Files on request. Work survives app restarts. */
 class DownloadFolderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val id = inputData.getString(MediaId) ?: return@withContext Result.failure()

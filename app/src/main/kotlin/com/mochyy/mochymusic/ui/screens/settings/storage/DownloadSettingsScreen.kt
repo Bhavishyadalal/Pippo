@@ -105,6 +105,7 @@ fun DownloadSettingsScreen(
     val entries by modules.entries.collectAsState()
     val saved by storage.downloads.collectAsState()
     val providerFailures by storage.downloadProviderFailures.collectAsState()
+    val folderFailures by storage.downloadFolderFailures.collectAsState()
     val menu = LocalMenuState.current
     val automatic = stringResource(R.string.download_settings_automatic)
 
@@ -220,6 +221,10 @@ fun DownloadSettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 DownloadSettingNote(stringResource(R.string.download_settings_folder_error), warning = true)
             }
+            if (tree != null && folderFailures.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                DownloadSettingNote(stringResource(R.string.download_settings_save_error), warning = true)
+            }
             Spacer(Modifier.height(14.dp))
             DownloadAction(
                 title = stringResource(
@@ -236,7 +241,7 @@ fun DownloadSettingsScreen(
                         if (copying) R.string.download_settings_copy_progress else R.string.download_settings_copy_existing,
                     ),
                     icon = R.drawable.download,
-                    enabled = selectedFolder?.writable == true && !saved.isNullOrEmpty(),
+                    enabled = selectedFolder?.writable == true && saved?.any { !it.inChosenFolder } == true,
                     busy = copying,
                 ) { storage.copyDownloadsToFolder(folder) }
                 Spacer(Modifier.height(8.dp))
@@ -383,14 +388,19 @@ private fun DownloadSettingNote(text: String, warning: Boolean = false) {
 }
 
 private fun readFolderDetails(resolver: ContentResolver, tree: Uri): FolderDetails {
-    val writable = runCatching {
-        resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }
-    }.getOrDefault(false)
-    val name = if (writable) runCatching {
-        val document = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        resolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
+    return runCatching {
+        val granted = resolver.persistedUriPermissions.any {
+            it.uri == tree && it.isReadPermission && it.isWritePermission
         }
-    }.getOrNull() else null
-    return FolderDetails(tree, name, writable)
+        val document = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_FLAGS,
+        )
+        resolver.query(document, columns, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val canCreate = cursor.getInt(1) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0
+            FolderDetails(tree, cursor.getString(0), granted && canCreate)
+        }
+    }.getOrNull() ?: FolderDetails(tree, null, false)
 }

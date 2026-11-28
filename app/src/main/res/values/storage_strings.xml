@@ -28,7 +28,7 @@
     <string name="storage_cache_applies_later">The new limit starts next time you open Pippo.</string>
     <string name="storage_remove_downloads">Remove all downloads</string>
     <string name="storage_remove_downloads_title">Remove all downloads?</string>
-    <string name="storage_remove_downloads_message">Every downloaded song is deleted from this phone. They stay in your library and stream again when you play them, so they\'ll need a connection.</string>
+    <string name="storage_remove_downloads_message">Saved audio files are deleted from Pippo and from any folders where Pippo downloaded them directly. The songs stay in your library and can stream again.</string>
     <string name="storage_clear_cache">Remove all music &amp; cover cache</string>
     <string name="storage_clear_cache_title">Clear the cache?</string>
     <string name="storage_clear_cache_message">Songs kept from streaming and saved cover pictures are deleted. They come back as you play and browse. Your library and your downloads stay as they are.</string>

@@ -41,6 +41,7 @@ import androidx.media3.common.Player.STATE_IDLE
 import androidx.media3.common.Timeline
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -757,6 +758,9 @@ class MusicService :
     @Inject
     @DownloadCache
     lateinit var downloadCache: SimpleCache
+
+    @Inject
+    lateinit var downloadUtil: DownloadUtil
     private val resolvedStreamSources = java.util.concurrent.ConcurrentHashMap<String, String>()
     // Force playback: for each song, the providers that already failed on it, passed over next time
     private val failedSources = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
@@ -4649,7 +4653,11 @@ class MusicService :
     private fun createDataSourceFactory(
         stream: com.mochyy.mochymusic.playback.custom.CustomStreamResult? = null,
     ): DataSource.Factory {
-        return ResolvingDataSource.Factory(createCacheDataSource(stream = stream)) { originalSpec ->
+        val cached = createCacheDataSource(stream = stream)
+        val playbackSource = DataSource.Factory {
+            DownloadPlaybackDataSource(ContentDataSource(this), cached.createDataSource())
+        }
+        return ResolvingDataSource.Factory(playbackSource) { originalSpec ->
             // Keep adaptive headers local to this source and its origin, not a global
             // host map that could leak one provider's headers to a different stream.
             val origin = stream?.streamUrl?.toUri()
@@ -4721,6 +4729,9 @@ class MusicService :
             }
             if (mediaId.startsWith("LOCAL_")) throw java.io.FileNotFoundException("Local audio is unavailable")
 
+            if (stream == null || stream.streamUrl == mediaId) {
+                downloadUtil.folderDownload(mediaId)?.let { return@Factory dataSpec.withUri(it.uri) }
+            }
             if (holdsWhole(downloadCache, mediaId, dataSpec)) return@Factory dataSpec
             if (!shouldBypassCache) {
                 if (holdsWhole(playerCache, mediaId, dataSpec)) {
@@ -6120,13 +6131,15 @@ class MusicService :
             // announced as "Playing from this device"
             return com.mochyy.mochymusic.playback.custom.CustomStreamResult(streamUrl = file, source = "this device")
         }
-        if (isFullyDownloaded(mediaId)) {
+        val folderDownload = downloadUtil.isFolderDownload(mediaId)
+        val folderFile = if (folderDownload) withContext(Dispatchers.IO) { downloadUtil.folderDownload(mediaId) } else null
+        if (folderFile != null || (!folderDownload && isFullyDownloaded(mediaId))) {
             resolvedSourceIds[mediaId] = PlayingFrom.Downloads
             forgetModuleFacts(mediaId)
             notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Downloads, "Your downloads"))
             // the same item: the data source finds the download under its media id
             return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
-                streamUrl = uri?.toString() ?: mediaId,
+                streamUrl = folderFile?.uri?.toString() ?: uri?.toString() ?: mediaId,
                 source = "your downloads",
             )
         }
@@ -6603,8 +6616,10 @@ class MusicService :
         length > 0 && playerCache.isCached(mediaId, 0, length)
     }.getOrDefault(false)
 
-    /** every byte of the song is in the download cache */
-    private fun isFullyDownloaded(mediaId: String): Boolean = runCatching {
+    /** The user's folder has a complete file, or every byte is in the download cache. */
+    private fun isFullyDownloaded(mediaId: String): Boolean = if (downloadUtil.isFolderDownload(mediaId)) {
+        downloadUtil.folderDownload(mediaId) != null
+    } else runCatching {
         val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
             downloadCache.getContentMetadata(mediaId)
         )

@@ -15,7 +15,7 @@
     <string name="storage_manage_remove_many">Remove %1$d songs · %2$s</string>
     <string name="storage_manage_confirm_remove_one">Remove this download?</string>
     <string name="storage_manage_confirm_remove_many">Remove %1$d downloads?</string>
-    <string name="storage_manage_confirm_message">They\'re deleted from this phone but stay in your library, and stream again when you play them.</string>
+    <string name="storage_manage_confirm_message">Saved audio files are deleted from Pippo or your chosen folder. The songs stay in your library and can stream again.</string>
     <string name="storage_manage_confirm_action">Remove</string>
     <string name="storage_manage_search_placeholder">Search your downloads</string>
     <string name="storage_manage_song_single">song</string>

@@ -92,6 +92,7 @@ class DownloadExporter @Inject constructor(
 
     internal suspend fun copyCompletedDownload(tree: Uri, mediaId: String) {
         if (downloadUtil.downloads.value[mediaId]?.state != Download.STATE_COMPLETED) return
+        if (downloadUtil.isFolderDownload(mediaId)) return
         val song = database.song(mediaId).first() ?: throw IOException("Downloaded song metadata is unavailable")
         val audio = audioOf(mediaId) ?: throw IOException("The download is incomplete")
         val documents = DocumentTree(context.contentResolver, tree)
@@ -121,15 +122,31 @@ class DownloadExporter @Inject constructor(
             val folder = folders.getOrPut(entry.path) {
                 entry.path.fold(root) { parent, name -> documents.folder(parent, name) }
             }
-            val audio = audioOf(entry.song.id)
-            if (audio == null) {
+            val stored = downloadUtil.folderDownload(entry.song.id)
+            val audio = if (stored == null) audioOf(entry.song.id) else null
+            if (stored == null && audio == null) {
                 skipped++
                 return@forEachIndexed
             }
             val base = uniqueName(usedNames.getOrPut(entry.path) { HashSet() }, baseName(entry.song))
             val lyrics = if (choice.lyrics) lyricsOf(entry.song.id) else null
             val cover = if (choice.covers) (entry.folderCover ?: entry.song.song.thumbnailUrl)?.let { covers.get(it) } else null
-            writeAudio(documents, folder, base, audio, tagsOf(entry.song, lyrics?.first, cover))
+            val tags = tagsOf(entry.song, lyrics?.first, cover)
+            if (stored != null) {
+                documents.write(folder, "$base.${stored.extension}") { output ->
+                    val input = context.contentResolver.openInputStream(stored.uri)
+                        ?: throw IOException("Couldn't open the saved download")
+                    input.use {
+                        when (stored.extension) {
+                            "opus" -> ExportTagWriter.copyOpus(it.buffered(), output, tags)
+                            "flac" -> ExportTagWriter.copyFlac(it.buffered(), output, tags)
+                            else -> it.copyTo(output, 64 * 1024)
+                        }
+                    }
+                }
+            } else if (audio != null) {
+                writeAudio(documents, folder, base, audio, tags)
+            }
 
             lyrics?.let { (text, ext) ->
                 documents.write(folder, "$base.$ext") { it.write(text.toByteArray()) }
@@ -294,19 +311,7 @@ class DownloadExporter @Inject constructor(
     private fun extensionOf(first: File): String {
         val head = ByteArray(64)
         val read = runCatching { first.inputStream().use { it.read(head) } }.getOrDefault(0)
-        if (read < 4) return "m4a"
-        fun at(offset: Int, text: String) = text.indices.all { head[offset + it] == text[it].code.toByte() }
-        return when {
-            at(0, "fLaC") -> "flac"
-            // ogg holding opus is an .opus file, anything else in ogg stays .ogg
-            at(0, "OggS") -> if (read >= 36 && (28..read - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
-            at(0, "ADIF") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xF6) == 0xF0) -> "aac"
-            at(0, "ID3") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3"
-            at(0, "RIFF") -> "wav"
-            head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> "webm"
-            read >= 8 && at(4, "ftyp") -> "m4a"
-            else -> "m4a"
-        }
+        return downloadAudioExtension(head, read)
     }
 
     // timed lyrics go out as .lrc next to the song, which most players pick up; apple-style ones as .ttml and plain ones as .txt

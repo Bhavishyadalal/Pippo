@@ -77,6 +77,7 @@ data class DownloadedSong(
     val bytes: Long,
     /** when the download finished, ms since 1970 */
     val downloadedAt: Long,
+    val inChosenFolder: Boolean,
 )
 
 /** the drives one kind of folder could go to, where it is now, and how much a move would copy */
@@ -100,6 +101,7 @@ class StorageViewModel @Inject constructor(
     val moveStep: StateFlow<MoveStep> = mover.step
     val exportStep: StateFlow<ExportStep> = exporter.step
     val downloadProviderFailures = downloadUtil.providerFailures
+    val downloadFolderFailures = downloadUtil.folderFailures
 
     private val _usage = MutableStateFlow<StorageUsage?>(null)
     val usage: StateFlow<StorageUsage?> = _usage.asStateFlow()
@@ -117,7 +119,10 @@ class StorageViewModel @Inject constructor(
             val songs = if (byId.isEmpty()) emptyList() else database.getSongsByIds(byId.keys.toList())
             songs.mapNotNull { song ->
                 val download = byId[song.id] ?: return@mapNotNull null
-                DownloadedSong(song, download.bytesDownloaded.coerceAtLeast(0L), download.updateTimeMs)
+                DownloadedSong(
+                    song, download.bytesDownloaded.coerceAtLeast(0L), download.updateTimeMs,
+                    inChosenFolder = downloadUtil.isFolderDownload(song.id),
+                )
             }.sortedByDescending { it.downloadedAt }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -171,7 +176,7 @@ class StorageViewModel @Inject constructor(
         if (folder.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             downloadUtil.downloads.value.values
-                .filter { it.state == Download.STATE_COMPLETED }
+                .filter { it.state == Download.STATE_COMPLETED && !downloadUtil.isFolderDownload(it.request.id) }
                 .forEach { DownloadFolderWorker.enqueue(context, it.request.id, folder) }
         }
     }

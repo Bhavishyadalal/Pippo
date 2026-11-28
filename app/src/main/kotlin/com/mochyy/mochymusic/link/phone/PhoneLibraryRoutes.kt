@@ -5,6 +5,7 @@ package com.mochyy.mochymusic.link.phone
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
@@ -58,8 +59,9 @@ internal class PhoneLibraryRoutes(
             .filter { it.state == Download.STATE_COMPLETED }
             .forEach { download ->
                 val id = download.request.id
-                val length = ContentMetadata.getContentLength(cache.getContentMetadata(id))
-                if (length <= 0 || !cache.isCached(id, 0, length)) return@forEach
+                val document = downloadUtil.folderDownload(id)
+                val length = document?.length ?: ContentMetadata.getContentLength(cache.getContentMetadata(id))
+                if (length <= 0 || (document == null && !cache.isCached(id, 0, length))) return@forEach
                 out.put(JSONObject().put("id", id).put("bytes", length).put("mime", formats[id] ?: "audio/mp4").put("local", false))
             }
         localFiles().forEach { (id, uri) ->
@@ -76,6 +78,12 @@ internal class PhoneLibraryRoutes(
             val length = lengthOf(uri) ?: return LinkResponse.status(404)
             val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "audio/mpeg"
             return LinkResponse.ranged(request, length, mime) { start, count, out -> copyLocal(uri, start, count, out) }
+        }
+        downloadUtil.folderDownload(songId)?.let { document ->
+            val mime = mimeTypes()[songId] ?: "audio/mp4"
+            return LinkResponse.ranged(request, document.length, mime) { start, count, out ->
+                copyLocal(document.uri, start, count, out)
+            }
         }
         val cache = downloadUtil.downloadCache
         val length = ContentMetadata.getContentLength(cache.getContentMetadata(songId))
@@ -163,20 +171,32 @@ internal class PhoneLibraryRoutes(
     }.getOrNull()
 
     private fun copyLocal(uri: Uri, start: Long, count: Long, out: OutputStream) {
-        val descriptor = if (uri.scheme == "file" || uri.scheme == null) null else context.contentResolver.openFileDescriptor(uri, "r")
-        val input = descriptor?.let { FileInputStream(it.fileDescriptor) } ?: FileInputStream(File(requireNotNull(uri.path)))
-        input.use { stream ->
+        val buffer = ByteArray(64 * 1024)
+        var left = count
+        if (uri.scheme == "content") {
+            val source = ContentDataSource(context)
+            try {
+                source.open(DataSpec.Builder().setUri(uri).setPosition(start).setLength(count).build())
+                while (left > 0) {
+                    val read = source.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                    if (read < 0) throw java.io.EOFException("The saved audio file is incomplete")
+                    out.write(buffer, 0, read)
+                    left -= read
+                }
+            } finally {
+                source.close()
+            }
+            return
+        }
+        FileInputStream(File(requireNotNull(uri.path))).use { stream ->
             stream.channel.position(start)
-            val buffer = ByteArray(64 * 1024)
-            var left = count
             while (left > 0) {
                 val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                if (read < 0) break
+                if (read < 0) throw java.io.EOFException("The saved audio file is incomplete")
                 out.write(buffer, 0, read)
                 left -= read
             }
         }
-        descriptor?.close()
     }
 
     private inline fun JSONArray?.forEachId(action: (String) -> Unit) {

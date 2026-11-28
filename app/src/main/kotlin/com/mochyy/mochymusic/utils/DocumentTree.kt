@@ -93,6 +93,20 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
         }
     }
 
+    /** A strict lookup for download cleanup, where an unreadable folder must fail. */
+    internal fun findDocument(name: String): Uri? {
+        val query = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val cursor = resolver.query(query, columns, null, null, null)
+            ?: throw IOException("Couldn't read the download folder")
+        cursor.use {
+            while (it.moveToNext()) {
+                if (it.getString(1) == name) return documentUri(it.getString(0))
+            }
+        }
+        return null
+    }
+
     private fun documentUri(id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
     private fun childrenOf(parentId: String): MutableMap<String, String> = listed.getOrPut(parentId) {
