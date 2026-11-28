@@ -1,6 +1,8 @@
 # Pippo design system
 
-This design pass lives on `design/pippo-design-system`. The starting code is preserved on `main` and `backup/pre-design-system-2026-11-17` at `07346be3`.
+[Documentation](README.md) · [Branding and artwork](PIPPO-INTEGRATION.md)
+
+This reference records the foundational design pass. For 0.1.4, the player, icon and theme controls build on these shared styles.
 
 ## Visual direction
 
@@ -44,8 +46,8 @@ Section navigation titles use the text color, with the accent reserved for actio
 
 Search and genre loading dots use one component. It stays still when system/app motion is disabled, the lifecycle is not started, or the player covers the page. Animation reads occur in drawing layers, and accessibility announcements describe loading rather than individual dots.
 
-## Integration boundaries and review
+## Current customisation
 
-Existing player styles, playback, queue, search queries, library operations, navigation destinations and persisted data use their existing implementations. The four rejected player screens remain removed. Shared theme changes can affect Material-based controls elsewhere in the app; visual review on a device is still needed, especially with larger text, look modules and black backgrounds.
+The app offers True AMOLED, artwork background strength, selectable player styles, and font and icon choices. Check the shared controls with large system text, look modules and black backgrounds when reviewing visual changes.
 
-No APK, build, test suite, verification script or GitHub Actions workflow was run for this design pass. Review is limited to source and diff inspection. No merge into `main` is part of this change.
+See the [0.1.4 verification status](README.md#pippo-014) for the current source review.

@@ -1,30 +1,18 @@
 ---
 name: Feature request
-about: I have a great idea bro
-title: Feature
+about: Suggest an improvement to Pippo
+title: ''
 labels: enhancement
-assignees: ''
-type: Feature
-
 ---
 
-( delete all (---) and the part you dont want to use )
+## What would you like to do?
 
-**it will be cool if you add this feature**
-(what feature, or)
+<!-- Describe the task and where it gets difficult today. -->
 
-**yo i have a problem with this and I want a feature related to this**
-(A clear and concise description of what the problem is. Ex. I'm always frustrated when [...])
+## Suggested behavior
 
-**and that's why I propose this**
-(A clear and concise description of what you want to happen.)
+<!-- What should Pippo do, and where would you expect to find the option? -->
 
-**or maybe the app should do this**
-(A clear and concise description of any alternative solutions or features you've considered.)
+## Additional context
 
-**and btw**
-(Add any other context or screenshots about the feature request here.)
-
-tick this/mark this with x pls
-[ ] I will not mad when the feature will be not added shortly/forever.
-[ ] Im not writing this using LLM. if im using LLM I will not crying for the post to be closed with no respond
+<!-- Add examples, alternatives or a sketch if they help explain the idea. -->

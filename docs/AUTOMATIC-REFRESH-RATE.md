@@ -1,5 +1,9 @@
 # Automatic display refresh requests
 
+[Documentation](README.md) · [Current 0.1.4 source notes](README.md#pippo-014)
+
+> **Historical note.** This page records work from the 0.1.2 development cycle. Build and branch details refer to that cycle.
+
 Implemented on `preview-beta-v0.1.2`. No new controls or user setup are required.
 
 The main app window selects the highest finite, positive refresh rate advertised at the current display resolution. A 60 Hz-only display requests its supported 60 Hz mode; a compatible 90/120/144 Hz mode is selected when available. Equal-rate ties retain the current mode where possible. An unsupported or unavailable mode falls back to Android's default choice rather than inventing a rate or changing resolution.

@@ -1,5 +1,9 @@
 # Selective customization cleanup
 
+[Documentation](README.md) · [Current 0.1.4 source notes](README.md#pippo-014)
+
+> **Historical note.** This page records work from the 0.1.2 development cycle. Build and branch details refer to that cycle.
+
 The owner requested removal of the first customization expansion (`bb0a4fef`) while preserving subsequent independent work. This is a new change in history, not a reset to an old snapshot.
 
 Removed: the eight added settings sections, custom navigation/theme/layout controls, appearance profiles, character overrides and their runtime behavior. Original settings and existing player designs remain. On launch, a one-time migration removes only the expansion's `pippo.ui.*` preferences; original preferences, accounts, music and downloads are not cleared.

@@ -1,6 +1,10 @@
 # Pippo · 12 main-icon concepts
 
-New AI-generated artwork inspired by the supplied references' cherry-red/black, sage/cream, star, web and vintage-record aesthetics. The central symbols explore Pippo's own P/play/headphone identity. These are concept previews for selection; the installed launcher icons, startup animation and app code are unchanged.
+[Design and artwork index](../../README.md#design-and-artwork)
+
+> **Artwork archive.** These sheets document design exploration. See the [branding guide](../../PIPPO-INTEGRATION.md) for the current app.
+
+New AI-generated artwork inspired by the supplied references' cherry-red/black, sage/cream, star, web and vintage-record aesthetics. The central symbols explore Pippo's own P/play/headphone identity. The sheets preserve the original concept round.
 
 **Choose by number: 01–12.** The number sits below each icon, outside its artwork. Tap a sheet to open it, then zoom in. Both original PNG sheets are 1536 × 1024.
 

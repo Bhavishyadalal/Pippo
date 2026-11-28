@@ -1,18 +1,24 @@
-# Making modules for Mochy
+# Pippo modules
 
-The module guide moved to the wiki: **[realidkroo.github.io/Mochy-Music/wiki](https://realidkroo.github.io/Mochy-Music/wiki/#modules-types)**.
+[Project README](../README.md) · [Documentation](../docs/README.md) · [Module API](api/)
 
-It covers everything that used to be here, and more:
+## Use a module
 
-- [What a module is and how it works](https://realidkroo.github.io/Mochy-Music/wiki/#modules-types), and [your first one in two minutes](https://realidkroo.github.io/Mochy-Music/wiki/#modules-first)
-- [Publishing on GitHub](https://realidkroo.github.io/Mochy-Music/wiki/#modules-github): attach a zip with `mochyymodule` in its name to a release, and people add it by pasting your project's link
-- [File structure](https://realidkroo.github.io/Mochy-Music/wiki/#modules-files) for every kind of module, and [updates](https://realidkroo.github.io/Mochy-Music/wiki/#modules-install): the update button that shows up when you publish a new release
-- [Your own player](https://realidkroo.github.io/Mochy-Music/wiki/#modules-player): blocks, frosted panels, svg paths, blur, backgrounds, [keyframes](https://realidkroo.github.io/Mochy-Music/wiki/#modules-player-keyframes), [states and events](https://realidkroo.github.io/Mochy-Music/wiki/#modules-player-states), a visualizer, style sheets, a customise sheet, buttons, the chevron menu and shader code
-- [Your own bar](https://realidkroo.github.io/Mochy-Music/wiki/#modules-glass) and [your own pages](https://realidkroo.github.io/Mochy-Music/wiki/#modules-pages) in AGSL, with Liquid Glass as the worked example
-- Looks and fonts
-- [Song sources](https://realidkroo.github.io/Mochy-Music/wiki/#modules-web), [lyrics providers](https://realidkroo.github.io/Mochy-Music/wiki/#modules-lyrics), [song info providers](https://realidkroo.github.io/Mochy-Music/wiki/#modules-metadata), zip modules and JS Modules scripts
-- Sharing, testing, troubleshooting, and the [notes for Mochy developers](https://realidkroo.github.io/Mochy-Music/wiki/#devs)
+1. Open **Settings → Modules** to view available modules and their controls.
+2. Enable the providers you want for playback. To add another provider, open **Add a module** and enter its supported link or import its module file.
+3. Use the module test panel during first-run setup or from Modules settings to check results for a song.
+4. In the player, tap the provider and quality label to open **Play from** and choose a source for that track.
 
-The wiki's source is [`docs/wiki/index.html`](../docs/wiki/index.html). Change it in the same commit as anything that changes what a module can do.
+| Source | Availability |
+| --- | --- |
+| YouTube Music | Built-in playback source |
+| Monochrome, Apple Music and JioSaavn | Native provider modules that ship with Pippo |
+| FLAC Pocket, FLAC Relay, NhacCuaTui and Lossless Extension | Bundled web module definitions |
 
-The catalog people see under **Add a module** is [`catalog.json`](catalog.json) in this folder.
+Availability varies by song, server, selected quality and provider account requirements. Use **Settings → Downloads** for a separate download provider and quality. Download lookups skip web modules whose manifests declare `allowDownloads: false`.
+
+## Build or publish a module
+
+The [upstream module guide](https://realidkroo.github.io/Mochy-Music/wiki/#modules-types) documents the shared API and package formats, including [web sources](https://realidkroo.github.io/Mochy-Music/wiki/#modules-web), [lyrics](https://realidkroo.github.io/Mochy-Music/wiki/#modules-lyrics), [metadata](https://realidkroo.github.io/Mochy-Music/wiki/#modules-metadata) and [player styles](https://realidkroo.github.io/Mochy-Music/wiki/#modules-player). It also covers [GitHub release packaging](https://realidkroo.github.io/Mochy-Music/wiki/#modules-github). Test the package in Pippo before sharing it.
+
+A web module can publish a manifest with its supported resources and settings. Use `allowDownloads: false` for streaming-only sources. After a server changes its manifest, users can run **Check server** from the module details to refresh the download permission.

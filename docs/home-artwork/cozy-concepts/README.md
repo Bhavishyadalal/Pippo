@@ -1,6 +1,10 @@
 # Pippo Home artwork concepts
 
-Ten ideas for the end of Pippo's Home feed. Each sheet has two concepts. The table lists the upper scene first and the lower scene second. These are still artwork previews for choosing a direction.
+[Design and artwork index](../../README.md#design-and-artwork)
+
+> **Artwork archive.** These sheets document design exploration. See the [branding guide](../../PIPPO-INTEGRATION.md) for the current app.
+
+Ten ideas for the end of Pippo's Home feed. Each sheet has two concepts. The table lists the upper scene first and the lower scene second. The current README uses the [late-night record shop artwork](../pippo-late-night-record-shop.png).
 
 | Sheet | Upper scene | Lower scene |
 | --- | --- | --- |

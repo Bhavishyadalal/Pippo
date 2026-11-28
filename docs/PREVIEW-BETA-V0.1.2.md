@@ -1,5 +1,9 @@
 # Preview beta v0.1.2
 
+[Documentation](README.md) · [Current 0.1.4 source notes](README.md#pippo-014)
+
+> **Historical note.** This page records work from the 0.1.2 development cycle. Build and branch details refer to that cycle.
+
 The first customization expansion has been withdrawn at the owner’s request. Its additional settings sections, custom theme/navigation/layout behavior and appearance-profile system are removed. The original customization controls are retained.
 
 See [the selective cleanup record](CUSTOMIZATION-CLEANUP.md) for preserved features and backup references.

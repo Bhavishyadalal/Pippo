@@ -1,8 +1,12 @@
 # Pippo · Complete icon approval preview
 
-**Preview only. Awaiting your confirmation before any launcher/app changes.**
+[Design and artwork index](../../README.md#design-and-artwork)
 
-[OPEN THE FULL-RESOLUTION 18-ICON OVERVIEW](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/preview-beta-v0.1.2/docs/icon-concepts/approval-board-v6/pippo-icon-review-18.png)
+> **Artwork archive.** These sheets document design exploration. See the [branding guide](../../PIPPO-INTEGRATION.md) for the current app.
+
+The 18-tile board combines earlier selections and reference-inspired studies.
+
+[Open the full-resolution 18-icon overview](pippo-icon-review-18.png)
 
 ![Pippo eighteen-icon approval board](pippo-icon-review-18.png)
 
@@ -25,8 +29,6 @@ Pinterest was explicitly searched for Spider-Man/music icon, Iron Man/arc-reacto
 
 Two attempts to generate the combined board with explicit third-party branding were rejected by the image generator with an unspecified output safety reason. The successful board uses **Pippo music marks for the five reference adaptations**, rather than Spotify's three-arc logo, and generated web/armor-inspired artwork. This substitution is shown here for approval; it is not presented as an exact regeneration of the supplied branded icons.
 
-## Installation remains pending
+## Production artwork
 
-Only this generated PNG and its documentation are committed. No manifest, launcher aliases, icon-picker entries, runtime artwork, splash animation or application code was edited. No tests, APK builds or GitHub Actions ran. Main and stable are untouched.
-
-After you approve the visual set, the individual icon masters and Android density/adaptive-mask variants can be prepared and integrated. The contact sheet itself is an approval artifact, not a production launcher resource.
+The combined contact sheet is preserved as a review artifact. Current production icons are documented in the [branding guide](../../PIPPO-INTEGRATION.md).

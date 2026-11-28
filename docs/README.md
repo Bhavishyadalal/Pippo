@@ -1,0 +1,32 @@
+# Pippo documentation
+
+[Project README](../README.md) · [Build guide](OPTIMIZED-APK.md) · [Module guide](../modules/README.md) · [Source archives](../source%20code/README.md)
+
+## Pippo 0.1.4
+
+The [stable source branch](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4) contains the 0.1.4 code. Its Android build metadata uses `0.1.4-beta`. Published APKs are listed separately. [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases)
+
+| Topic | Reference |
+| --- | --- |
+| Offline playback, search and downloads | [Playback and reliability notes](../PLAYBACK_FIXES.md) |
+| Shared lookups, fallback and read-ahead | [Stream engine](notes/stream-engine-beta-0.1.4.md) |
+| Network, audio output and restore edge cases | [Stability audit](notes/stability-audit-beta-0.1.4.md) |
+| Android build variants and signing | [APK build guide](OPTIMIZED-APK.md) |
+
+The latest 0.1.4 source changes have been reviewed in the repository. An APK build, unit tests, lint and playback on Android hardware remain unverified for that source revision.
+
+## Design and artwork
+
+| Topic | Reference |
+| --- | --- |
+| Shared colors, type and controls | [Design system](PIPPO-DESIGN-SYSTEM.md) |
+| App identity and production assets | [Branding integration](PIPPO-INTEGRATION.md) |
+| Artwork development | [Icon concepts](icon-concepts/README.md) · [Mascot concepts](mascot-concepts/README.md) · [Home concepts](home-artwork/cozy-concepts/README.md) |
+
+## Development archive
+
+Earlier notes record the behavior and validation available when each change landed.
+
+- [Preview 0.1.2](PREVIEW-BETA-V0.1.2.md) and its [customization cleanup](CUSTOMIZATION-CLEANUP.md)
+- [Home icon and scrolling](HOME-ICON-SMOOTHNESS.md) and [automatic display refresh](AUTOMATIC-REFRESH-RATE.md)
+- [Early playback, networking and audio route fixes](PLAYBACK-RELIABILITY.md)

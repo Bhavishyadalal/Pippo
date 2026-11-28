@@ -1,41 +1,26 @@
 ---
 name: Bug report
-about: Anything buggy?
-title: bugs help pls
+about: Report a reproducible problem in Pippo
+title: ''
 labels: bug
-assignees: ''
-type: Bug
-
 ---
 
-pls remove all (---)
+## What happened?
 
-**The bug is**
-(A clear and concise description of what the bug is, where it happens, how, and when. pls delete this)
+<!-- Describe the problem and what you expected to see or hear. -->
 
-**how can it happen**
-(Steps to reproduce the behavior)
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
-etc
+## Steps to reproduce
 
-**And that's not right it should be like**
-(A clear and concise description of what you expected to happen.)
+1.
+2.
+3.
 
-**Here look**
-(If applicable, add screenshots to help explain your problem.)
+## Environment
 
-**And my device is**
- - Device: [e.g. iPhone67]
- - OS: [e.g. SlopOS - Android 67 verity]
- - The app Version [e.g. 22]
+- Pippo version or commit:
+- Device and Android version:
+- Provider, audio quality and output device, if relevant:
 
-**Additional context**
-Add any other context about the problem here.
+## Evidence
 
----
-
-tick this pls
-[ ] - This issue is not written completely by LLM
+<!-- Attach screenshots, a recording or relevant logs. Remove account information and tokens. -->

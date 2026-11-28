@@ -1,6 +1,8 @@
 # Playback and reliability fixes
 
-This is a source review of playback transitions, seeking, progress rendering and provider switching. These findings have not been reproduced or verified in a running APK. This is not a claim that every app bug has been found.
+[Project README](README.md) · [Documentation](docs/README.md) · [Stability audit](docs/notes/stability-audit-beta-0.1.4.md)
+
+This page records changes to playback, restore, search and download behavior. See the [verification status](docs/README.md#pippo-014) for 0.1.4.
 
 ## Findings and changes
 
@@ -12,7 +14,14 @@ This is a source review of playback transitions, seeking, progress rendering and
 - **Replacement players inherit stale error and skip controls.** Attaching a player now refreshes these fields alongside metadata, queue and transport state.
 - **Superseded provider switches can swallow cancellation and lose resume intent.** Provider resolution now propagates cancellation and checks that the request remains active before changing playback. Replacing a working switch for the same song preserves whether playback should resume.
 
-## Follow-up reliability changes
+## 0.1.4 follow-up
+
+- **Direct-to-folder saves:** new downloads go straight to the selected folder. Offline playback, export and linked-device reads can open that file. App storage holds a reference and metadata. Older files stay where they were saved.
+- **Download errors:** direct transfers cap full-file retries, distinguish destination errors from provider errors, and clean up incomplete files when the folder remains accessible. Streaming-only web modules are excluded from download lookup.
+- **Search:** selecting a different category supersedes its previous request. Failed first pages and continuations offer a retry. Repeated continuation tokens end pagination.
+- **Offline recovery:** enabling Offline Mode during a network wait gives playable local audio a chance immediately. Interrupted playlist pagination preserves the continuation and its failure budget.
+
+## Earlier reliability changes
 
 - **Restore recovery:** prepares replacement files before changing live data and retains originals in a rollback journal until commit. An interrupted, uncommitted restore is rolled back before databases open on the next start. Failed imports keep their staging folder and show a failure note; they are not automatically retried. Preference files, database sidecars and storage-location markers participate in recovery. Staged audio uses hard links where supported to avoid copying large downloads at startup, with a copy fallback. If a failure happens after preference APIs have opened, startup stops after rollback so cached imported preferences cannot be used with the previous library; reopening the app continues with the previous data.
 - **Export replacement:** writes and closes a complete temporary file before renaming the original to a backup and promoting the replacement. Failure attempts to restore the original name. Providers without rename support refuse replacement while retaining the original; if a provider also refuses rollback, the original remains under an `.export-backup-...` name.
@@ -25,4 +34,4 @@ This is a source review of playback transitions, seeking, progress rendering and
 
 ## Validation limits
 
-Only source and diff inspection was performed. No tests, builds, verification scripts or GitHub Actions were run, as instructed by the repository owner. Workflows remain manual-only. Runtime behavior and APK compilation remain unverified.
+Source and diff inspection supports the 0.1.4 updates described here. APK compilation and runtime behavior remain unverified for the current source revision.

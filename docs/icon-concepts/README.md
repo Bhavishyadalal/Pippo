@@ -1,6 +1,18 @@
 # Pippo main app icon concepts
 
-Ten AI-generated visual directions, stamped 01–10 for selection. These are comparison previews, not production icon resources. Android launcher icons and app code have not been changed. No builds, tests or Actions were run.
+[Design and artwork index](../README.md#design-and-artwork)
+
+> **Artwork archive.** These sheets document design exploration. See the [branding guide](../PIPPO-INTEGRATION.md) for the current app.
+
+The first ten directions explore silhouettes for Pippo’s music identity. The stamp numbers identify options within each gallery.
+
+## More galleries
+
+- [Monochrome](monochrome-v2/README.md) · [Expressive](expressive-v3/README.md) · [Minimal](minimal-v4/README.md)
+- [Cherry, ink and ivory](pinterest-inspired-v4/README.md) · [Star and cable](star-cable-v5/README.md) · [Reference studies](reference-v5/README.md)
+- [Portraits and lettering](anime-20/README.md) · [Combined review board](approval-board-v6/README.md)
+
+## Original concept sheet
 
 | Stamp | Direction |
 | --- | --- |
@@ -23,4 +35,4 @@ Ten AI-generated visual directions, stamped 01–10 for selection. These are com
 
 ![Pippo icon options 06–10](main-icons-06-10.png)
 
-Choose by stamp. The selected design can then be refined into precise vector geometry, adaptive foreground/background layers, monochrome art, color variants and raster exports.
+The concept sheets preserve the original numbering for comparison.

@@ -1,6 +1,10 @@
 # Home icon and scroll fixes
 
-Work is confined to `preview-beta-v0.1.2`; main and stable are not updated.
+[Documentation](README.md) · [Current 0.1.4 source notes](README.md#pippo-014)
+
+> **Historical note.** This page records work from the 0.1.2 development cycle. Build and branch details refer to that cycle.
+
+This pass originally landed on `preview-beta-v0.1.2`. The icon counts below describe that snapshot.
 
 ## Matching identity
 
