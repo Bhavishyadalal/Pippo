@@ -4,7 +4,7 @@
 
 ## Pippo 0.1.4
 
-The [stable source branch](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4) contains the 0.1.4 code. Its Android build metadata uses `0.1.4-beta`. Published APKs are listed separately. [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases)
+The [stable source branch](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4) contains the 0.1.4 code. Its Android build metadata uses version name `0.1.4` and version code `77`. Published APKs are listed separately. [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases)
 
 | Topic | Reference |
 | --- | --- |

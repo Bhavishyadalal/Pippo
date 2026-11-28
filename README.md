@@ -28,7 +28,7 @@
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
 - **Published APKs** are listed in GitHub Releases. The latest published tag at the time of this update is [Pippo 0.1.2](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.2).
-- **0.1.4 source** is on [`stable-0.1.4`](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4). Builds from this source currently display `0.1.4-beta` in the app. The branch name identifies the source snapshot.
+- **0.1.4 source** is on [`stable-0.1.4`](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4). Builds from this branch display version `0.1.4`.
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
 ## What changed in 0.1.4
