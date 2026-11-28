@@ -3,6 +3,7 @@
 package com.mochyy.mochymusic.playback.queues
 
 import androidx.media3.common.MediaItem
+import com.music.innertube.OfflineModeException
 import com.music.innertube.YouTube
 import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.pages.NextResult
@@ -84,6 +85,9 @@ class YouTubeQueue(
                     val items = nextResult.items.map { it.toMediaItem() }
                     return@withContext if (isMix()) items.filter { it.mediaId !in NotRecommended } else items
                 } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OfflineModeException) {
+                    // Leave the continuation and its failure budget intact when the user goes offline.
                     throw e
                 } catch (e: Exception) {
                     lastException = e

@@ -1316,13 +1316,25 @@ class MusicService :
         com.mochyy.mochymusic.songedit.SongEdits.follow(database, scope)
 
         scope.launch {
-            connectivityObserver.networkStatus.collect { isConnected ->
-                isNetworkConnected.value = isConnected
-                if (isConnected && waitingForNetworkConnection.value) {
-                    triggerRetry()
-                }
-
-                if (isConnected) {
+            combine(connectivityObserver.networkStatus, com.mochyy.mochymusic.utils.OfflineMode.changes) { connected, offline ->
+                connected to offline
+            }
+                .collect { (isConnected, offline) ->
+                    isNetworkConnected.value = isConnected
+                    if (offline) {
+                        // A retry already waiting for the network should immediately try the
+                        // local route, even if Android is still disconnected.
+                        if (playerInitialized.value && waitingForNetworkConnection.value) {
+                            clearNetworkWait()
+                            if (player.playWhenReady && player.playbackState == Player.STATE_IDLE &&
+                                handoffFor(player.currentMediaItem?.mediaId.orEmpty()) == null &&
+                                castConnectionHandler?.isCasting?.value != true
+                            ) player.prepare()
+                        }
+                        return@collect
+                    }
+                    if (isConnected && waitingForNetworkConnection.value) triggerRetry()
+                    if (!isConnected) return@collect
                     if (playerInitialized.value && player.playWhenReady) {
                         // Time spent offline should not use up a playlist's pagination attempts.
                         runwayRetries = 0
@@ -1330,7 +1342,6 @@ class MusicService :
                     }
                     discordPresence.nudge()
                 }
-            }
         }
 
         var isFirstQualityEmit = true
@@ -2781,7 +2792,7 @@ class MusicService :
      * If playback already ended because nothing was left, it resumes on the newly added songs.
      */
     private fun ensureQueueRunway() {
-        if (!playerInitialized.value) return
+        if (!playerInitialized.value || dataStore.get(OfflineModeKey, false)) return
         if (initialQueueLoading || runwayJob?.isActive == true) return
         if (player.mediaItemCount == 0 || !connectivityObserver.isCurrentlyConnected()) return
         if (dataStore.get(DisableLoadMoreWhenRepeatAllKey, false) && player.repeatMode == REPEAT_MODE_ALL) return
@@ -2857,7 +2868,7 @@ class MusicService :
     /** Returns the next batch of songs and whether they came from the infinite queue, or null if there's nothing to add. */
     private suspend fun loadMoreQueueItems(): Pair<List<MediaItem>, Boolean>? {
         // a queue's next page and the infinite queue are both online
-        if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
+        if (dataStore.get(OfflineModeKey, false)) return null
         val hideExplicit = dataStore.get(HideExplicitKey, false)
         val hideVideos = dataStore.get(HideVideoSongsKey, false)
 

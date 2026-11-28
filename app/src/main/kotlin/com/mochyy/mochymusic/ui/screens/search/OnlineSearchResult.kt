@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -141,6 +142,8 @@ fun OnlineSearchResult(
 
     val searchFilter by viewModel.filter.collectAsState()
     val summary = viewModel.summaryPage
+    val firstPageFailed = viewModel.firstPageFailed(searchFilter)
+    val nextPageFailed = viewModel.nextPageFailed(searchFilter)
     val itemsPage by remember(searchFilter) {
         derivedStateOf { searchFilter?.value?.let { viewModel.viewStateMap[it] } }
     }
@@ -160,7 +163,7 @@ fun OnlineSearchResult(
 
     LaunchedEffect(searchFilter) { listState.scrollToItem(0) }
 
-    LaunchedEffect(listState, itemsPage) {
+    LaunchedEffect(listState, searchFilter, itemsPage) {
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -265,7 +268,21 @@ fun OnlineSearchResult(
                                 modifier = Modifier.fillMaxWidth().height(220.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                SearchLoadingDots()
+                                if (firstPageFailed) {
+                                    TextButton(onClick = viewModel::retryFirstPage) {
+                                        Text(stringResource(R.string.try_again))
+                                    }
+                                } else SearchLoadingDots()
+                            }
+                        }
+                    } else if (page.summaries.all { it.items.isEmpty() }) {
+                        item(key = "summary_empty") {
+                            Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = stringResource(R.string.search_no_results),
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                    color = SearchColors.Secondary,
+                                )
                             }
                         }
                     } else {
@@ -327,20 +344,27 @@ fun OnlineSearchResult(
                                 modifier = Modifier.fillMaxWidth().height(220.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                SearchLoadingDots()
+                                if (firstPageFailed) {
+                                    TextButton(onClick = viewModel::retryFirstPage) {
+                                        Text(stringResource(R.string.try_again))
+                                    }
+                                } else SearchLoadingDots()
                             }
                         }
                     } else if (page.items.isEmpty()) {
-                        item(key = "filter_empty") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(220.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.search_no_results),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                                    color = SearchColors.Secondary,
-                                )
+                        if (!nextPageFailed) {
+                            item(key = "filter_empty_or_loading") {
+                                Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                                    if (page.continuation != null) {
+                                        SearchLoadingDots()
+                                    } else {
+                                        Text(
+                                            text = stringResource(R.string.search_no_results),
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                            color = SearchColors.Secondary,
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -357,6 +381,15 @@ fun OnlineSearchResult(
                                 onItemClick = onItemClick,
                                 onItemLongClick = onItemLongClick,
                             )
+                        }
+                    }
+                    if (nextPageFailed) {
+                        item(key = "next_page_retry") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                TextButton(onClick = { viewModel.loadMore(retry = true) }) {
+                                    Text(stringResource(R.string.try_again))
+                                }
+                            }
                         }
                     }
                 }

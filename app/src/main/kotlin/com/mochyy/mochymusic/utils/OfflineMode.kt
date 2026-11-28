@@ -3,6 +3,8 @@
 package com.mochyy.mochymusic.utils
 
 import com.music.innertube.YouTube
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Offline mode as the rest of the app reads it, without waiting on the data store: the player,
@@ -10,12 +12,12 @@ import com.music.innertube.YouTube
  * sets it at startup and on every change of the setting.
  */
 object OfflineMode {
-    @Volatile
-    var isOn: Boolean = false
-        private set
+    private val enabled = MutableStateFlow(false)
+    val changes = enabled.asStateFlow()
+    val isOn: Boolean get() = enabled.value
 
     fun set(on: Boolean) {
-        isOn = on
         YouTube.offline = on
+        enabled.value = on
     }
 }

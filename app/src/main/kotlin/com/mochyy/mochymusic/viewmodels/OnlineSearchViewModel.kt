@@ -28,6 +28,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -44,48 +46,51 @@ constructor(
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
     val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
 
+    private val retryVersion = MutableStateFlow(0)
+    private val firstPageErrors = mutableStateMapOf<String, Boolean>()
+    private val nextPageErrors = mutableStateMapOf<String, Boolean>()
+    private val visitedContinuations = mutableMapOf<String, MutableSet<String>>()
+
+    fun firstPageFailed(filter: YouTube.SearchFilter?) = firstPageErrors[filter?.value.orEmpty()] == true
+    fun nextPageFailed(filter: YouTube.SearchFilter?) = nextPageErrors[filter?.value.orEmpty()] == true
+
+    fun retryFirstPage() {
+        firstPageErrors.remove(filter.value?.value.orEmpty())
+        retryVersion.value++
+    }
+
     init {
         viewModelScope.launch {
-            filter.collect { filter ->
-                if (filter == null) {
-                    if (summaryPage == null) {
-                        YouTube
-                            .searchSummary(query)
-                            .onSuccess {
-                                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
-                                summaryPage =
-                                    it.filterExplicit(
-                                        hideExplicit,
-                                    ).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts).withoutRepeats()
-                            }.onFailure {
-                                reportException(it)
-                            }
+            combine(filter, retryVersion) { selected, _ -> selected }.collectLatest { selected ->
+                val key = selected?.value.orEmpty()
+                if (if (selected == null) summaryPage != null else viewStateMap[key] != null) return@collectLatest
+                firstPageErrors.remove(key)
+                try {
+                    if (selected == null) {
+                        val result = YouTube.searchSummary(query).getOrThrow()
+                        currentCoroutineContext().ensureActive()
+                        summaryPage = result
+                            .filterExplicit(context.dataStore.get(HideExplicitKey, false))
+                            .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
+                            .filterYoutubeShorts(context.dataStore.get(HideYoutubeShortsKey, true))
+                            .withoutRepeats()
+                    } else {
+                        val result = YouTube.search(query, selected).getOrThrow()
+                        currentCoroutineContext().ensureActive()
+                        viewStateMap[key] = ItemsPage(
+                            result.items.distinctBy { it.id }
+                                .filterExplicit(context.dataStore.get(HideExplicitKey, false))
+                                .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
+                                .filterYoutubeShorts(context.dataStore.get(HideYoutubeShortsKey, true)),
+                            result.continuation,
+                        )
                     }
-                } else {
-                    if (viewStateMap[filter.value] == null) {
-                        YouTube
-                            .search(query, filter)
-                            .onSuccess { result ->
-                                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
-                                viewStateMap[filter.value] =
-                                    ItemsPage(
-                                        result.items
-                                            .distinctBy { it.id }
-                                            .filterExplicit(
-                                                hideExplicit,
-                                            )
-                                            .filterVideoSongs(hideVideoSongs)
-                                            .filterYoutubeShorts(hideYoutubeShorts),
-                                        result.continuation,
-                                    )
-                            }.onFailure {
-                                reportException(it)
-                            }
-                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    firstPageErrors[key] = true
+                    reportException(e)
                 }
             }
         }
@@ -97,15 +102,17 @@ constructor(
 
     private val loadingMore = mutableSetOf<String>()
 
-    fun loadMore() {
+    fun loadMore(retry: Boolean = false) {
         val filter = filter.value?.value ?: return
         val viewState = viewStateMap[filter] ?: return
         val continuation = viewState.continuation ?: return
+        if (!retry && nextPageErrors[filter] == true) return
         if (!loadingMore.add(filter)) return
+        nextPageErrors.remove(filter)
         viewModelScope.launch {
             try {
                 val searchResult =
-                    YouTube.searchContinuation(continuation).getOrNull() ?: return@launch
+                    YouTube.searchContinuation(continuation).getOrThrow()
                 currentCoroutineContext().ensureActive()
                 if (viewStateMap[filter] !== viewState) return@launch
                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
@@ -115,13 +122,17 @@ constructor(
                     .filterExplicit(hideExplicit)
                     .filterVideoSongs(hideVideoSongs)
                     .filterYoutubeShorts(hideYoutubeShorts)
+                val visited = visitedContinuations.getOrPut(filter) { mutableSetOf() }
+                visited.add(continuation)
                 viewStateMap[filter] = ItemsPage(
                     (viewState.items + newItems).distinctBy { it.id },
-                    searchResult.continuation
+                    searchResult.continuation?.takeUnless { it in visited },
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (viewStateMap[filter] === viewState) nextPageErrors[filter] = true
                 reportException(e)
             } finally {
                 loadingMore.remove(filter)
