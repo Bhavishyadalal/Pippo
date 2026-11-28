@@ -65,6 +65,15 @@ class TransferImporter @Inject constructor(
             val moveToHere = pathMover(manifest)
             val missingLocal = convertLibrary(library, File(staging, TransferArchive.LocalSongsEntry), moveToHere)
             validateStagedLibrary(context, library)
+            File(staging, TransferArchive.MediaEntry).takeIf(File::exists)?.let { media ->
+                SQLiteDatabase.openDatabase(media.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                    db.rawQuery("PRAGMA quick_check", null).use { cursor ->
+                        if (!cursor.moveToFirst() || !cursor.getString(0).equals("ok", ignoreCase = true)) {
+                            throw TransferException("The downloads index in this export is damaged.")
+                        }
+                    }
+                }
+            }
             rewriteSettings(File(staging, TransferArchive.SettingsEntry), moveToHere)
             File(staging, TransferArchive.PrefsPrefix).listFiles().orEmpty().forEach { prefs ->
                 if (prefs.name.removeSuffix(".json") in TransferArchive.PrefsToCarry) rewriteSettings(prefs, moveToHere) else prefs.delete()
@@ -226,16 +235,30 @@ class TransferImporter @Inject constructor(
             val id = song.optString("id")
             if (id.isBlank()) continue
             val uri = Uri.parse(song.optString("uri"))
-            if (uri.scheme != "content" || uri.authority == MediaStore.AUTHORITY) continue
-            val found = song.optString("mediaUri").takeIf { it.isNotBlank() }
-                ?: findInMediaStore(song.optString("name"), song.optLong("size", -1L))
-            if (found == null) {
-                missing++
-                continue
-            }
+            if (uri.scheme != "content") continue
+            val name = song.optString("name")
+            val size = song.optLong("size", -1L)
+            // Older exports didn't describe tracks already indexed by MediaStore.
+            if (uri.authority == MediaStore.AUTHORITY && name.isBlank()) continue
+            val previous = if (uri.authority == MediaStore.AUTHORITY) uri
+                else Uri.parse(song.optString("mediaUri"))
+            val found = previous.takeIf { matchesMediaFile(it, name, size) }?.toString()
+                ?: findInMediaStore(name, size)
+            if (found == null) missing++
+            // An old MediaStore ID can point to a different song on this device.
             db.execSQL("UPDATE song SET localUri = ? WHERE id = ?", arrayOf(found, id))
         }
         return missing
+    }
+
+    private fun matchesMediaFile(uri: Uri, name: String, size: Long): Boolean {
+        if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY || name.isBlank() || size <= 0) return false
+        val columns = arrayOf(MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE)
+        return runCatching {
+            context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                cursor.moveToFirst() && cursor.getString(0) == name && cursor.getLong(1) == size
+            } == true
+        }.getOrDefault(false)
     }
 
     // looks the file up by name and size, null without audio permission or when it isn't on this phone
@@ -249,7 +272,9 @@ class TransferImporter @Inject constructor(
         }
         return runCatching {
             context.contentResolver.query(collection, arrayOf(MediaStore.Audio.Media._ID), selection, args, null)?.use { cursor ->
-                if (cursor.moveToFirst()) Uri.withAppendedPath(collection, cursor.getLong(0).toString()).toString() else null
+                if (!cursor.moveToFirst()) return@use null
+                val id = cursor.getLong(0)
+                if (cursor.moveToNext()) null else Uri.withAppendedPath(collection, id.toString()).toString()
             }
         }.getOrNull()
     }

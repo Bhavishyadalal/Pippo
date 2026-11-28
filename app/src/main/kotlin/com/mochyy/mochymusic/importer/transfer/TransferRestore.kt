@@ -210,6 +210,7 @@ object TransferRestore {
         val library = File(staging, TransferArchive.LibraryEntry)
         check(library.isFile && library.length() > 0L) { "The staged library is missing" }
         for (item in File(staging, TransferArchive.FilesPrefix).listFiles().orEmpty()) {
+            if (!TransferArchive.carriesFile(item.name)) continue
             transaction.replace(File(context.filesDir, item.name), item)
         }
         fun database(name: String, source: File) {
@@ -230,11 +231,13 @@ object TransferRestore {
         } else {
             transaction.preserve(File(context.filesDir, "datastore"))
         }
-        if (legacy) {
-            listOf(MusicService.PERSISTENT_QUEUE_FILE, MusicService.PERSISTENT_AUTOMIX_FILE,
-                MusicService.PERSISTENT_MANUAL_QUEUE_FILE, MusicService.PERSISTENT_PLAYER_STATE_FILE).forEach {
-                transaction.replace(File(context.filesDir, it), null)
-            }
+        listOf(
+            MusicService.PERSISTENT_QUEUE_FILE,
+            MusicService.PERSISTENT_AUTOMIX_FILE,
+            MusicService.PERSISTENT_MANUAL_QUEUE_FILE,
+            MusicService.PERSISTENT_PLAYER_STATE_FILE,
+        ).forEach {
+            transaction.replace(File(context.filesDir, it), null)
         }
         transaction.preserve(context.noBackupFilesDir)
     }

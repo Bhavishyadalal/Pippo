@@ -815,7 +815,12 @@ class MusicService :
     @Volatile private var blendAhead = 1
     private var prefetchJob: Job? = null
     private val playbackReadAhead by lazy {
-        PlaybackReadAhead(playerCache) { createCacheDataSource(blockOnPlayerCache = true) }
+        PlaybackReadAhead(playerCache) { file ->
+            createCacheDataSource(
+                blockOnPlayerCache = true,
+                stream = CustomStreamResult(streamUrl = file.uri.toString(), requestHeaders = file.headers),
+            )
+        }
     }
     private var readAheadJob: Job? = null
     private var artworkAheadJob: Job? = null
@@ -4628,8 +4633,13 @@ class MusicService :
         val size = runCatching {
             androidx.media3.datasource.cache.ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
         }.getOrDefault(-1L)
-        if (size > 0 && request.position == size && request.length == C.LENGTH_UNSET.toLong()) return true
-        val length = request.length.takeIf { it > 0 } ?: (size - request.position)
+        if (size > 0 && request.position == size) return true
+        val remaining = size - request.position
+        val length = when {
+            request.length <= 0 -> remaining
+            size > 0 -> minOf(request.length, remaining)
+            else -> request.length
+        }
         return length > 0 && playerCache.isCached(key, request.position, length)
     }
 
@@ -4680,7 +4690,9 @@ class MusicService :
             // wasn't already in the cache: the song played as Opus with a FLAC badge until the
             // decoder said otherwise.
             if (mediaId.startsWith(ModuleCacheKeyPrefix)) {
-                if (offline && !hasCachedStreamRange(mediaId, dataSpec)) throw com.music.innertube.OfflineModeException()
+                if ((offline || dataSpec.uri.scheme == null) && !hasCachedStreamRange(mediaId, dataSpec)) {
+                    throw com.music.innertube.OfflineModeException()
+                }
                 return@Factory dataSpec.withRequestHeaders(
                     dataSpec.httpRequestHeaders + (if (stream != null && stream.cacheKey == mediaId) stream.requestHeaders
                         else moduleStreamHeaders[mediaId].orEmpty())
@@ -4689,6 +4701,11 @@ class MusicService :
 
             // a song streamed from the linked phone goes to the phone's address as it is
             if (mediaId.startsWith(com.mochyy.mochymusic.link.PhoneFiles.CacheKeyPrefix)) return@Factory dataSpec
+
+            if (stream != null && stream.cacheKey == mediaId && stream.streamUrl == mediaId) {
+                if (!hasCachedStreamRange(mediaId, dataSpec)) throw com.music.innertube.OfflineModeException()
+                return@Factory dataSpec
+            }
 
             val previousLookup = songUrlCache[mediaId]
             val currentKey = if (offline) null else warmYouTubeKey(mediaId)
@@ -4702,6 +4719,7 @@ class MusicService :
             if (scheme == "content" || scheme == "file") {
                 return@Factory dataSpec
             }
+            if (mediaId.startsWith("LOCAL_")) throw java.io.FileNotFoundException("Local audio is unavailable")
 
             if (holdsWhole(downloadCache, mediaId, dataSpec)) return@Factory dataSpec
             if (!shouldBypassCache) {
@@ -4984,8 +5002,12 @@ class MusicService :
             val savedIsUsable = saved != null && sourceModules.isUsable(saved.providerId)
             if (saved != null && !savedIsUsable) forcedRoutes.remove(mediaId, saved)
             val forced = handoff != null || savedIsUsable
-            val offline = com.mochyy.mochymusic.utils.OfflineMode.isOn
-            val stream = (if (!forced || offline) deviceStream(mediaItem) else null) ?: routeStream(mediaItem)
+            val useCachedAudio = com.mochyy.mochymusic.utils.OfflineMode.isOn ||
+                (::connectivityObserver.isInitialized && !connectivityObserver.networkStatus.value)
+            // A hand-off must prove the selected provider opens before it can commit.
+            val stream = (if (handoff == null && (!forced || useCachedAudio)) {
+                deviceStream(mediaItem, useCachedAudio)
+            } else null) ?: routeStream(mediaItem)
             currentCoroutineContext().ensureActive()
             // A prepare may survive the change of queue occurrence. Resolve it again against
             // the current route instead of leaving its source without a timeline.
@@ -5577,12 +5599,14 @@ class MusicService :
         }
     }
 
-    private fun readAheadCanUseNetwork() =
-        ::connectivityObserver.isInitialized && ::connectivityManager.isInitialized &&
-            !com.mochyy.mochymusic.utils.OfflineMode.isOn &&
-            !dataStore.get(OfflineModeKey, false) && connectivityObserver.networkStatus.value &&
-            !connectivityManager.isActiveNetworkMetered &&
-            (!dataStore.get(DataSaverKey, false) || !DataSaver.isActive(this))
+    private fun readAheadCanUseNetwork(): Boolean {
+        if (!::connectivityObserver.isInitialized ||
+            com.mochyy.mochymusic.utils.OfflineMode.isOn || dataStore.get(OfflineModeKey, false)
+        ) return false
+        val network = connectivityObserver.networkSnapshot.value
+        return network.validated && !network.metered &&
+            (!dataStore.get(DataSaverKey, false) || dataStore.get(DataSaverMobileOnlyKey, true))
+    }
 
     private fun schedulePlaybackReadAhead() {
         if (destroying || !playerInitialized.value || !::connectivityManager.isInitialized ||
@@ -5594,7 +5618,8 @@ class MusicService :
             secondaryPlayer?.currentMediaItem?.mediaId)).toSet()
         val playing = current != null && player.isPlaying && castConnectionHandler?.isCasting?.value != true
         val enabled = dataStore.get(PlaybackReadAheadKey, true)
-        val online = enabled && playing && readAheadCanUseNetwork()
+        val canWarm = enabled && readAheadCanUseNetwork()
+        val online = canWarm && playing
         val covers = if (online) upcoming.mapNotNull { item ->
             (item.metadata?.thumbnailUrl ?: item.mediaMetadata.artworkUri?.toString())
                 ?.let { PlaybackReadAhead.artworkUrl(it) }
@@ -5613,9 +5638,11 @@ class MusicService :
             }
         }
 
-        if (!enabled || !online) {
+        if (!canWarm) {
             warmedModules.clear()
             if (!enabled) warmYouTube.clear()
+        } else {
+            warmedModules.keys.retainAll(upcomingIds.toSet() + listOfNotNull(current?.mediaId))
         }
         if (!online || current == null) {
             readAheadPlan = null
@@ -5632,16 +5659,11 @@ class MusicService :
         if (plan == readAheadPlan) return
         readAheadPlan = plan
         readAheadJob?.cancel()
-        warmedModules.keys.retainAll(upcomingIds.toSet() + current.mediaId)
         val expired = readAheadAge.filter { (id, age) -> playedSequence - age >= 5 && id !in protectedReadAheadIds }.keys
         readAheadJob = scope.launch {
             for (id in expired) {
                 playbackReadAhead.evict(id) { id !in protectedReadAheadIds }
                 if (id !in protectedReadAheadIds) readAheadAge.remove(id)
-            }
-            if (!online) {
-                readAheadPlan = null
-                return@launch
             }
             prefetchJob?.cancel()
             delay(1_500L)
@@ -5655,11 +5677,8 @@ class MusicService :
                 readAheadPlan = null
                 return@launch
             }
-            // Do not use the whole cache budget on one large lossless recording.
             val cacheMiB = dataStore.get(MaxSongCacheSizeKey, 1024)
-            val budget = if (cacheMiB == -1) PlaybackReadAhead.CurrentBytes
-                else minOf(PlaybackReadAhead.CurrentBytes, cacheMiB * 1024L * 1024 / 2)
-            if (budget < PlaybackReadAhead.UpcomingBytes) return@launch
+            if (cacheMiB != -1 && cacheMiB * 1024L * 1024 / 2 < PlaybackReadAhead.UpcomingBytes) return@launch
             fun allowed() = readAheadCanUseNetwork() && dataStore.get(PlaybackReadAheadKey, true)
             withContext(Dispatchers.IO) {
                 // Give the next song first use of the read-ahead budget.
@@ -5678,25 +5697,7 @@ class MusicService :
             }
         }
         // Unplayed look-ahead entries expire too, for example when the queue is replaced.
-        if (online) upcomingIds.forEach { readAheadAge[it] = playedSequence }
-    }
-
-    private fun knownReadAheadFile(mediaId: String): PlaybackReadAhead.File? {
-        if (onThePhone(mediaId)) return null
-        val resolved = playingStreams[mediaId]
-        if (resolved != null) {
-            val uri = resolved.streamUrl.toUri()
-            val key = resolved.cacheKey ?: return null
-            if (resolved.isDash || resolved.isHls || resolved.widevineLicense != null ||
-                resolved.decryptionKey != null || !key.startsWith(ModuleCacheKeyPrefix) ||
-                uri.scheme !in setOf("http", "https") ||
-                uri.lastPathSegment?.substringAfterLast('.')?.lowercase() in setOf("m3u8", "mpd")
-            ) return null
-            return PlaybackReadAhead.File(mediaId, key, uri, moduleStreamHeaders[key].orEmpty())
-        }
-        val cached = cachedYouTube(mediaId) ?: return null
-        if (mediaId in bypassCacheForQualityChange) return null
-        return PlaybackReadAhead.File(mediaId, mediaId, cached.url.toUri(), cached.headers)
+        upcomingIds.forEach { readAheadAge[it] = playedSequence }
     }
 
     private suspend fun warmUpcomingTrack(item: MediaItem, allowed: () -> Boolean, cacheBytes: Boolean = true) {
@@ -5707,14 +5708,16 @@ class MusicService :
         val skip = recentFailures(id)
         val order = sourceModules.order.value.filter { it !in skip && sourceModules.isUsable(it) }
         if (order.isEmpty()) return
-        val warmed = warmedModules[id]
-        if (warmed != null && warmed.order == order && warmed.expiresAt > System.currentTimeMillis() &&
-            warmed.config == sourceModules.playbackConfig(warmed.route.module)
-        ) return
+        val warmed = warmedModules[id]?.takeIf {
+            it.order == order && it.expiresAt > System.currentTimeMillis() &&
+                sourceModules.module(it.route.module.info.id) === it.route.module &&
+                it.config == sourceModules.playbackConfig(it.route.module)
+        }
+        if (warmed != null && !cacheBytes) return
         val requestedPicks = order.mapNotNull { provider ->
             sourceModules.module(provider)?.let { provider to sourceModules.playbackConfig(it) }
         }.toMap()
-        when (val route = sourceModules.route(trackQueryOf(id, item.metadata), skip)) {
+        when (val route = warmed?.route ?: sourceModules.route(trackQueryOf(id, item.metadata), skip)) {
             is SourceModules.Route.Module -> {
                 val stream = route.stream
                 val uri = stream.url.toUri()
@@ -5724,7 +5727,7 @@ class MusicService :
                     sourceModules.module(route.module.info.id) !== route.module ||
                     route.selectedQuality != sourceModules.streamQuality(route.module, config.picks)
                 ) return
-                if (allowed() && id in protectedReadAheadIds && route.module.signIn == null &&
+                if (warmed == null && allowed() && id in protectedReadAheadIds && route.module.signIn == null &&
                     sourceModules.isUsable(route.module.info.id)
                 ) {
                     // Retain a usable lookup even when byte prefetch loses a cache lock.
@@ -6100,7 +6103,7 @@ class MusicService :
      * song played that module's online stream instead, and otherwise it was announced as playing
      * from YouTube Music.
      */
-    private suspend fun deviceStream(mediaItem: androidx.media3.common.MediaItem): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
+    private suspend fun deviceStream(mediaItem: MediaItem, useCachedAudio: Boolean): CustomStreamResult? {
         val mediaId = mediaItem.mediaId
         val uri = mediaItem.localConfiguration?.uri
         val file = when {
@@ -6127,10 +6130,10 @@ class MusicService :
                 source = "your downloads",
             )
         }
-        // Persist only the safe, complete-cache eligibility marker, not signed stream URLs.
-        // An offline replay never needs to rediscover a provider or send its credentials.
-        if (com.mochyy.mochymusic.utils.OfflineMode.isOn) {
-            completeModuleCacheKey(playerCache, mediaId)?.let { key ->
+        // An offline replay only needs the complete rendition's cache key.
+        if (useCachedAudio) {
+            val key = if (isFullyCached(mediaId)) mediaId else completeModuleCacheKey(playerCache, mediaId)
+            if (key != null) {
                 resolvedSourceIds[mediaId] = PlayingFrom.Device
                 forgetModuleFacts(mediaId)
                 notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "Cached audio"))
@@ -6503,7 +6506,7 @@ class MusicService :
                 reload(target, latestSafePosition)
                 val outcome = withTimeoutOrNull(20_000L) { handoff.ready.await() }
                     ?: ProviderSwitch.HandoffResult.Failed(getString(R.string.pc_force_open_timeout))
-                success = outcome == ProviderSwitch.HandoffResult.Ready && currentTarget() == target &&
+                success = outcome == ProviderSwitch.HandoffResult.Ready && handoff.stream != null && currentTarget() == target &&
                     player.playerError == null && sourceModules.isUsable(route.providerId) &&
                     !com.mochyy.mochymusic.utils.OfflineMode.isOn
                 if (success) {
@@ -6559,11 +6562,18 @@ class MusicService :
         if (timeline.isEmpty) return C.INDEX_UNSET
         // repeat-one would only ever give back the song that just failed
         val repeatMode = if (player.repeatMode == REPEAT_MODE_ONE) REPEAT_MODE_OFF else player.repeatMode
+        val moduleKeys by lazy {
+            playerCache.keys.mapNotNull { key -> moduleCacheMediaId(key)?.let { it to key } }
+                .groupBy({ it.first }, { it.second })
+        }
         var index = player.currentMediaItemIndex
         repeat(timeline.windowCount) {
             index = timeline.getNextWindowIndex(index, repeatMode, player.shuffleModeEnabled)
             if (index == C.INDEX_UNSET || index == player.currentMediaItemIndex) return C.INDEX_UNSET
-            if (playsOffline(player.getMediaItemAt(index))) return index
+            val item = player.getMediaItemAt(index)
+            if (playsFromLocalOrPrimaryCache(item) ||
+                moduleKeys[item.mediaId].orEmpty().any { isCompleteModuleCache(playerCache, it) }
+            ) return index
         }
         return C.INDEX_UNSET
     }
@@ -6576,11 +6586,13 @@ class MusicService :
     }
 
     /** An imported file, a download, or a song the player has cached whole. */
-    private fun playsOffline(item: androidx.media3.common.MediaItem): Boolean {
+    private fun playsOffline(item: MediaItem): Boolean =
+        playsFromLocalOrPrimaryCache(item) || completeModuleCacheKey(playerCache, item.mediaId) != null
+
+    private fun playsFromLocalOrPrimaryCache(item: MediaItem): Boolean {
         val scheme = item.localConfiguration?.uri?.scheme
-        return scheme == "content" || scheme == "file" || item.mediaId.startsWith("LOCAL_") ||
-            isFullyDownloaded(item.mediaId) || isFullyCached(item.mediaId) ||
-            completeModuleCacheKey(playerCache, item.mediaId) != null
+        return scheme == "content" || scheme == "file" ||
+            isFullyDownloaded(item.mediaId) || isFullyCached(item.mediaId)
     }
 
     /** every byte of the song is in the player's own cache, from having played it */

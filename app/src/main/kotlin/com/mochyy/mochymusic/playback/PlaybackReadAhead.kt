@@ -2,7 +2,6 @@ package com.mochyy.mochymusic.playback
 
 import android.content.Context
 import android.net.Uri
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -24,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 @UnstableApi
 internal class PlaybackReadAhead(
     private val cache: SimpleCache,
-    private val dataSources: () -> DataSource.Factory,
+    private val dataSources: (File) -> DataSource.Factory,
 ) {
     data class File(
         val mediaId: String,
@@ -40,7 +39,7 @@ internal class PlaybackReadAhead(
         written.getOrPut(mediaId) { ConcurrentHashMap.newKeySet<String>() }.add(key)
     }
 
-    suspend fun fill(file: File, limit: Long, readToEnd: Boolean = false, allowRead: () -> Boolean) {
+    suspend fun fill(file: File, limit: Long, allowRead: () -> Boolean) {
         if (limit <= 0 || !allowRead()) return
         val context = currentCoroutineContext()
         runInterruptible(Dispatchers.IO) {
@@ -49,15 +48,14 @@ internal class PlaybackReadAhead(
             val start = cache.getCachedLength(file.key, 0L, target).coerceAtLeast(0)
             if (start >= target || !allowRead()) return@runInterruptible
 
-            val source = dataSources().createDataSource()
+            val source = dataSources(file).createDataSource()
             try {
-                // An unbounded request for the active track lets Media3 record the real EOF.
-                // The read loop still enforces the byte budget.
                 val request = DataSpec.Builder().setUri(file.uri).setKey(file.key)
                     .setPosition(start).setHttpRequestHeaders(file.headers)
                     .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
-                if (!readToEnd) request.setLength(target - start)
-                source.open(request.build())
+                    .setLength(target - start)
+                    .build()
+                source.open(request)
                 val buffer = ByteArray(32 * 1024)
                 var position = start
                 var nextNetworkCheck = start
@@ -107,7 +105,6 @@ internal class PlaybackReadAhead(
 
     companion object {
         const val UpcomingBytes = 512L * 1024
-        const val CurrentBytes = 64L * 1024 * 1024
         const val ArtworkPixels = 1200
 
         fun artworkUrl(url: String): String {

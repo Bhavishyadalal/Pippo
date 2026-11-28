@@ -282,8 +282,8 @@ class SourceModules @Inject constructor(
         walk(
             if (providerId == null) _downloadOrder.value else listOf(providerId),
             track,
-            if (quality == DownloadQuality.LOSSLESS) skip + YouTubeId else skip,
-            ::isUsableForDownload,
+            skip,
+            { id -> supportsDownloadQuality(id, quality) && isUsableForDownload(id) },
             { id, module ->
                 val selected = picks(id)
                 val choice = qualityChoice(module)
@@ -489,6 +489,11 @@ class SourceModules @Inject constructor(
         private const val SaverOption = "high"
         /** youtube music in the provider order: not a module, and needs no account */
         const val YouTubeId = "youtube"
+
+        // These built-in sources only offer lossy audio. Other modules are checked
+        // against the actual stream because an advertised quality may still fall back.
+        internal fun supportsDownloadQuality(id: String, quality: DownloadQuality): Boolean =
+            quality != DownloadQuality.LOSSLESS || (id != YouTubeId && id != JioSaavnModule.Id)
         // modules added later (jiosaavn, link modules) aren't listed: refresh slots them in just ahead of youtube, where they get asked
         private val KnownOrder = listOf(MonochromeModule.Id, AppleMusicModule.Id, YouTubeId)
     }

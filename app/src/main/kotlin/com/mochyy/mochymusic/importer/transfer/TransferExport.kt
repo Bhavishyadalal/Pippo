@@ -129,8 +129,10 @@ class TransferExporter @Inject constructor(
                     val uri = cursor.getString(1) ?: continue
                     val entry = JSONObject().put("id", id).put("uri", uri)
                     val parsed = Uri.parse(uri)
-                    if (parsed.scheme == "content" && parsed.authority != MediaStore.AUTHORITY) {
-                        mediaStoreUri(parsed)?.let { entry.put("mediaUri", it.toString()) }
+                    if (parsed.scheme == "content") {
+                        if (parsed.authority != MediaStore.AUTHORITY) {
+                            mediaStoreUri(parsed)?.let { entry.put("mediaUri", it.toString()) }
+                        }
                         describeFile(parsed)?.let { (name, size) -> entry.put("name", name).put("size", size) }
                     }
                     out.put(entry)

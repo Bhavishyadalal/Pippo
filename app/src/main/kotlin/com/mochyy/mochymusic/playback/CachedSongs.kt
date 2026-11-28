@@ -130,7 +130,9 @@ constructor(
      * length saved with the song's format fills in, the same way playback checks it.
      */
     private fun isWhole(song: Song, entry: CacheEntry): Boolean {
-        val length = entry.length.takeIf { it > 0 } ?: song.format?.contentLength ?: return false
+        val length = entry.length.takeIf { it > 0 }
+            ?: song.format?.contentLength?.takeIf { it > 0 }
+            ?: return false
         return entry.cachedBytes >= length &&
             runCatching { playerCache.isCached(entry.key, 0, length) }.getOrDefault(false)
     }

@@ -110,9 +110,10 @@ fun DownloadSettingsScreen(
 
     val eligible = buildList {
         add("")
-        if (quality != DownloadQuality.LOSSLESS) add(SourceModules.YouTubeId)
+        if (SourceModules.supportsDownloadQuality(SourceModules.YouTubeId, quality)) add(SourceModules.YouTubeId)
         entries.filter { entry ->
             entry.enabled && entry.adds(ModuleFeature.AudioSource) &&
+                SourceModules.supportsDownloadQuality(entry.id, quality) &&
                 (entry.module.signIn == null || entry.account is AccountState.SignedIn)
         }.forEach { add(it.id) }
     }
