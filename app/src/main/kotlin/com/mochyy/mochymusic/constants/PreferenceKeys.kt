@@ -854,6 +854,7 @@ enum class PlayerBottomBarStyle(val displayName: String) {
     STACK("Stack"),
     /** the phone's volume, with the lyrics and queue buttons under it */
     VOLUME("Volume"),
+    FLAT("Flat controls"),
 }
 
 val PlayerBottomBarStyleKey = stringPreferencesKey("playerBottomBarStyle")

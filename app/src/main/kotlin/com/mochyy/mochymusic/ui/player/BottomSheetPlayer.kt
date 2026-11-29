@@ -42,6 +42,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -416,8 +417,8 @@ private fun PlayerSheet(
     // the colours the new flagship's backdrop and cover fade drift between
     val ambient = rememberAmbientColors()
     // what sits under the play buttons: the card deck or the volume bar, again each flagship with its own
-    val (classicBarStyle, onClassicBarStyle) = rememberEnumPreference(PlayerBottomBarStyleKey, PlayerBottomBarStyle.STACK)
-    val (flagshipBarStyle, onFlagshipBarStyle) = rememberEnumPreference(FlagshipBottomBarStyleKey, PlayerBottomBarStyle.STACK)
+    val (classicBarStyle, onClassicBarStyle) = rememberEnumPreference(PlayerBottomBarStyleKey, PlayerBottomBarStyle.FLAT)
+    val (flagshipBarStyle, onFlagshipBarStyle) = rememberEnumPreference(FlagshipBottomBarStyleKey, PlayerBottomBarStyle.FLAT)
     // the Turntable is built on the new flagship, so it takes the new bottom bar rather than the classic's
     val newBottomBar = isFlagship || isTurntable
     // the card under the buttons: the classic's glass, or the new flagship's faint outlined one
@@ -425,12 +426,13 @@ private fun PlayerSheet(
     val barStyle = if (newBottomBar) flagshipBarStyle else classicBarStyle
     val onBarStyle: (PlayerBottomBarStyle) -> Unit = if (newBottomBar) onFlagshipBarStyle else onClassicBarStyle
     StudioCameraEffect(studio, studioCapture, studioPieces, barStyle)
-    // while the bar is edited both its styles are built, each lifted off the player for the editor
+    // While the bar is edited, each style is built and lifted off the player.
     val barLifted by remember { derivedStateOf { studioPieces.liftedPart == LiftedPart.BAR } }
     val showDeck = showPlayerBottomCard && barStyle == PlayerBottomBarStyle.STACK
-    val showVolumeBar = barStyle == PlayerBottomBarStyle.VOLUME
+    val showVolumeBar = barStyle != PlayerBottomBarStyle.STACK
+    val useFlagshipBar = newBottomBar || barStyle == PlayerBottomBarStyle.FLAT
     // the flagship's bar has no card to grow a page from, so the page grows out of the pill's lyrics or queue half
-    val pillMorph = newBottomBar && showVolumeBar
+    val pillMorph = useFlagshipBar && showVolumeBar
     val pageLook = if (pillMorph) FlagshipPillLook else cardLook
     // a style stored by the ones these replaced lands on its successor
     val (storedPlayerStyle, onStoredPlayerStyle) = rememberPreference(com.mochyy.mochymusic.constants.PlayerStyleKey, "")
@@ -1187,7 +1189,8 @@ private fun PlayerSheet(
                     },
                     bottom = { barModifier ->
                         when {
-                            showVolumeBar && newBottomBar -> FlagshipBottomBar(
+                            showVolumeBar && useFlagshipBar -> FlagshipBottomBar(
+                                flat = barStyle == PlayerBottomBarStyle.FLAT,
                                 progressProvider = progressProvider,
                                 isActive = ::menuActionActive,
                                 onAction = onMenuAction,
@@ -1371,39 +1374,48 @@ private fun PlayerSheet(
             }
 
             if ((showVolumeBar || barLifted) && deckMounted) {
-                val volumeBarModifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .widthIn(max = 600.dp)
-                    .padding(
-                        bottom = if (newBottomBar) flagshipBarFootprint() - FlagshipBarHeight
-                        else playerVolumeBarFootprint() - PlayerVolumeBarHeight
-                    )
-                    .padding(horizontal = 26.dp)
-                    .studioAnchor(studioAnchors) { it.volumeBar }
-                    .studioBarLayer(studioParts) { it.volumeBar }
-                    .studioPiece(studioPieces, StudioPieces.VOLUME_BAR)
-                    .graphicsLayer {
-                        alpha = 1f - controlsHidden
-                        translationY = controlsHidden * size.height * 0.75f
-                        letTouchesThroughWhenHidden()
+                for (style in PlayerBottomBarStyle.entries) {
+                    if (style == PlayerBottomBarStyle.STACK || (!barLifted && style != barStyle)) continue
+                    key(style) {
+                        val flat = style == PlayerBottomBarStyle.FLAT
+                        val flagshipBar = newBottomBar || flat
+                        val volumeBarModifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .widthIn(max = 600.dp)
+                            .padding(
+                                bottom = if (flagshipBar) flagshipBarFootprint() - FlagshipBarHeight
+                                else playerVolumeBarFootprint() - PlayerVolumeBarHeight
+                            )
+                            .padding(horizontal = 26.dp)
+                            .studioAnchor(studioAnchors) { it.bar(style) }
+                            .studioBarLayer(studioParts) { it.bar(style) }
+                            .studioPiece(studioPieces, StudioPieces.bar(style))
+                            .graphicsLayer {
+                                alpha = 1f - controlsHidden
+                                translationY = controlsHidden * size.height * 0.75f
+                                letTouchesThroughWhenHidden()
+                            }
+                        if (flagshipBar) {
+                            FlagshipBottomBar(
+                                flat = flat,
+                                progressProvider = progressProvider,
+                                isActive = ::menuActionActive,
+                                onAction = onMenuAction,
+                                onPageFrom = { morph.cardRect = it },
+                                pages = transition.takeUnless { barLifted },
+                                preview = barLifted,
+                                modifier = volumeBarModifier,
+                            )
+                        } else {
+                            PlayerVolumeBar(
+                                progressProvider = progressProvider,
+                                isActive = ::menuActionActive,
+                                onAction = onMenuAction,
+                                preview = barLifted,
+                                modifier = volumeBarModifier,
+                            )
+                        }
                     }
-                if (newBottomBar) {
-                    FlagshipBottomBar(
-                        progressProvider = progressProvider,
-                        isActive = ::menuActionActive,
-                        onAction = onMenuAction,
-                        // the page grows out of the button that was tapped, not out of a card that isn't there
-                        onPageFrom = { morph.cardRect = it },
-                        pages = transition,
-                        modifier = volumeBarModifier,
-                    )
-                } else {
-                    PlayerVolumeBar(
-                        progressProvider = progressProvider,
-                        isActive = ::menuActionActive,
-                        onAction = onMenuAction,
-                        modifier = volumeBarModifier,
-                    )
                 }
             }
 
@@ -1433,7 +1445,7 @@ private fun PlayerSheet(
                 }
             }
             val belowControls = sessionVolumeSpace + when {
-                showVolumeBar && newBottomBar -> flagshipBarFootprint()
+                showVolumeBar && useFlagshipBar -> flagshipBarFootprint()
                 showVolumeBar -> playerVolumeBarFootprint()
                 showPlayerBottomCard -> PlayerDeckHeight
                 else -> WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
