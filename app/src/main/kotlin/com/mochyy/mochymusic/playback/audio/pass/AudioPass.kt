@@ -235,6 +235,12 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
             directReleasedAt = 0L
             return false
         }
+        // An explicit non-USB route or Android's Bluetooth media route can
+        // open immediately while the platform reclaims the DAC.
+        val route = outputs.currentRoute()
+        val preferredKind = route.preferred?.let { AudioOutputs.kindOf(it.type) }
+        if (preferredKind != null && preferredKind != AudioOutputs.Kind.USB) return false
+        if (route.confirmedByPolicy && route.expected?.let { AudioOutputs.kindOf(it.type) } == AudioOutputs.Kind.BLUETOOTH) return false
         return true
     }
 
