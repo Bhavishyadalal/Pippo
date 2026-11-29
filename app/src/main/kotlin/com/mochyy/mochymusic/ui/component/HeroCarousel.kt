@@ -132,6 +132,9 @@ import com.music.innertube.models.SongItem
 import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.models.YTItem
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -797,12 +800,6 @@ private fun HeroPager(
     val (disableBlur) = rememberPreference(DisableBlurKey, defaultValue = true)
     val edgeBlur = !disableBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    var canvasAttached by remember { mutableStateOf(false) }
-    LaunchedEffect(navSettledState) {
-        snapshotFlow { navSettledState.value }.first { it }
-        canvasAttached = true
-    }
-
     // a swipe bows the wipe's edge round, an auto-advance keeps it straight. it's set as soon as a
     // finger lands and held through the fling until the pager settles, eased so grabbing a card
     // mid-advance bends the edge instead of snapping it
@@ -848,10 +845,9 @@ private fun HeroPager(
                     pageOffset = { pagerState.offsetOf(page) },
                     isThisPlaying = isPlaying && nowPlaying?.id == item.mediaId,
                     wipeCurve = { wipeCurve },
-                    isPagerMoving = { pagerState.isScrollInProgress },
-                    canvasAttached = canvasAttached,
-                    // a peeking card holds its canvas still, so only the one in front decodes video
-                    canvasMayPlay = { navSettledState.value && (!peek || pagerState.settledPage == page) },
+                    canvasMayPlay = {
+                        !heroHeld() && pagerState.settledPage == page && !pagerState.isScrollInProgress
+                    },
                     edgeBlur = edgeBlur,
                     heroScrollProgressProvider = heroScrollProgressProvider,
                     onPrimaryClick = {
@@ -878,8 +874,6 @@ private fun HeroPage(
     pageOffset: () -> Float,
     wipeCurve: () -> Float,
     isThisPlaying: Boolean,
-    isPagerMoving: () -> Boolean,
-    canvasAttached: Boolean,
     canvasMayPlay: () -> Boolean,
     edgeBlur: Boolean,
     heroScrollProgressProvider: () -> Float,
@@ -892,8 +886,6 @@ private fun HeroPage(
             item = item,
             modifier = Modifier.pageMediaDrift(pageOffset, peek),
             edgeBlur = edgeBlur,
-            isPagerMoving = isPagerMoving,
-            canvasAttached = canvasAttached,
             canvasMayPlay = canvasMayPlay,
             heroScrollProgressProvider = heroScrollProgressProvider,
         )
@@ -929,23 +921,29 @@ private fun HeroMedia(
     item: HeroCarouselItem,
     modifier: Modifier = Modifier,
     edgeBlur: Boolean,
-    isPagerMoving: () -> Boolean,
-    canvasAttached: Boolean,
     canvasMayPlay: () -> Boolean,
     heroScrollProgressProvider: () -> Float,
 ) {
     val context = LocalContext.current
     val canvasEnabled by rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true)
     val canvasWifiOnly by rememberPreference(CanvasWifiOnlyKey, defaultValue = true)
-    var canvasArtwork by remember(item.mediaId) { mutableStateOf<CanvasArtwork?>(null) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val canAnimate = androidx.compose.runtime.rememberUpdatedState(canvasMayPlay)
+    val scrollProgress = androidx.compose.runtime.rememberUpdatedState(heroScrollProgressProvider)
+    // Read pager and scroll state as one Boolean so redraws during a fling don't recompose the card.
+    val heroVisible by remember {
+        derivedStateOf { canAnimate.value() && scrollProgress.value() < HeroStillFrom }
+    }
+    val mayPrepare = canvasEnabled && heroVisible && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    var canvasArtwork by remember(item.mediaId, canvasEnabled, canvasWifiOnly) { mutableStateOf<CanvasArtwork?>(null) }
 
-    LaunchedEffect(item.mediaId, canvasEnabled, canvasWifiOnly) {
+    LaunchedEffect(item.mediaId, mayPrepare, canvasWifiOnly) {
         val id = item.mediaId ?: return@LaunchedEffect
-        if (!canvasEnabled) return@LaunchedEffect
+        if (!mayPrepare) return@LaunchedEffect
+        canvasArtwork = null
 
         val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
         if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) return@LaunchedEffect
-        // data saver keeps the cover still, a canvas is a video loop
         if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) return@LaunchedEffect
 
         CanvasArtworkPlaybackCache.get(id)?.let {
@@ -964,10 +962,6 @@ private fun HeroMedia(
             CanvasArtworkPlaybackCache.put(id, fetched)
         }
     }
-
-    // derived so scrolling only recomposes when the hero starts moving, not on every frame. the
-    // video stops as soon as it does, so the scroll's blur is working from a still frame
-    val heroAtRest by remember { derivedStateOf { heroScrollProgressProvider() < HeroStillFrom } }
 
     val imageRequest = remember(item.thumbnailUrl, context) {
         ImageRequest.Builder(context)
@@ -1001,14 +995,12 @@ private fun HeroMedia(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    if (canvasAttached && canvasEnabled && canvasArtwork?.preferredAnimationUrl != null) {
+                    // Leaving composition releases the decoder. Pausing alone still prepares media.
+                    if (mayPrepare && canvasArtwork?.preferredAnimationUrl != null) {
                         CanvasArtworkPlayer(
                             primaryUrl = canvasArtwork?.preferredAnimationUrl,
                             fallbackUrl = null,
-                            // also held while the open player covers Home: it kept decoding and drawing
-                            // frames under it. It picks up where it was once Home shows again.
-                            isPlaying = canvasMayPlay() && heroAtRest && !isPagerMoving() &&
-                                !com.mochyy.mochymusic.LocalAppContentObscured.current.value,
+                            isPlaying = true,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
