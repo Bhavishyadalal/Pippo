@@ -174,7 +174,7 @@ fun indexSectionOf(title: String): IndexSection {
                 val pinyin = index?.getBucket(bucket)?.label.orEmpty()
                 // Labelled for now by its pinyin initial; the list relabels each section with the
                 // first character actually in it (see [indexSections]).
-                IndexSection(IndexScript.CHINESE, bucket, pinyin.ifBlank { folded })
+                IndexSection(IndexScript.CHINESE, bucket, pinyin)
             }
         }
         Character.UnicodeScript.CYRILLIC -> alphabetSection(IndexScript.CYRILLIC, folded)
@@ -204,15 +204,14 @@ private val sectionOrder = compareBy<IndexSection>({ it.script.ordinal }, { it.r
  * read as a second A-Z.
  */
 fun <T> indexSections(items: List<T>, nameOf: (T) -> String): List<Pair<IndexSection, List<T>>> {
-    val grouped = items
-        .map { it to indexSectionOf(nameOf(it)) }
-        .groupBy({ it.second }, { it.first })
+    val grouped = items.groupBy { indexSectionOf(nameOf(it)) }
     return grouped.entries
         .sortedWith { a, b -> sectionOrder.compare(a.key, b.key) }
         .map { (section, entries) ->
             val sorted = entries.sortedBy { nameOf(it).trim().lowercase() }
             val labelled = if (section.script == IndexScript.CHINESE) {
-                section.copy(label = nameOf(sorted.first()).trim().take(1))
+                val title = nameOf(sorted.first()).trim()
+                section.copy(label = String(Character.toChars(title.codePointAt(0))))
             } else {
                 section
             }
