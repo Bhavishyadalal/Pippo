@@ -939,8 +939,14 @@ private fun PlayerSheet(
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.REPEAT -> playerConnection.player.toggleRepeatMode()
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.SHUFFLE ->
                     playerConnection.player.shuffleModeEnabled = !playerConnection.player.shuffleModeEnabled
-                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.LYRICS -> transition.open(PlayerPage.LYRICS)
-                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.QUEUE -> transition.open(PlayerPage.QUEUE)
+                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.LYRICS -> {
+                    if (transition.page == PlayerPage.LYRICS) transition.close()
+                    else transition.open(PlayerPage.LYRICS)
+                }
+                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.QUEUE -> {
+                    if (transition.page == PlayerPage.QUEUE) transition.close()
+                    else transition.open(PlayerPage.QUEUE)
+                }
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.SPEED -> showPlaybackSpeed = true
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.EQUALIZER -> openEqualizer()
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.OUTPUT -> showDeviceOutput = true
