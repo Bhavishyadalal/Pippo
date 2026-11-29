@@ -86,17 +86,16 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                 audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume,
             )
         }
-    val musicVolume =
-        remember {
-            mutableFloatStateOf(playerConnection?.player?.volume ?: 1f)
-        }
+    val musicVolume by remember(service) {
+        service?.playerVolume ?: MutableStateFlow(1f)
+    }.collectAsState()
 
-    val devices by remember { service?.audioOutputs?.devices ?: MutableStateFlow(emptyList()) }.collectAsState()
+    val devices by remember(service) { service?.audioOutputs?.devices ?: MutableStateFlow(emptyList()) }.collectAsState()
     val cast = service?.castConnectionHandler
-    val castTargets by remember { cast?.targets ?: MutableStateFlow(emptyList()) }.collectAsState()
-    val castingTo by remember { cast?.castDeviceName ?: MutableStateFlow(null) }.collectAsState()
-    val isCasting by remember { cast?.isCasting ?: MutableStateFlow(false) }.collectAsState()
-    val isConnecting by remember { cast?.isConnecting ?: MutableStateFlow(false) }.collectAsState()
+    val castTargets by remember(cast) { cast?.targets ?: MutableStateFlow(emptyList()) }.collectAsState()
+    val castingTo by remember(cast) { cast?.castDeviceName ?: MutableStateFlow(null) }.collectAsState()
+    val isCasting by remember(cast) { cast?.isCasting ?: MutableStateFlow(false) }.collectAsState()
+    val isConnecting by remember(cast) { cast?.isConnecting ?: MutableStateFlow(false) }.collectAsState()
     // the receiver tapped last, so its row can say it's connecting (a tv launching its player takes a few seconds)
     var tappedTarget by remember { mutableStateOf<String?>(null) }
     val (passthrough) = rememberPreference(UsbPassthroughKey, false)
@@ -154,10 +153,9 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
             VolumeCard(
                 icon = R.drawable.music_note,
                 title = stringResource(R.string.ps_device_music_volume),
-                value = musicVolume.floatValue,
+                value = musicVolume,
                 onValueChange = { next ->
-                    musicVolume.floatValue = next
-                    playerConnection?.player?.volume = next
+                    service?.playerVolume?.value = next
                 },
             )
 
