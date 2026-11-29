@@ -106,20 +106,13 @@ class BackupRestoreViewModel @Inject constructor(
     }
 
     fun previewCsvFile(context: Context, uri: Uri): CsvImportState {
-        val previewRows = mutableListOf<List<String>>()
-        val csvState: CsvImportState
         runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                val lines = stream.bufferedReader().readLines()
-                val rowsToPreview = lines.take(6).map { parseCsvLine(it) }
-                previewRows.addAll(rowsToPreview)
-
-                val hasHeader = lines.isNotEmpty() && lines[0].contains(",")
-                csvState = CsvImportState(
-                    previewRows = previewRows,
-                    hasHeader = hasHeader,
+                val lines = stream.bufferedReader().lineSequence().take(6).toList()
+                return CsvImportState(
+                    previewRows = lines.map(::parseCsvLine),
+                    hasHeader = lines.firstOrNull()?.contains(",") == true,
                 )
-                return csvState
             }
         }.onFailure {
             reportException(it)
@@ -148,7 +141,7 @@ class BackupRestoreViewModel @Inject constructor(
                     val parts = parseCsvLine(line)
 
                     if (parts.isNotEmpty()) {
-                        if (columnMapping.artistColumnIndex < parts.size && columnMapping.titleColumnIndex < parts.size) {
+                        if (columnMapping.artistColumnIndex in parts.indices && columnMapping.titleColumnIndex in parts.indices) {
                             val title = parts[columnMapping.titleColumnIndex].trim()
                             val artistStr = parts[columnMapping.artistColumnIndex].trim()
                             val url = if (columnMapping.urlColumnIndex >= 0 && columnMapping.urlColumnIndex < parts.size) {
@@ -241,7 +234,7 @@ class BackupRestoreViewModel @Inject constructor(
         runCatching {
             context.applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
                 val lines = stream.bufferedReader().readLines()
-                if (lines.first().startsWith("#EXTM3U")) {
+                if (lines.firstOrNull()?.startsWith("#EXTM3U") == true) {
                     lines.forEachIndexed { _, rawLine ->
                         if (rawLine.startsWith("#EXTINF:")) {
 
