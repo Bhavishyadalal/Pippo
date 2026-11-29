@@ -1,7 +1,7 @@
 # Pippo artwork and branding integration
 
-- Icon 01 is the default. Icons 01–10 are portraits; 11–20 include the Pippo name. All twenty are selectable through Customisation → Icons.
-- Each icon has legacy and adaptive launcher resources. A neutral white three-bar music mark is used for notifications, themed icons, navigation and the launch animation.
+- **Launcher** uses Purple Neon Liquid Glass by default. Customisation → Icons includes the new metallic ribbon and cozy artwork collections, Black Ribbon P, Silver Headphones and earlier choices. Launcher masks and themed icons depend on Android and the launcher.
+- Each new icon has legacy and adaptive launcher resources. Purple Neon Liquid Glass and the other metallic ribbon designs also support themed icons on compatible launchers.
 - Character 02 (female) and 06 (male) each have welcome, listening, thanks and additional waving illustrations. Production images are resized WebP resources, loaded through Coil.
 - A random character and welcome variation are selected once per process. Rotation and recomposition do not reroll them. Artwork is used in phone onboarding, Android TV onboarding and About.
 - Old launcher aliases, original onboarding sprite layers, owner portraits and unused large wrapped illustrations were removed. Icon changes enable the new launcher component before disabling the old ones; selection is saved only after success.
