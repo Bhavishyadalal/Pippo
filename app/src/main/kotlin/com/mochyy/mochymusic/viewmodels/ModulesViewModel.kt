@@ -22,6 +22,7 @@ import com.mochyy.mochymusic.module.ModuleServer
 import com.mochyy.mochymusic.module.ResolveResult
 import com.mochyy.mochymusic.module.ServerListModule
 import com.mochyy.mochymusic.module.ServerProblem
+import com.mochyy.mochymusic.module.SourceModule
 import com.mochyy.mochymusic.module.StreamDrm
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.modules.CatalogModule
@@ -69,6 +70,8 @@ class ModulesViewModel @Inject constructor(
     fun isUsable(id: String): Boolean = modules.isUsable(id)
 
     fun nameOf(id: String): String = modules.nameOf(id)
+
+    fun qualityChoice(module: SourceModule) = modules.qualityChoice(module)
 
     private val _steps = MutableStateFlow<List<DiagnosticStep>>(emptyList())
     val steps: StateFlow<List<DiagnosticStep>> = _steps.asStateFlow()
