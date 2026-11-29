@@ -60,7 +60,10 @@ internal object UsbAudioDescriptors {
 
     private class Entity(val id: Int, val subtype: Int, val source: List<Int>, val clock: Int, val terminalType: Int, val volumeChannels: List<Int>)
 
-    fun parse(bytes: ByteArray): Dac {
+    fun parse(bytes: ByteArray, activeConfiguration: Int? = null): Dac {
+        var selectedConfiguration = activeConfiguration
+        var configMatches = activeConfiguration == null
+        var sawConfiguration = false
         var bcdUsb = 0
         var iface = -1
         var alt = 0
@@ -94,7 +97,25 @@ internal object UsbAudioDescriptors {
             fun u(i: Int) = if (i < d.size) d[i].toInt() and 0xff else 0
             fun u16(i: Int) = u(i) or (u(i + 1) shl 8)
             fun u24(i: Int) = u16(i) or (u(i + 2) shl 16)
-            when (u(1)) {
+            val type = u(1)
+            if (type == 0x02) {
+                finish()
+                val configuration = u(5).takeIf { length >= 9 && it > 0 }
+                if (!sawConfiguration && activeConfiguration == null) {
+                    // Ignore unscoped interface data if a configuration descriptor is present.
+                    settings.clear()
+                    entities.clear()
+                }
+                sawConfiguration = true
+                if (selectedConfiguration == null) selectedConfiguration = configuration
+                configMatches = configuration != null && configuration == selectedConfiguration
+                control = -1
+                ifaceClass = 0
+                ifaceSub = 0
+                continue
+            }
+            if (type != 0x01 && !configMatches) continue
+            when (type) {
                 0x01 -> bcdUsb = u16(2)
                 0x04 -> {
                     finish()

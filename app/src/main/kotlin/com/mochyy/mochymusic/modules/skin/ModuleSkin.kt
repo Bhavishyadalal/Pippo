@@ -411,6 +411,6 @@ data class SkinAction(
 @Immutable
 sealed interface ActionTarget {
     data class Link(val template: String) : ActionTarget
-    data class Page(val id: String) : ActionTarget
+    data class Page(val id: String, val inSheet: Boolean = false) : ActionTarget
     data class Search(val template: String) : ActionTarget
 }

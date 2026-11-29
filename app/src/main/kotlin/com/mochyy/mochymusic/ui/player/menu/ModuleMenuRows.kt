@@ -34,10 +34,13 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.modules.skin.ActionTarget
 import com.mochyy.mochymusic.modules.skin.ActiveSkin
 import com.mochyy.mochymusic.modules.skin.ModuleMenu
+import com.mochyy.mochymusic.ui.component.LocalMenuState
+import com.mochyy.mochymusic.ui.component.PopupSheetState
 import com.mochyy.mochymusic.ui.component.RemoteFocus
 import com.mochyy.mochymusic.ui.component.SheetIcon
 import com.mochyy.mochymusic.ui.screens.search.searchRoute
 import com.mochyy.mochymusic.ui.screens.settings.devspace.openDevUrl
+import com.mochyy.mochymusic.ui.screens.settings.modules.ModulePageSheetContent
 import com.mochyy.mochymusic.ui.screens.settings.modules.modulePageRoute
 import java.net.URLEncoder
 
@@ -48,6 +51,7 @@ internal fun ModuleMenuRows(song: MediaMetadata?, onDismiss: () -> Unit, onOpenR
     val customise = ActiveSkin.current?.takeIf { it.player?.customise != null && onCustomise != null }
     if (actions.isEmpty() && customise == null) return
     val context = LocalContext.current
+    val menuState = LocalMenuState.current
     Spacer(Modifier.height(16.dp))
     if (customise != null && onCustomise != null) {
         val name = customise.player?.name ?: customise.moduleName
@@ -56,21 +60,40 @@ internal fun ModuleMenuRows(song: MediaMetadata?, onDismiss: () -> Unit, onOpenR
     actions.forEachIndexed { index, item ->
         if (index > 0 || customise != null) Spacer(Modifier.height(8.dp))
         // a page or a search needs somewhere to open, a web link only needs the phone's browser
-        val enabled = song != null && (item.action.target is ActionTarget.Link || onOpenRoute != null)
+        val target = item.action.target
+        val enabled = (song != null || target is ActionTarget.Page) &&
+            (target is ActionTarget.Link || (target is ActionTarget.Page && target.inSheet) || onOpenRoute != null)
         ModuleMenuRow(item.action.title, item.skin.resolve(item.action.icon), enabled) {
-            val now = song ?: return@ModuleMenuRow
             onDismiss()
-            openModuleTarget(context, item.action.target, now, item.moduleId) { route -> onOpenRoute?.invoke(route) }
+            openModuleTarget(context, target, song, item.moduleId, menuState, onOpenRoute)
         }
     }
 }
 
 /** runs a module's link, page or search with the song filled in; pages and searches go through [openRoute] */
-internal fun openModuleTarget(context: Context, target: ActionTarget, song: MediaMetadata?, moduleId: String, openRoute: (String) -> Unit) {
+internal fun openModuleTarget(
+    context: Context,
+    target: ActionTarget,
+    song: MediaMetadata?,
+    moduleId: String,
+    menuState: PopupSheetState,
+    openRoute: ((String) -> Unit)?,
+) {
     when (target) {
         is ActionTarget.Link -> context.openDevUrl(fill(target.template, song, encode = true))
-        is ActionTarget.Page -> openRoute(modulePageRoute(moduleId, target.id))
-        is ActionTarget.Search -> openRoute(searchRoute(fill(target.template, song, encode = false)))
+        is ActionTarget.Page -> if (target.inSheet) {
+            menuState.show {
+                ModulePageSheetContent(moduleId, target.id, onNavigate = { route ->
+                    openRoute?.let {
+                        menuState.dismissAll()
+                        it(route)
+                    }
+                })
+            }
+        } else {
+            openRoute?.invoke(modulePageRoute(moduleId, target.id))
+        }
+        is ActionTarget.Search -> openRoute?.invoke(searchRoute(fill(target.template, song, encode = false)))
     }
 }
 
