@@ -116,11 +116,13 @@ class StudioAnchors {
     val endTime = mutableStateOf(Rect.Zero)
     /** the bottom bar in its volume style (the card deck, its other style, is [card]) */
     val volumeBar = mutableStateOf(Rect.Zero)
+    val flatBar = mutableStateOf(Rect.Zero)
 
     /** where the bottom bar sits on the player in [style] */
     fun bar(style: PlayerBottomBarStyle): MutableState<Rect> = when (style) {
         PlayerBottomBarStyle.STACK -> card
         PlayerBottomBarStyle.VOLUME -> volumeBar
+        PlayerBottomBarStyle.FLAT -> flatBar
     }
 
     /** the title row and the seek bar together: the editor's middle part */

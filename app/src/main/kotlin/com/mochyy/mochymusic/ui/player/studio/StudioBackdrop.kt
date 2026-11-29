@@ -63,7 +63,7 @@ enum class LiftedPart { MIDDLE, BAR }
 
 /**
  * The pieces the editor lifts off the player: the middle part's side button, chevron, seek bar and
- * end time, or the transport and the bottom bar (in both its styles). While a part is lifted, each
+ * end time, or the transport and the bottom bar (in each style). While a part is lifted, each
  * of its pieces stops drawing in its place and records itself into its own layer instead, and the
  * editor draws those layers where the pieces are going: the player's own drawing of each piece,
  * so nothing is swapped for a lookalike.
@@ -89,18 +89,20 @@ class StudioPieces internal constructor(internal val layers: List<GraphicsLayer>
         const val TRANSPORT = 4
         const val CARD_STACK = 5
         const val VOLUME_BAR = 6
+        const val FLAT_BAR = 7
 
         /** the piece that draws the bottom bar in [style] */
         fun bar(style: PlayerBottomBarStyle): Int = when (style) {
             PlayerBottomBarStyle.STACK -> CARD_STACK
             PlayerBottomBarStyle.VOLUME -> VOLUME_BAR
+            PlayerBottomBarStyle.FLAT -> FLAT_BAR
         }
     }
 }
 
 @Composable
 fun rememberStudioPieces(): StudioPieces {
-    val layers = List(7) { rememberGraphicsLayer() }
+    val layers = List(8) { rememberGraphicsLayer() }
     return remember(layers) { StudioPieces(layers) }
 }
 
