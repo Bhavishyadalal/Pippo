@@ -329,16 +329,19 @@ class PlayerConnection(
     var onSkipNext: (() -> Unit)? = null
 
     private var attachedPlayer: Player? = null
+    private val positionAdvancing = MutableStateFlow(false)
 
     init {
         scope.launch {
-            combine(isUiVisible, _progressState.subscriptionCount) { visible, subscribers ->
-                visible && subscribers > 0
-            }.distinctUntilChanged().collectLatest { polling ->
-                if (!polling) return@collectLatest
+            combine(isUiVisible, _progressState.subscriptionCount, positionAdvancing) { visible, subscribers, advancing ->
+                if (!visible || subscribers == 0) null else advancing
+            }.distinctUntilChanged().collectLatest { advancing ->
+                if (advancing == null) return@collectLatest
+                publishProgress()
+                if (!advancing) return@collectLatest
                 while (true) {
-                    publishProgress()
                     delay(66L)
+                    publishProgress()
                 }
             }
         }
@@ -369,6 +372,7 @@ class PlayerConnection(
         attachedPlayer = newPlayer
         newPlayer.addListener(this)
 
+        positionAdvancing.value = newPlayer.isPlaying
         publishProgress(newPlayback = true)
         playbackState.value = newPlayer.playbackState
         playWhenReady.value = newPlayer.playWhenReady
@@ -752,7 +756,9 @@ class PlayerConnection(
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
-        if (player === attachedPlayer && player === service.player) publishProgress()
+        if (player !== attachedPlayer || player !== service.player) return
+        if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) positionAdvancing.value = player.isPlaying
+        publishProgress()
     }
 
     override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
