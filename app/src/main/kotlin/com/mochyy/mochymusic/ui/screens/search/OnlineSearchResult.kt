@@ -173,8 +173,8 @@ fun OnlineSearchResult(
         val selected = searchFilter
         snapshotFlow {
             val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= info.totalItemsCount - 4
+            val last = info.visibleItemsInfo.lastOrNull()?.index
+            last != null && last >= info.totalItemsCount - 4
         }.collect { nearEnd ->
             if (nearEnd && itemsPage?.continuation != null) viewModel.loadMore(selected)
         }

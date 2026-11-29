@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.net.toUri
+import androidx.core.util.AtomicFile
 import timber.log.Timber
 import java.io.File
 
@@ -20,8 +21,9 @@ object LocalFolders {
 
     fun read(context: Context): List<Uri> = synchronized(lock) {
         runCatching {
-            file(context).takeIf { it.exists() }?.readLines()
-                ?.map { it.trim() }?.filter { it.isNotEmpty() }?.map { it.toUri() }
+            file(context).openRead().bufferedReader().useLines { lines ->
+                lines.map { it.trim() }.filter { it.isNotEmpty() }.map { it.toUri() }.toList()
+            }
         }.getOrNull().orEmpty()
     }
 
@@ -30,7 +32,15 @@ object LocalFolders {
         context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         synchronized(lock) {
             val folders = (read(context) + tree).distinct()
-            runCatching { file(context).writeText(folders.joinToString("\n")) }
+            val saved = file(context)
+            val stream = saved.startWrite()
+            try {
+                stream.write(folders.joinToString("\n").encodeToByteArray())
+                saved.finishWrite(stream)
+            } catch (error: Exception) {
+                saved.failWrite(stream)
+                throw error
+            }
         }
     }
 
@@ -56,20 +66,23 @@ object LocalFolders {
     }
 
     /** every song in every saved folder, with the lyrics and covers beside it */
-    fun scanSaved(context: Context): List<LocalFile> = read(context).flatMap { scan(context, it) }.distinctBy { it.uri }
+    fun scanSaved(context: Context): List<LocalFile> =
+        read(context).flatMap { scan(context, it) }.distinctBy { documentKey(it.uri) ?: it.uri.toString() }
 
     /** every audio file under tree with the lyrics and covers beside it, folders inside it included. hidden folders are skipped */
     fun scan(context: Context, tree: Uri): List<LocalFile> {
         val found = ArrayList<LocalFile>()
         val pending = ArrayDeque<String>()
-        pending += runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return found
+        val root = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return found
+        val visited = hashSetOf(root)
+        pending.addLast(root)
         val columns = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         )
         while (pending.isNotEmpty() && found.size < MAX_FILES) {
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, pending.removeAt(pending.lastIndex))
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, pending.removeLast())
             try {
                 // one folder at a time, so a song only pairs with the lyrics and pictures beside it
                 val inFolder = ArrayList<NamedFile>()
@@ -80,14 +93,14 @@ object LocalFolders {
                         val name = cursor.getString(2).orEmpty()
                         if (name.startsWith(".")) continue
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            pending += id
+                            if (visited.add(id)) pending.addLast(id)
                             continue
                         }
                         val kind = LocalFileNames.kind(name, mime)
                         if (kind != LocalFileNames.Kind.Other) inFolder += NamedFile(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, kind)
                     }
                 }
-                found += LocalSidecars.pair(inFolder, picked = false)
+                found += LocalSidecars.pair(inFolder, picked = false).take(MAX_FILES - found.size)
             } catch (e: Exception) {
                 // a folder that was deleted or lost its access: skip it, keep the rest
                 Timber.w(e, "Couldn't read a music folder")
@@ -96,5 +109,5 @@ object LocalFolders {
         return found
     }
 
-    private fun file(context: Context) = File(context.filesDir, FILE_NAME)
+    private fun file(context: Context) = AtomicFile(File(context.filesDir, FILE_NAME))
 }
