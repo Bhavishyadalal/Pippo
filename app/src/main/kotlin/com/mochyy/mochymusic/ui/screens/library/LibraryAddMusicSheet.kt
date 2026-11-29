@@ -11,6 +11,7 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -97,19 +98,29 @@ fun PopupSheetState.showAddLocalMusicSheet(viewModel: LibraryImportViewModel, on
             val count = selection.keys.size
             val stillRunning = stringResource(R.string.lib_import_still_running)
             SheetPillButton(
-                text = if (count == 0) {
+                text = if (scan == DeviceScan.Failed) {
+                    stringResource(R.string.retry)
+                } else if (count == 0) {
                     stringResource(R.string.lib_picker_done)
                 } else {
                     pluralStringResource(R.plurals.lib_picker_add_songs, count, count)
                 },
                 onClick = {
+                    if (scan == DeviceScan.Failed) {
+                        viewModel.scanDevice()
+                        return@SheetPillButton
+                    }
                     val found = (scan as? DeviceScan.Found)?.songs.orEmpty()
                     val picked = found.filter { it.uri.toString() in selection.keys }
-                    sheet?.dismiss()
-                    if (picked.isEmpty()) return@SheetPillButton
+                    if (picked.isEmpty()) {
+                        sheet?.dismiss()
+                        return@SheetPillButton
+                    }
                     if (!viewModel.importDeviceSongs(picked)) {
                         TopToaster.show(stillRunning, iconRes = R.drawable.library_music)
+                        return@SheetPillButton
                     }
+                    sheet?.dismiss()
                     onStarted()
                 },
             )
@@ -129,7 +140,7 @@ fun PopupSheetState.showAddLocalMusicSheet(viewModel: LibraryImportViewModel, on
             title = stringResource(R.string.lib_picker_add_music),
             songs = songs,
             selection = selection,
-            loadingText = stringResource(R.string.lib_picker_looking),
+            loadingText = stringResource(if (scan == DeviceScan.Failed) R.string.lib_picker_scan_failed else R.string.lib_picker_looking),
             emptyText = stringResource(R.string.lib_picker_all_in_library),
         )
     }
@@ -276,11 +287,12 @@ private fun PickerRow(song: PickerSong, checked: Boolean, onToggle: () -> Unit) 
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(
+            .toggleable(
+                value = checked,
                 role = Role.Checkbox,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = RemoteFocus,
-                onClick = onToggle,
+                onValueChange = { onToggle() },
             )
             .padding(vertical = 2.dp),
     ) {

@@ -13,7 +13,6 @@ import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import timber.log.Timber
 
 /** a song found in the phone's storage, before it is imported */
 @Immutable
@@ -41,7 +40,7 @@ object DeviceMusicScanner {
 
     /** every song on the phone, newest first, minus the uris in alreadyImported, only what android marks as music so ringtones and voice notes stay out */
     suspend fun scan(context: Context, alreadyImported: Set<String>): List<DeviceSong> = withContext(Dispatchers.IO) {
-        if (!hasAccess(context)) return@withContext emptyList()
+        if (!hasAccess(context)) throw SecurityException("Audio library permission is required")
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
@@ -55,35 +54,31 @@ object DeviceMusicScanner {
             MediaStore.Audio.Media.ALBUM_ID,
         )
         val songs = ArrayList<DeviceSong>()
-        try {
-            context.contentResolver.query(
-                collection,
-                projection,
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
-                null,
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC",
-            )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                while (cursor.moveToNext()) {
-                    val uri = ContentUris.withAppendedId(collection, cursor.getLong(idColumn))
-                    if (uri.toString() in alreadyImported) continue
-                    songs += DeviceSong(
-                        uri = uri,
-                        title = cursor.getString(titleColumn)?.takeIf { it.isNotBlank() } ?: "Unknown song",
-                        // android writes "<unknown>" when a file has no artist tag
-                        artist = cursor.getString(artistColumn)?.takeIf { it.isNotBlank() && it != MediaStore.UNKNOWN_STRING },
-                        durationMs = cursor.getLong(durationColumn),
-                        artworkUri = ContentUris.withAppendedId(AlbumArtUri, cursor.getLong(albumColumn)).toString(),
-                    )
-                }
+        val result = context.contentResolver.query(
+            collection,
+            projection,
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+            null,
+            "${MediaStore.Audio.Media.DATE_ADDED} DESC",
+        ) ?: error("MediaStore could not open the audio collection")
+        result.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            while (cursor.moveToNext()) {
+                val uri = ContentUris.withAppendedId(collection, cursor.getLong(idColumn))
+                if (uri.toString() in alreadyImported) continue
+                songs += DeviceSong(
+                    uri = uri,
+                    title = cursor.getString(titleColumn)?.takeIf { it.isNotBlank() } ?: "Unknown song",
+                    // android writes "<unknown>" when a file has no artist tag
+                    artist = cursor.getString(artistColumn)?.takeIf { it.isNotBlank() && it != MediaStore.UNKNOWN_STRING },
+                    durationMs = cursor.getLong(durationColumn),
+                    artworkUri = ContentUris.withAppendedId(AlbumArtUri, cursor.getLong(albumColumn)).toString(),
+                )
             }
-        } catch (e: Exception) {
-            // a storage provider that refuses the query shouldn't take the library down with it
-            Timber.w(e, "Scanning the phone for music failed")
         }
         songs
     }

@@ -91,6 +91,7 @@
     </plurals>
     <string name="lib_picker_add_music">Add music</string>
     <string name="lib_picker_looking">Looking for music on your phone…</string>
+    <string name="lib_picker_scan_failed">Couldn’t read your music. Check audio access and try again.</string>
     <string name="lib_picker_all_in_library">Every song on your phone is already in your library.</string>
     <string name="lib_picker_remove_from_list">Remove from list</string>
     <string name="lib_picker_no_local_files">No files from your phone in your library yet.</string>

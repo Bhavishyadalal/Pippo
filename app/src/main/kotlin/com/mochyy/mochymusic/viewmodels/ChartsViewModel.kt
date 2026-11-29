@@ -24,8 +24,8 @@ class ChartsViewModel @Inject constructor() : ViewModel() {
     val error = _error.asStateFlow()
 
     fun loadCharts() {
+        if (!_isLoading.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isLoading.value = true
             _error.value = null
 
             YouTube.getChartsPage()
@@ -41,21 +41,22 @@ class ChartsViewModel @Inject constructor() : ViewModel() {
     }
 
     fun loadMore() {
+        val page = _chartsPage.value ?: return
+        val continuation = page.continuation ?: return
+        if (!_isLoading.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _chartsPage.value?.continuation?.let { continuation ->
-                _isLoading.value = true
-                YouTube.getChartsPage(continuation)
-                    .onSuccess { newPage ->
-                        _chartsPage.value = _chartsPage.value?.copy(
-                            sections = _chartsPage.value?.sections.orEmpty() + newPage.sections,
-                            continuation = newPage.continuation
-                        )
-                    }
-                    .onFailure { e ->
-                        _error.value = "Failed to load more: ${e.message}"
-                    }
-                _isLoading.value = false
-            }
+            _error.value = null
+            YouTube.getChartsPage(continuation)
+                .onSuccess { newPage ->
+                    _chartsPage.value = page.copy(
+                        sections = page.sections + newPage.sections,
+                        continuation = newPage.continuation?.takeUnless { it == continuation },
+                    )
+                }
+                .onFailure { e ->
+                    _error.value = "Failed to load more: ${e.message}"
+                }
+            _isLoading.value = false
         }
     }
 }
