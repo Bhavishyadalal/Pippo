@@ -452,6 +452,7 @@ class MusicService :
     // Bumped whenever the queue is replaced, so in-flight loads for an old queue don't append to the new one.
     private var queueGeneration = 0
     private var initialQueueLoading = false
+    private var initialQueueJob: Job? = null
     private var runwayJob: Job? = null
 
     // Radio source used to keep the queue going once the current queue runs out (infinite queue).
@@ -2513,7 +2514,7 @@ class MusicService :
             player.prepare()
             player.playWhenReady = playWhenReady
         }
-        scope.launch(SilentHandler) {
+        initialQueueJob = scope.launch(SilentHandler) {
             try {
                 loadInitialQueue(queue, generation, playWhenReady, blend, read, manual)
             } finally {
@@ -2556,10 +2557,12 @@ class MusicService :
         }
         if (initialStatus.items.isEmpty()) return
 
-        originalQueueSize = initialStatus.items.size + manual.size
         if (preloadId != null) {
             val items = initialStatus.items
-            val preloadIndex = items.indexOfFirst { it.mediaId == preloadId }
+            val preloadIndex = initialStatus.mediaItemIndex.takeIf { items.getOrNull(it)?.mediaId == preloadId }
+                ?: items.indexOfFirst { it.mediaId == preloadId }
+            val addedCount = if (preloadIndex >= 0) items.size - 1 else items.size
+            originalQueueSize = player.mediaItemCount + addedCount
             if (preloadIndex >= 0) {
                 player.addMediaItems(0, items.subList(0, preloadIndex))
                 player.addMediaItems(items.subList(preloadIndex + 1, items.size))
@@ -2569,6 +2572,7 @@ class MusicService :
                 player.addMediaItems(items)
             }
         } else {
+            originalQueueSize = initialStatus.items.size + manual.size
             val startIndex = initialStatus.mediaItemIndex.coerceIn(initialStatus.items.indices)
             // the songs the user queued play right after the one the queue starts on, ahead of the rest of it
             val items = if (manual.isEmpty()) {
@@ -2600,6 +2604,9 @@ class MusicService :
 
     private fun resetQueueRunway() {
         queueGeneration++
+        initialQueueJob?.cancel()
+        initialQueueJob = null
+        initialQueueLoading = false
         runwayJob?.cancel()
         runwayJob = null
         resetInfiniteSource()
@@ -3005,7 +3012,7 @@ class MusicService :
         val generation = queueGeneration
         initialQueueLoading = true
 
-        scope.launch(SilentHandler) {
+        initialQueueJob = scope.launch(SilentHandler) {
             try {
                 loadSeamlessRadio(currentMediaId, currentMediaMetadata.title, generation, occurrence)
             } finally {
@@ -3184,8 +3191,7 @@ class MusicService :
         val queued = items.asManualQueue()
         // a stopped player starts fresh with these, like before
         if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
-            player.setMediaItems(queued)
-            player.prepare()
+            replaceWithManualQueue(queued)
 
             if (castConnectionHandler?.isCasting?.value != true) {
                 player.play()
@@ -3205,11 +3211,23 @@ class MusicService :
         if (items.isEmpty()) return
         val queued = items.asManualQueue()
         if (player.mediaItemCount == 0) {
-            player.addMediaItems(queued)
-            player.prepare()
+            replaceWithManualQueue(queued)
             return
         }
         insertManualQueued(queued, afterIndex = manualQueueAnchor())
+    }
+
+    private fun replaceWithManualQueue(items: List<MediaItem>) {
+        resetQueueRunway()
+        currentQueue = EmptyQueue
+        queueTitle = null
+        originalQueueSize = 0
+        player.setMediaItems(items, 0, C.TIME_UNSET)
+        if (player.shuffleModeEnabled) {
+            // Every item was queued explicitly. Keep their order even with shuffle on.
+            player.setShuffleOrder(DefaultShuffleOrder(IntArray(items.size) { it }, System.currentTimeMillis()))
+        }
+        player.prepare()
     }
 
     private fun List<MediaItem>.asManualQueue() = map { it.withAutoplay(false).withManualQueued(true) }
