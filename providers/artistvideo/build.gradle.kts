@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mochyy.mochymusic.artistvideo"
+    namespace = "com.bhavishyadalal.pippo.artistvideo"
     compileSdk = 37
 
     defaultConfig {

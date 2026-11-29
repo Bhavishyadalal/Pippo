@@ -16,7 +16,7 @@ The release application ID is `com.bhavishyadalal.pippo`, with separate `.debug`
 
 ## Source and artwork
 
-The Kotlin namespace, library interfaces, and stored compatibility keys retain their existing names where needed. Visible app branding and production artwork use Pippo. Approved character masters are in `docs/mascot-concepts/refined-cozy`, with icon concept sheets in `docs/icon-concepts/anime-20`.
+The app uses the Pippo namespace. The module API, saved queue types, launcher aliases, widget IDs, and storage and device-link identifiers retain their established names for compatibility. Visible app branding and production artwork use Pippo. Approved character masters are in `docs/mascot-concepts/refined-cozy`, with icon concept sheets in `docs/icon-concepts/anime-20`.
 
 See [NOTICE.md](NOTICE.md) for upstream attribution and [LICENSE](LICENSE) for the retained GNU GPL v3 license. Copyright notices and upstream history are preserved.
 

@@ -19,8 +19,8 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.toBitmap
-import com.mochyy.mochymusic.MainActivity
-import com.mochyy.mochymusic.R
+import com.bhavishyadalal.pippo.MainActivity
+import com.bhavishyadalal.pippo.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

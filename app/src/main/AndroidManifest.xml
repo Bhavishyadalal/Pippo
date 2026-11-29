@@ -82,7 +82,7 @@
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="false"
-        android:theme="@style/Theme.mochy"
+        android:theme="@style/Theme.pippo"
         tools:targetApi="tiramisu">
         <uses-library
             android:name="org.apache.http.legacy"
@@ -91,7 +91,7 @@
         <activity
             android:name=".ui.screens.CrashActivity"
             android:exported="false"
-            android:theme="@style/Theme.mochy"
+            android:theme="@style/Theme.pippo"
             android:excludeFromRecents="true"
             android:process=":crash" />
 
@@ -101,7 +101,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
-            android:theme="@style/Theme.mochy"
+            android:theme="@style/Theme.pippo"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -209,11 +209,11 @@
 
         <!-- Retired aliases point at the default artwork so an upgrade can reopen Pippo and migrate the selection. -->
         <!-- Exactly one launcher alias is enabled at a time (utils/AppIcons.kt). -->
-        <activity-alias android:name=".IconDefault" android:enabled="true" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.IconDefault" android:enabled="true" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoBlackRibbon" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoBlackRibbon" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_black_ribbon_p" android:roundIcon="@mipmap/pippo_master_black_ribbon_p"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -222,7 +222,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork02" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork02" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_02_enhanced_violet_glass" android:roundIcon="@mipmap/pippo_art_02_enhanced_violet_glass"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -231,7 +231,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork03" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork03" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_03_burgundy_rose_gold_glass" android:roundIcon="@mipmap/pippo_art_03_burgundy_rose_gold_glass"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -240,7 +240,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork04" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork04" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_04_burgundy_brushed_rose_gold" android:roundIcon="@mipmap/pippo_art_04_burgundy_brushed_rose_gold"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -249,7 +249,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork05" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork05" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_05_midnight_blue_platinum" android:roundIcon="@mipmap/pippo_art_05_midnight_blue_platinum"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -258,7 +258,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork06" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork06" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_06_pink_lavender_pearl" android:roundIcon="@mipmap/pippo_art_06_pink_lavender_pearl"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -267,7 +267,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork07" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork07" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_07_golden_ribbon_vinyl_black" android:roundIcon="@mipmap/pippo_art_07_golden_ribbon_vinyl_black"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -276,7 +276,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork08" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork08" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_08_blue_neon_music_waves" android:roundIcon="@mipmap/pippo_art_08_blue_neon_music_waves"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -285,7 +285,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork09" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork09" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_09_emerald_velvet_champagne_gold" android:roundIcon="@mipmap/pippo_art_09_emerald_velvet_champagne_gold"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -294,7 +294,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork10" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork10" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_10_carbon_black_copper_audio" android:roundIcon="@mipmap/pippo_art_10_carbon_black_copper_audio"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -303,7 +303,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork11" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork11" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_11_iridescent_pink_glass" android:roundIcon="@mipmap/pippo_art_11_iridescent_pink_glass"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -312,7 +312,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork12" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork12" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_12_sage_green_botanical" android:roundIcon="@mipmap/pippo_art_12_sage_green_botanical"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -321,7 +321,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork13" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork13" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_13_cozy_blue_sleeping_cat" android:roundIcon="@mipmap/pippo_art_13_cozy_blue_sleeping_cat"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -330,7 +330,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork14" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork14" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_14_dreamy_blue_celestial" android:roundIcon="@mipmap/pippo_art_14_dreamy_blue_celestial"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -339,7 +339,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork15" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork15" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_15_sleeping_cat_on_cloud" android:roundIcon="@mipmap/pippo_art_15_sleeping_cat_on_cloud"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -348,7 +348,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork16" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork16" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_16_butter_yellow_celestial" android:roundIcon="@mipmap/pippo_art_16_butter_yellow_celestial"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -357,7 +357,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork17" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork17" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_17_dusty_pink_hearts" android:roundIcon="@mipmap/pippo_art_17_dusty_pink_hearts"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -366,7 +366,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoArtwork18" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoArtwork18" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_art_18_cream_blue_playful_cat" android:roundIcon="@mipmap/pippo_art_18_cream_blue_playful_cat"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -375,7 +375,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoSilverHeadphones" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoSilverHeadphones" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_silver_headphones" android:roundIcon="@mipmap/pippo_silver_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -384,7 +384,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon01" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon01" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_icon_01" android:roundIcon="@mipmap/pippo_icon_01"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -393,7 +393,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin01" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin01" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_01_midnight_stars" android:roundIcon="@mipmap/pippo_pin_01_midnight_stars"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -402,7 +402,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin02" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin02" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_02_sky_headphones" android:roundIcon="@mipmap/pippo_pin_02_sky_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -411,7 +411,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin03" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin03" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_03_mint_hearts" android:roundIcon="@mipmap/pippo_pin_03_mint_hearts"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -420,7 +420,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin04" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin04" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_04_mocha_leaves" android:roundIcon="@mipmap/pippo_pin_04_mocha_leaves"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -429,7 +429,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin05" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin05" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_05_cherry_float" android:roundIcon="@mipmap/pippo_pin_05_cherry_float"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -438,7 +438,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin06" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin06" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_06_woodland_sketch" android:roundIcon="@mipmap/pippo_pin_06_woodland_sketch"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -447,7 +447,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin07" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin07" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_07_red_crayon" android:roundIcon="@mipmap/pippo_pin_07_red_crayon"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -456,7 +456,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin08" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin08" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_08_blue_sketch_note" android:roundIcon="@mipmap/pippo_pin_08_blue_sketch_note"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -465,7 +465,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin09" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin09" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_09_lilac_note" android:roundIcon="@mipmap/pippo_pin_09_lilac_note"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -474,7 +474,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin10" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin10" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_10_lilac_stars" android:roundIcon="@mipmap/pippo_pin_10_lilac_stars"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -483,7 +483,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin11" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin11" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_11_strawberry_green" android:roundIcon="@mipmap/pippo_pin_11_strawberry_green"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -492,7 +492,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin12" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin12" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_12_woodland_note" android:roundIcon="@mipmap/pippo_pin_12_woodland_note"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -501,7 +501,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin13" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin13" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_13_stardust_cat" android:roundIcon="@mipmap/pippo_pin_13_stardust_cat"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -510,7 +510,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin14" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin14" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_14_coral_headphones" android:roundIcon="@mipmap/pippo_pin_14_coral_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -519,7 +519,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin15" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin15" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_15_neon_shades" android:roundIcon="@mipmap/pippo_pin_15_neon_shades"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -528,7 +528,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin16" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin16" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_16_green_crayon" android:roundIcon="@mipmap/pippo_pin_16_green_crayon"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -537,7 +537,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin17" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin17" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_17_midnight_headphones" android:roundIcon="@mipmap/pippo_pin_17_midnight_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -546,7 +546,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin18" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin18" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_18_mossy_cat" android:roundIcon="@mipmap/pippo_pin_18_mossy_cat"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -555,7 +555,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin19" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin19" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_19_cloud_headphones" android:roundIcon="@mipmap/pippo_pin_19_cloud_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -564,7 +564,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin20" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin20" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_20_ink_headphones" android:roundIcon="@mipmap/pippo_pin_20_ink_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -573,7 +573,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin21" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin21" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_21_candy_web" android:roundIcon="@mipmap/pippo_pin_21_candy_web"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -582,7 +582,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin22" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin22" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_22_suit_and_shades" android:roundIcon="@mipmap/pippo_pin_22_suit_and_shades"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -591,7 +591,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin23" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin23" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_23_arcade_vampire" android:roundIcon="@mipmap/pippo_pin_23_arcade_vampire"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -600,7 +600,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoPin24" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoPin24" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_pin_24_rooftop_toast" android:roundIcon="@mipmap/pippo_pin_24_rooftop_toast"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -609,7 +609,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster01CobaltWax" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster01CobaltWax" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_01_cobalt_wax" android:roundIcon="@mipmap/pippo_master_01_cobalt_wax"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -618,7 +618,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster02GraphiteScript" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster02GraphiteScript" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_02_graphite_script" android:roundIcon="@mipmap/pippo_master_02_graphite_script"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -627,7 +627,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster03PinkPastel" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster03PinkPastel" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_03_pink_pastel" android:roundIcon="@mipmap/pippo_master_03_pink_pastel"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -636,7 +636,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster04BlackInkBrush" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster04BlackInkBrush" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_04_black_ink_brush" android:roundIcon="@mipmap/pippo_master_04_black_ink_brush"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -645,7 +645,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster05MintPencil" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster05MintPencil" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_05_mint_pencil" android:roundIcon="@mipmap/pippo_master_05_mint_pencil"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -654,7 +654,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster06YellowRetroBubble" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster06YellowRetroBubble" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_06_yellow_retro_bubble" android:roundIcon="@mipmap/pippo_master_06_yellow_retro_bubble"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -663,7 +663,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster07TealPeachMarker" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster07TealPeachMarker" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_07_teal_peach_marker" android:roundIcon="@mipmap/pippo_master_07_teal_peach_marker"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -672,7 +672,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster08LavenderPaperCut" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster08LavenderPaperCut" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_08_lavender_paper_cut" android:roundIcon="@mipmap/pippo_master_08_lavender_paper_cut"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -681,7 +681,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster09PeachDryBrush" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster09PeachDryBrush" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_09_peach_dry_brush" android:roundIcon="@mipmap/pippo_master_09_peach_dry_brush"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -690,7 +690,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster10SageWoodcut" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster10SageWoodcut" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_10_sage_woodcut" android:roundIcon="@mipmap/pippo_master_10_sage_woodcut"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -699,7 +699,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster11ApprovedBlueScrapbook" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster11ApprovedBlueScrapbook" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_11_approved_blue_scrapbook" android:roundIcon="@mipmap/pippo_master_11_approved_blue_scrapbook"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -708,7 +708,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMasterBlueCrayonOriginal" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMasterBlueCrayonOriginal" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_master_blue_crayon_original" android:roundIcon="@mipmap/pippo_master_blue_crayon_original"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -717,7 +717,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster01SpiderRed" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster01SpiderRed" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -726,7 +726,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster02SageDoodle" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster02SageDoodle" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -735,7 +735,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster03VintageSepia" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster03VintageSepia" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -744,7 +744,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster04BurgundyGothic" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster04BurgundyGothic" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -753,7 +753,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster05SakuraNight" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster05SakuraNight" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -762,7 +762,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster06RainyBlue" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster06RainyBlue" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -771,7 +771,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster07Scrapbook" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster07Scrapbook" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -780,7 +780,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster08NoirMoon" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster08NoirMoon" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -789,7 +789,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster09EmeraldFloral" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster09EmeraldFloral" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -798,7 +798,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster10PastelSunset" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster10PastelSunset" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -807,7 +807,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMasterAnimeDuo" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMasterAnimeDuo" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -816,7 +816,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMasterAnimeGirl" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMasterAnimeGirl" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -825,7 +825,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster11OriginalSakuraCat" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster11OriginalSakuraCat" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -834,7 +834,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster12CrimsonWebGlass" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster12CrimsonWebGlass" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -843,7 +843,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster13SageGlass" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster13SageGlass" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -852,7 +852,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster14AntiqueGoldGlass" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster14AntiqueGoldGlass" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -861,7 +861,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster15NeonRainGlass" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster15NeonRainGlass" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -870,7 +870,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster16EmeraldCelestialGlass" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster16EmeraldCelestialGlass" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -879,7 +879,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMaster17SunsetGlass" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMaster17SunsetGlass" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -888,7 +888,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoMasterMonochromeCat" android:enabled="false" android:exported="true"
+        <activity-alias android:name="com.mochyy.mochymusic.PippoMasterMonochromeCat" android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter>
@@ -897,79 +897,79 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon02" android:enabled="false" android:exported="true" android:icon="@mipmap/pippo_icon_02" android:roundIcon="@mipmap/pippo_icon_02" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon02" android:enabled="false" android:exported="true" android:icon="@mipmap/pippo_icon_02" android:roundIcon="@mipmap/pippo_icon_02" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon03" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon03" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon04" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon04" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon05" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon05" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon06" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon06" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon07" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon07" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon08" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon08" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon09" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon09" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon10" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon10" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon11" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon11" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon12" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon12" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon13" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon13" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon14" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon14" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon15" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon15" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon16" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon16" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon17" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon17" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon18" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon18" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon19" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon19" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity-alias android:name=".PippoIcon20" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
+        <activity-alias android:name="com.mochyy.mochymusic.PippoIcon20" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
@@ -1169,7 +1169,7 @@
             android:value="8" />
         <!-- Music Widget -->
         <receiver
-            android:name=".widget.MusicWidgetReceiver"
+            android:name="com.mochyy.mochymusic.widget.MusicWidgetReceiver"
             android:exported="true"
             android:label="@string/widget_music_player">
             <intent-filter>
@@ -1186,7 +1186,7 @@
 
         <!-- Turntable Widget -->
         <receiver
-            android:name=".widget.TurntableWidgetReceiver"
+            android:name="com.mochyy.mochymusic.widget.TurntableWidgetReceiver"
             android:exported="true"
             android:label="@string/widget_turntable">
             <intent-filter>
@@ -1201,35 +1201,35 @@
                 android:resource="@xml/turntable_widget_info" />
         </receiver>
 
-        <receiver android:name=".widget.VinylCollageWidget" android:exported="false" android:label="@string/widget_vinyl_collage">
+        <receiver android:name="com.mochyy.mochymusic.widget.VinylCollageWidget" android:exported="false" android:label="@string/widget_vinyl_collage">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_vinyl_collage_info" />
         </receiver>
 
-        <receiver android:name=".widget.CloudNotesWidget" android:exported="false" android:label="@string/widget_cloud_notes">
+        <receiver android:name="com.mochyy.mochymusic.widget.CloudNotesWidget" android:exported="false" android:label="@string/widget_cloud_notes">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_cloud_notes_info" />
         </receiver>
 
-        <receiver android:name=".widget.NoirSleeveWidget" android:exported="false" android:label="@string/widget_noir_sleeve">
+        <receiver android:name="com.mochyy.mochymusic.widget.NoirSleeveWidget" android:exported="false" android:label="@string/widget_noir_sleeve">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_noir_sleeve_info" />
         </receiver>
 
-        <receiver android:name=".widget.AmberFrameWidget" android:exported="false" android:label="@string/widget_amber_frame">
+        <receiver android:name="com.mochyy.mochymusic.widget.AmberFrameWidget" android:exported="false" android:label="@string/widget_amber_frame">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_amber_frame_info" />
         </receiver>
 
-        <receiver android:name=".widget.CoralGlowWidget" android:exported="false" android:label="@string/widget_coral_glow">
+        <receiver android:name="com.mochyy.mochymusic.widget.CoralGlowWidget" android:exported="false" android:label="@string/widget_coral_glow">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -1239,7 +1239,7 @@
         <!-- Google Cast Options Provider -->
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
-            android:value="com.mochyy.mochymusic.cast.CastOptionsProvider" />
+            android:value="com.bhavishyadalal.pippo.cast.CastOptionsProvider" />
     </application>
 
 </manifest>

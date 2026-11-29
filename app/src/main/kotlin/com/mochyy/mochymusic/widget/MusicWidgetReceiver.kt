@@ -7,7 +7,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import com.mochyy.mochymusic.playback.MusicService
+import com.bhavishyadalal.pippo.playback.MusicService
 
 class MusicWidgetReceiver : AppWidgetProvider() {
 

@@ -1,4 +1,4 @@
-package com.mochyy.mochymusic.artistvideo
+package com.bhavishyadalal.pippo.artistvideo
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body

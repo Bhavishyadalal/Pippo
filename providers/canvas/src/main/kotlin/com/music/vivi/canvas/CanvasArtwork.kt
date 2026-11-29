@@ -1,4 +1,4 @@
-package com.mochyy.mochymusic.canvas
+package com.bhavishyadalal.pippo.canvas
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

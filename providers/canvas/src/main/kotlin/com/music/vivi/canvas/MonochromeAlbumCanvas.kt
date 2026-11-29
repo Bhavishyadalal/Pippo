@@ -1,4 +1,4 @@
-package com.mochyy.mochymusic.canvas
+package com.bhavishyadalal.pippo.canvas
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body

@@ -7,7 +7,7 @@ import com.music.innertube.models.SongItem
 import com.music.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_ATV
 import com.mochyy.mochymusic.db.entities.Song
 import com.mochyy.mochymusic.db.entities.SongEntity
-import com.mochyy.mochymusic.ui.utils.resize
+import com.bhavishyadalal.pippo.ui.utils.resize
 import java.io.Serializable
 import java.time.LocalDateTime
 

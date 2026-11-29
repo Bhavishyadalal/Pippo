@@ -25,10 +25,10 @@ import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.annotation.StringRes
-import com.mochyy.mochymusic.MainActivity
-import com.mochyy.mochymusic.R
-import com.mochyy.mochymusic.playback.MusicService
-import com.mochyy.mochymusic.utils.makeTimeString
+import com.bhavishyadalal.pippo.MainActivity
+import com.bhavishyadalal.pippo.R
+import com.bhavishyadalal.pippo.playback.MusicService
+import com.bhavishyadalal.pippo.utils.makeTimeString
 import kotlin.math.roundToInt
 
 internal enum class ArtworkWidgetStyle(

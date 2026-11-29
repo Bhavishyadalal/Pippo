@@ -21,7 +21,7 @@ plugins {
 }
 
 extensions.configure<ApplicationExtension> {
-    namespace = "com.mochyy.mochymusic"
+    namespace = "com.bhavishyadalal.pippo"
     compileSdk = 37
     ndkVersion = "27.0.12077973"
 

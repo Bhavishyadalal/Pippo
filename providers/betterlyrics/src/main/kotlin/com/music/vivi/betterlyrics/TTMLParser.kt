@@ -1,4 +1,4 @@
-package com.mochyy.mochymusic.betterlyrics
+package com.bhavishyadalal.pippo.betterlyrics
 
 import org.w3c.dom.Element
 import org.w3c.dom.Node
