@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +96,8 @@ internal fun PlayerVolumeBar(
     preview: Boolean = false,
 ) {
     if (LocalPlayerConnection.current == null) return
-    val visible by remember { derivedStateOf { progressProvider() > 0.98f } }
+    val currentProgress by rememberUpdatedState(progressProvider)
+    val visible by remember { derivedStateOf { currentProgress() > 0.98f } }
     if (!visible) return
     Column(
         verticalArrangement = Arrangement.SpaceBetween,

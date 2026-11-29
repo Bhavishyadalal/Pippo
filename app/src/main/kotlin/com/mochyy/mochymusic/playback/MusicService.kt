@@ -2718,30 +2718,37 @@ class MusicService :
 
     /** Drops the Autoplay songs still to come, e.g. when infinite queue is switched off. */
     private fun removeUpcomingAutoplay() {
-        val current = player.currentMediaItemIndex
+        removeQueueEntries(upcomingQueueEntries { it.isAutoplay })
+    }
+
+    /** Finds matching entries after the current one in playback order, without wrapping. */
+    private fun upcomingQueueEntries(matches: (MediaItem) -> Boolean): Set<Int> {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return emptySet()
+        val indices = HashSet<Int>()
+        val shuffle = player.shuffleModeEnabled
+        var index = player.currentMediaItemIndex
+        if (index !in 0 until timeline.windowCount) return indices
+        while (true) {
+            index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, shuffle)
+            if (index == C.INDEX_UNSET) return indices
+            if (matches(player.getMediaItemAt(index))) indices.add(index)
+        }
+    }
+
+    /** Remove contiguous runs from the back so earlier indices stay valid. */
+    private fun removeQueueEntries(indices: Set<Int>) {
+        if (indices.isEmpty()) return
         var end = player.mediaItemCount - 1
-        // Back to front in runs, one timeline change per run rather than per song.
-        while (end > current) {
-            if (!player.getMediaItemAt(end).isAutoplay) {
+        while (end >= 0) {
+            if (end !in indices) {
                 end--
                 continue
             }
             var start = end
-            while (start - 1 > current && player.getMediaItemAt(start - 1).isAutoplay) start--
+            while (start - 1 in indices) start--
             player.removeMediaItems(start, end + 1)
             end = start - 1
-        }
-    }
-
-    /** Upcoming indices in playback order that a new station can replace. */
-    private fun upcomingStationReplacements(): Set<Int> {
-        val timeline = player.currentTimeline
-        val replacing = HashSet<Int>()
-        var index = player.currentMediaItemIndex
-        while (true) {
-            index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, player.shuffleModeEnabled)
-            if (index == C.INDEX_UNSET) return replacing
-            if (!player.getMediaItemAt(index).isManualQueued) replacing.add(index)
         }
     }
 
@@ -2992,6 +2999,7 @@ class MusicService :
 
         val currentMediaMetadata = player.currentMetadata ?: return
         val currentMediaId = currentMediaMetadata.id
+        val occurrence = providerOccurrence
 
         resetQueueRunway()
         val generation = queueGeneration
@@ -2999,7 +3007,7 @@ class MusicService :
 
         scope.launch(SilentHandler) {
             try {
-                loadSeamlessRadio(currentMediaId, currentMediaMetadata.title, generation)
+                loadSeamlessRadio(currentMediaId, currentMediaMetadata.title, generation, occurrence)
             } finally {
                 if (generation == queueGeneration) {
                     initialQueueLoading = false
@@ -3013,6 +3021,7 @@ class MusicService :
         currentMediaId: String,
         title: String,
         generation: Int,
+        occurrence: Long,
     ) {
         // the song's own station, the same one youtube music's "start radio" plays, not whatever "up next" happened to be
         val radioQueue = YouTubeQueue(WatchEndpoint(videoId = currentMediaId, playlistId = "RDAMVM$currentMediaId"))
@@ -3036,8 +3045,8 @@ class MusicService :
         }
         if (generation != queueGeneration) return
         // the song moved on while the station loaded, so this isn't its radio any more
-        if (player.currentMediaItem?.mediaId != currentMediaId) return
-        val replacing = upcomingStationReplacements()
+        if (providerOccurrence != occurrence || player.currentMediaItem?.mediaId != currentMediaId) return
+        val replacing = upcomingQueueEntries { !it.isManualQueued }
         val radioItems = freshQueueRecommendations(loaded, replacing)
         if (radioItems.isEmpty()) {
             showBanner(getString(R.string.radio_failed))
@@ -3046,17 +3055,7 @@ class MusicService :
 
         // what came with the queue after the song makes way for the station; what already played stays as
         // history, and the songs the user queued by hand stay where they are, ahead of the station
-        var end = player.mediaItemCount - 1
-        while (end >= 0) {
-            if (end !in replacing) {
-                end--
-                continue
-            }
-            var start = end
-            while (start - 1 in replacing) start--
-            player.removeMediaItems(start, end + 1)
-            end = start - 1
-        }
+        removeQueueEntries(replacing)
         val insertAt = player.mediaItemCount
         player.addMediaItems(insertAt, radioItems)
         if (player.shuffleModeEnabled) {
@@ -6263,6 +6262,7 @@ class MusicService :
                     // If YouTube is ahead of another provider, verify that it can resolve the
                     // selected tier so a catalog miss can fall through even with Force playback off.
                     val canPlay = order.lastOrNull()?.id == youtubeId || canResolveOrderedYouTube(mediaId)
+                    if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
                     if (order != sourceModules.playbackOrder(automaticSkip)) continue
                     if (canPlay) return youTubeRoute(mediaId)
                     automaticSkip = automaticSkip + youtubeId
