@@ -24,6 +24,7 @@ class PassRouterSink(
     private val normal: AudioSink,
     private val exclusive: PassSink,
     private val pass: AudioPass,
+    private val bluetoothOutput: () -> Boolean,
 ) : AudioSink {
 
     /** the file the playing song was decoded from, set by the audio renderer just before its decoder starts */
@@ -42,6 +43,9 @@ class PassRouterSink(
     private var lastChannels: IntArray? = null
     private var decidedAt = -1
     private var playing = false
+    private var streamOffsetUs = C.TIME_UNSET
+    private var normalReceivedAudio = false
+    private var bluetoothDrainStartedMs = C.TIME_UNSET
 
     override fun getFormatSupport(format: Format): Int {
         // a hi-res song is asked for as float while it could go exclusive: 24 bits fit a float whole
@@ -89,10 +93,25 @@ class PassRouterSink(
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        if (bluetoothDrainStartedMs != C.TIME_UNSET) {
+            // A Bluetooth track can keep advancing its frame counter after a gapless
+            // handover even though the buds are silent. Retire the old track before
+            // passing any of the incoming buffer to Android.
+            normal.playToEndOfStream()
+            val elapsed = clock.elapsedRealtime() - bluetoothDrainStartedMs
+            val ended = normal.isEnded
+            if (!ended && !playing) return false
+            if (!finishOutputDrain(ended, elapsed)) return false
+            normal.flush()
+            normalReceivedAudio = false
+            bluetoothDrainStartedMs = C.TIME_UNSET
+        }
         // an effect, the switch or the dac changed mid-song: the song carries on wherever it may go now
         if (!prepareActive()) return false
         if (active !== exclusive) {
-            return active.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            val consumed = active.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            if (consumed) normalReceivedAudio = true
+            return consumed
         }
         return try {
             exclusive.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
@@ -158,6 +177,7 @@ class PassRouterSink(
         if (!finishOutputDrain(ended, clock.elapsedRealtime() - retiringAtMs)) return false
         runCatching { old.reset() }
             .onFailure { Timber.tag("AudioPass").w(it, "Could not reset previous audio output") }
+        if (old === normal) normalReceivedAudio = false
         retiring = null
         return true
     }
@@ -172,6 +192,7 @@ class PassRouterSink(
 
     override fun play() {
         playing = true
+        if (bluetoothDrainStartedMs != C.TIME_UNSET) bluetoothDrainStartedMs = clock.elapsedRealtime()
         val old = retiring
         if (old != null) {
             retiringAtMs = clock.elapsedRealtime()
@@ -192,6 +213,8 @@ class PassRouterSink(
     }
 
     override fun flush() {
+        bluetoothDrainStartedMs = C.TIME_UNSET
+        normalReceivedAudio = false
         // a seek: whatever was handing over is dropped with the rest
         val old = retiring
         retiring = null
@@ -200,6 +223,9 @@ class PassRouterSink(
     }
 
     override fun reset() {
+        streamOffsetUs = C.TIME_UNSET
+        bluetoothDrainStartedMs = C.TIME_UNSET
+        normalReceivedAudio = false
         retiring = null
         pendingConfigure = false
         configuredSource = null
@@ -249,7 +275,15 @@ class PassRouterSink(
     override fun setAudioSessionId(audioSessionId: Int) = normal.setAudioSessionId(audioSessionId)
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = normal.setAuxEffectInfo(auxEffectInfo)
     override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) = normal.setPreferredDevice(audioDeviceInfo)
-    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) = normal.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        if (streamOffsetUs != C.TIME_UNSET && streamOffsetUs != outputStreamOffsetUs &&
+            active === normal && retiring == null && normalReceivedAudio && bluetoothOutput()
+        ) {
+            bluetoothDrainStartedMs = clock.elapsedRealtime()
+        }
+        streamOffsetUs = outputStreamOffsetUs
+        normal.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    }
     override fun enableTunnelingV21() = normal.enableTunnelingV21()
     override fun disableTunneling() = normal.disableTunneling()
     override fun setOffloadMode(offloadMode: Int) = normal.setOffloadMode(offloadMode)
