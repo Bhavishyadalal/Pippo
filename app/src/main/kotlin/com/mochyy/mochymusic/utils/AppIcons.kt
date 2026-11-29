@@ -27,6 +27,8 @@ private const val AdaptiveArtworkScale = 1.5f // 108 dp layer / 72 dp visible vi
 
 enum class AppIconFamily(@StringRes val title: Int) {
     Brand(R.string.pippo_master_group_brand),
+    Metallic(R.string.pippo_art_group_metallic),
+    Cozy(R.string.pippo_art_group_cozy),
     PinArtwork(R.string.pippo_pin_group),
     Lettering(R.string.pippo_master_group_lettering),
     Anime(R.string.pippo_icons_portraits),
@@ -48,13 +50,32 @@ class AppIcon private constructor(
         private fun pin(
             name: String,
             alias: String,
-            @DrawableRes artwork: Int,
+            @DrawableRes foreground: Int,
             @StringRes label: Int,
             @StyleRes splashTheme: Int,
-        ) = AppIcon(name, alias, AppIconFamily.PinArtwork, artwork, null, label, splashTheme, foregroundScale = AdaptiveArtworkScale)
+        ) = artwork(name, alias, AppIconFamily.PinArtwork, foreground, label, splashTheme)
+
+        private fun artwork(
+            name: String,
+            alias: String,
+            family: AppIconFamily,
+            @DrawableRes foreground: Int,
+            @StringRes label: Int,
+            @StyleRes splashTheme: Int,
+        ) = AppIcon(name, alias, family, foreground, null, label, splashTheme, foregroundScale = AdaptiveArtworkScale)
 
         val entries: List<AppIcon> = listOf(
-            AppIcon("Default", "IconDefault", AppIconFamily.Brand, R.drawable.pippo_master_black_ribbon_p, R.color.pippo_master_black_ribbon_p_bg, R.string.pippo_master_black_ribbon_p_label, R.style.Theme_App_Starting, foregroundScale = 1.38f),
+            AppIcon(
+                name = "Default",
+                alias = "IconDefault",
+                family = AppIconFamily.Brand,
+                foreground = R.drawable.pippo_art_01_purple_neon_liquid_glass_adaptive,
+                background = null,
+                label = R.string.pippo_art_01_purple_neon_liquid_glass_label,
+                splashTheme = R.style.Theme_App_Starting,
+                foregroundScale = AdaptiveArtworkScale,
+            ),
+            AppIcon("BlackRibbon", "PippoBlackRibbon", AppIconFamily.Brand, R.drawable.pippo_master_black_ribbon_p, R.color.pippo_master_black_ribbon_p_bg, R.string.pippo_master_black_ribbon_p_label, R.style.Theme_App_Starting_BlackRibbon, foregroundScale = 1.38f),
             AppIcon(
                 name = "SilverHeadphones",
                 alias = "PippoSilverHeadphones",
@@ -64,6 +85,91 @@ class AppIcon private constructor(
                 label = R.string.pippo_silver_headphones_label,
                 splashTheme = R.style.Theme_App_Starting_SilverHeadphones,
                 foregroundScale = AdaptiveArtworkScale,
+            ),
+            artwork(
+                "Artwork02", "PippoArtwork02", AppIconFamily.Metallic,
+                R.drawable.pippo_art_02_enhanced_violet_glass_adaptive,
+                R.string.pippo_art_02_enhanced_violet_glass_label, R.style.Theme_App_Starting_Artwork02,
+            ),
+            artwork(
+                "Artwork03", "PippoArtwork03", AppIconFamily.Metallic,
+                R.drawable.pippo_art_03_burgundy_rose_gold_glass_adaptive,
+                R.string.pippo_art_03_burgundy_rose_gold_glass_label, R.style.Theme_App_Starting_Artwork03,
+            ),
+            artwork(
+                "Artwork04", "PippoArtwork04", AppIconFamily.Metallic,
+                R.drawable.pippo_art_04_burgundy_brushed_rose_gold_adaptive,
+                R.string.pippo_art_04_burgundy_brushed_rose_gold_label, R.style.Theme_App_Starting_Artwork04,
+            ),
+            artwork(
+                "Artwork05", "PippoArtwork05", AppIconFamily.Metallic,
+                R.drawable.pippo_art_05_midnight_blue_platinum_adaptive,
+                R.string.pippo_art_05_midnight_blue_platinum_label, R.style.Theme_App_Starting_Artwork05,
+            ),
+            artwork(
+                "Artwork06", "PippoArtwork06", AppIconFamily.Metallic,
+                R.drawable.pippo_art_06_pink_lavender_pearl_adaptive,
+                R.string.pippo_art_06_pink_lavender_pearl_label, R.style.Theme_App_Starting_Artwork06,
+            ),
+            artwork(
+                "Artwork07", "PippoArtwork07", AppIconFamily.Metallic,
+                R.drawable.pippo_art_07_golden_ribbon_vinyl_black_adaptive,
+                R.string.pippo_art_07_golden_ribbon_vinyl_black_label, R.style.Theme_App_Starting_Artwork07,
+            ),
+            artwork(
+                "Artwork08", "PippoArtwork08", AppIconFamily.Metallic,
+                R.drawable.pippo_art_08_blue_neon_music_waves_adaptive,
+                R.string.pippo_art_08_blue_neon_music_waves_label, R.style.Theme_App_Starting_Artwork08,
+            ),
+            artwork(
+                "Artwork09", "PippoArtwork09", AppIconFamily.Metallic,
+                R.drawable.pippo_art_09_emerald_velvet_champagne_gold_adaptive,
+                R.string.pippo_art_09_emerald_velvet_champagne_gold_label, R.style.Theme_App_Starting_Artwork09,
+            ),
+            artwork(
+                "Artwork10", "PippoArtwork10", AppIconFamily.Metallic,
+                R.drawable.pippo_art_10_carbon_black_copper_audio_adaptive,
+                R.string.pippo_art_10_carbon_black_copper_audio_label, R.style.Theme_App_Starting_Artwork10,
+            ),
+            artwork(
+                "Artwork11", "PippoArtwork11", AppIconFamily.Metallic,
+                R.drawable.pippo_art_11_iridescent_pink_glass_adaptive,
+                R.string.pippo_art_11_iridescent_pink_glass_label, R.style.Theme_App_Starting_Artwork11,
+            ),
+            artwork(
+                "Artwork12", "PippoArtwork12", AppIconFamily.Cozy,
+                R.drawable.pippo_art_12_sage_green_botanical_adaptive,
+                R.string.pippo_art_12_sage_green_botanical_label, R.style.Theme_App_Starting_Artwork12,
+            ),
+            artwork(
+                "Artwork13", "PippoArtwork13", AppIconFamily.Cozy,
+                R.drawable.pippo_art_13_cozy_blue_sleeping_cat_adaptive,
+                R.string.pippo_art_13_cozy_blue_sleeping_cat_label, R.style.Theme_App_Starting_Artwork13,
+            ),
+            artwork(
+                "Artwork14", "PippoArtwork14", AppIconFamily.Cozy,
+                R.drawable.pippo_art_14_dreamy_blue_celestial_adaptive,
+                R.string.pippo_art_14_dreamy_blue_celestial_label, R.style.Theme_App_Starting_Artwork14,
+            ),
+            artwork(
+                "Artwork15", "PippoArtwork15", AppIconFamily.Cozy,
+                R.drawable.pippo_art_15_sleeping_cat_on_cloud_adaptive,
+                R.string.pippo_art_15_sleeping_cat_on_cloud_label, R.style.Theme_App_Starting_Artwork15,
+            ),
+            artwork(
+                "Artwork16", "PippoArtwork16", AppIconFamily.Cozy,
+                R.drawable.pippo_art_16_butter_yellow_celestial_adaptive,
+                R.string.pippo_art_16_butter_yellow_celestial_label, R.style.Theme_App_Starting_Artwork16,
+            ),
+            artwork(
+                "Artwork17", "PippoArtwork17", AppIconFamily.Cozy,
+                R.drawable.pippo_art_17_dusty_pink_hearts_adaptive,
+                R.string.pippo_art_17_dusty_pink_hearts_label, R.style.Theme_App_Starting_Artwork17,
+            ),
+            artwork(
+                "Artwork18", "PippoArtwork18", AppIconFamily.Cozy,
+                R.drawable.pippo_art_18_cream_blue_playful_cat_adaptive,
+                R.string.pippo_art_18_cream_blue_playful_cat_label, R.style.Theme_App_Starting_Artwork18,
             ),
             pin("Pin01", "PippoPin01", R.drawable.pippo_pin_01_midnight_stars_adaptive, R.string.pippo_pin_01_midnight_stars_label, R.style.Theme_App_Starting_Pin01),
             pin("Pin02", "PippoPin02", R.drawable.pippo_pin_02_sky_headphones_adaptive, R.string.pippo_pin_02_sky_headphones_label, R.style.Theme_App_Starting_Pin02),

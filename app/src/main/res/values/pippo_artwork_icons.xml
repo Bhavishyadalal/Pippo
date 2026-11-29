@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_art_group_metallic">Metallic ribbon</string>
+    <string name="pippo_art_group_cozy">Cozy artwork</string>
+    <string name="pippo_art_01_purple_neon_liquid_glass_label">Purple Neon Liquid Glass</string>
+    <string name="pippo_art_02_enhanced_violet_glass_label">Enhanced Violet Glass</string>
+    <string name="pippo_art_03_burgundy_rose_gold_glass_label">Burgundy Rose Gold Glass</string>
+    <string name="pippo_art_04_burgundy_brushed_rose_gold_label">Burgundy Brushed Rose Gold</string>
+    <string name="pippo_art_05_midnight_blue_platinum_label">Midnight Blue Platinum</string>
+    <string name="pippo_art_06_pink_lavender_pearl_label">Pink Lavender Pearl</string>
+    <string name="pippo_art_07_golden_ribbon_vinyl_black_label">Golden Ribbon Vinyl Black</string>
+    <string name="pippo_art_08_blue_neon_music_waves_label">Blue Neon Music Waves</string>
+    <string name="pippo_art_09_emerald_velvet_champagne_gold_label">Emerald Velvet Champagne Gold</string>
+    <string name="pippo_art_10_carbon_black_copper_audio_label">Carbon Black Copper Audio</string>
+    <string name="pippo_art_11_iridescent_pink_glass_label">Iridescent Pink Glass</string>
+    <string name="pippo_art_12_sage_green_botanical_label">Sage Green Botanical</string>
+    <string name="pippo_art_13_cozy_blue_sleeping_cat_label">Cozy Blue Sleeping Cat</string>
+    <string name="pippo_art_14_dreamy_blue_celestial_label">Dreamy Blue Celestial</string>
+    <string name="pippo_art_15_sleeping_cat_on_cloud_label">Sleeping Cat on Cloud</string>
+    <string name="pippo_art_16_butter_yellow_celestial_label">Butter Yellow Celestial</string>
+    <string name="pippo_art_17_dusty_pink_hearts_label">Dusty Pink Hearts</string>
+    <string name="pippo_art_18_cream_blue_playful_cat_label">Cream Blue Playful Cat</string>
+
+    <style name="Theme.App.Starting.BlackRibbon" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_master_black_ribbon_p</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork02" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_02_enhanced_violet_glass</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork03" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_03_burgundy_rose_gold_glass</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork04" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_04_burgundy_brushed_rose_gold</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork05" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_05_midnight_blue_platinum</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork06" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_06_pink_lavender_pearl</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork07" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_07_golden_ribbon_vinyl_black</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork08" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_08_blue_neon_music_waves</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork09" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_09_emerald_velvet_champagne_gold</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork10" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_10_carbon_black_copper_audio</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork11" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_11_iridescent_pink_glass</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork12" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_12_sage_green_botanical</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork13" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_13_cozy_blue_sleeping_cat</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork14" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_14_dreamy_blue_celestial</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork15" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_15_sleeping_cat_on_cloud</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork16" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_16_butter_yellow_celestial</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork17" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_17_dusty_pink_hearts</item>
+    </style>
+
+    <style name="Theme.App.Starting.Artwork18" parent="Theme.App.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/pippo_art_18_cream_blue_playful_cat</item>
+    </style>
+</resources>

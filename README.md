@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="app/src/main/res/drawable-nodpi/pippo_master_black_ribbon_p.webp" alt="Pippo Ribbon P icon" width="88">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Pippo Purple Neon Liquid Glass icon" width="88">
   <h1>Pippo</h1>
   <p>Music for your space. An Android player for local files and the sources you choose.</p>
   <p>
