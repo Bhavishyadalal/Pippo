@@ -44,6 +44,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.runtime.collectAsState
 import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.ModuleFeature
+import com.mochyy.mochymusic.module.SourceModule
 import com.mochyy.mochymusic.module.applemusic.AppleMusicModule
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
 import com.mochyy.mochymusic.modules.SourceModules
@@ -148,7 +149,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
                 val active = usable(id)
                 Spacer(Modifier.height(6.dp))
                 ProviderCaption(logo = providerLogo(id), name = entry.module.info.name, status = moduleStatus(entry), on = active)
-                val qualityChoice = modules.qualityChoice(entry.module)
+                val qualityChoice = (entry.module as? SourceModule)?.let(modules::qualityChoice)
                 if (qualityChoice != null) {
                     val picked = entry.picks[qualityChoice.id]?.takeIf { p -> qualityChoice.options.any { it.id == p } }
                         ?: qualityChoice.options.firstOrNull()?.id
