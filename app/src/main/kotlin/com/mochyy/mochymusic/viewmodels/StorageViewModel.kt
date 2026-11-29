@@ -29,12 +29,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -116,7 +118,7 @@ class StorageViewModel @Inject constructor(
         .distinctUntilChanged { old, new -> old.map { it.request.id } == new.map { it.request.id } }
         .mapLatest { done ->
             val byId = done.associateBy { it.request.id }
-            val songs = if (byId.isEmpty()) emptyList() else database.getSongsByIds(byId.keys.toList())
+            val songs = byId.keys.chunked(900).flatMap { ids -> database.getSongsByIds(ids) }
             songs.mapNotNull { song ->
                 val download = byId[song.id] ?: return@mapNotNull null
                 DownloadedSong(
@@ -125,11 +127,26 @@ class StorageViewModel @Inject constructor(
                 )
             }.sortedByDescending { it.downloadedAt }
         }
+        .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val usageRefreshes = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (request in usageRefreshes) {
+                try {
+                    _usage.value = readUsage()
+                } catch (error: RuntimeException) {
+                    timber.log.Timber.w(error, "Unable to measure storage usage")
+                }
+            }
+        }
+    }
 
     /** Walks Mochy's folders again. The page calls it on open and whenever the downloads change. */
     fun measure() {
-        viewModelScope.launch { _usage.value = withContext(Dispatchers.IO) { readUsage() } }
+        usageRefreshes.trySend(Unit)
     }
 
     /** Songs kept from streaming and every cover picture. Downloads and the library stay. */
@@ -188,7 +205,7 @@ class StorageViewModel @Inject constructor(
             try {
                 block()
             } finally {
-                _usage.value = withContext(Dispatchers.IO) { readUsage() }
+                measure()
                 _busy.value = false
             }
         }
@@ -209,7 +226,8 @@ class StorageViewModel @Inject constructor(
         val db = sizeOf(databases)
         // only what sits in the data folder comes off it before the rest is counted, a folder on a card was never in it
         val onCards = listOf(songCacheDir to songCache, downloadDir to downloadedSongs).filter { (dir, _) -> dir.parentFile != context.filesDir }
-        val rest = (sizeOf(dataDir) - (cache + downloads - onCards.sumOf { it.second }) - db).coerceAtLeast(0L)
+        val measured = setOf(songCacheDir, downloadDir, context.cacheDir, context.codeCacheDir, localArtwork, databases)
+        val rest = sizeOf(dataDir, measured)
         val apk = context.applicationInfo.run {
             (listOf(sourceDir) + splitSourceDirs.orEmpty()).sumOf { File(it).length() }
         }
@@ -244,8 +262,8 @@ class StorageViewModel @Inject constructor(
         )
     }
 
-    private fun sizeOf(file: File?): Long {
+    private fun sizeOf(file: File?, excluded: Set<File?> = emptySet()): Long {
         if (file == null || !file.exists()) return 0L
-        return runCatching { file.walkTopDown().filter { it.isFile }.sumOf { it.length() } }.getOrDefault(0L)
+        return runCatching { file.walkTopDown().onEnter { it !in excluded }.filter { it.isFile }.sumOf { it.length() } }.getOrDefault(0L)
     }
 }
