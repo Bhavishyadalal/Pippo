@@ -148,7 +148,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
                 val active = usable(id)
                 Spacer(Modifier.height(6.dp))
                 ProviderCaption(logo = providerLogo(id), name = entry.module.info.name, status = moduleStatus(entry), on = active)
-                val qualityChoice = entry.module.choices.firstOrNull { it.id == "quality" }
+                val qualityChoice = modules.qualityChoice(entry.module)
                 if (qualityChoice != null) {
                     val picked = entry.picks[qualityChoice.id]?.takeIf { p -> qualityChoice.options.any { it.id == p } }
                         ?: qualityChoice.options.firstOrNull()?.id

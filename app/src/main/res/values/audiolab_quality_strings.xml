@@ -9,7 +9,7 @@
     <string name="aq_section_streaming">Streaming</string>
     <string name="aq_section_download">Download</string>
     <string name="aq_section_provider">Provider</string>
-    <string name="aq_youtube_status_on">Plays what the others don\'t have</string>
+    <string name="aq_youtube_status_on">Available in your provider order</string>
     <string name="aq_youtube_status_off_none">Off, and nothing else is on, so songs won\'t play</string>
     <string name="aq_youtube_status_off">Off: songs the others don\'t have are skipped</string>
     <string name="aq_quality_auto">Auto</string>
