@@ -7,6 +7,9 @@ import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -92,8 +96,31 @@ fun ModulePageScreen(navController: NavController, id: String, pageId: String, v
                 )
                 return@SubSettingsScaffold
             }
-            PageBlocks(page.blocks, entry, skin, viewModel, navController, glass)
+            PageBlocks(page.blocks, entry, skin, viewModel, { navController.navigate(it) }, glass)
             Spacer(Modifier.height(120.dp))
+        }
+    }
+}
+
+@Composable
+internal fun ModulePageSheetContent(
+    moduleId: String,
+    pageId: String,
+    onNavigate: (String) -> Unit,
+    viewModel: ModulesViewModel = hiltViewModel(),
+) {
+    val entries by viewModel.entries.collectAsState()
+    val entry = entries.firstOrNull { it.id == moduleId && it.enabled }
+    val skin = remember(entry) { entry?.let { viewModel.skinOf(it.id) } }
+    val page = skin?.pages?.firstOrNull { it.id == pageId }
+    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.72f
+    Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
+        if (entry == null || skin == null || page == null) {
+            Text(stringResource(R.string.module_page_missing), color = LabColors.Secondary)
+        } else {
+            Text(page.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(12.dp))
+            PageBlocks(page.blocks, entry, skin, viewModel, onNavigate, glass = null)
         }
     }
 }
@@ -105,7 +132,7 @@ private fun PageBlocks(
     entry: ModuleEntry,
     skin: ModuleSkin,
     viewModel: ModulesViewModel,
-    navController: NavController,
+    onNavigate: (String) -> Unit,
     glass: GlassState?,
 ) {
     blocks.forEach { block ->
@@ -117,9 +144,9 @@ private fun PageBlocks(
                     ModuleOptions(entry = one, onPick = { _, _ -> }, onField = { field, value -> viewModel.setField(entry.id, field, value) }, titled = false)
                 }
             }
-            is PageBlock.Card -> PageCardBlock(block, glass) { PageBlocks(block.blocks, entry, skin, viewModel, navController, glass = null) }
+            is PageBlock.Card -> PageCardBlock(block, glass) { PageBlocks(block.blocks, entry, skin, viewModel, onNavigate, glass = null) }
             is PageBlock.Shader -> PageShaderBlock(block, skin)
-            else -> PageBlockView(block, skin, navController)
+            else -> PageBlockView(block, skin, onNavigate)
         }
         Spacer(Modifier.height(10.dp))
     }
@@ -221,7 +248,7 @@ private fun pageBrush(colors: List<Color>): Brush =
 private val CardGlassTint = Color.Black.copy(alpha = 0.28f)
 
 @Composable
-private fun PageBlockView(block: PageBlock, skin: ModuleSkin, navController: NavController) {
+private fun PageBlockView(block: PageBlock, skin: ModuleSkin, onNavigate: (String) -> Unit) {
     val context = LocalContext.current
     val connection = LocalPlayerConnection.current
     when (block) {
@@ -256,16 +283,16 @@ private fun PageBlockView(block: PageBlock, skin: ModuleSkin, navController: Nav
             connection?.playQueue(YouTubeQueue(WatchEndpoint(videoId = block.id)))
         }
         is PageBlock.Playlist -> PageRow(R.drawable.queue_music, block.title, block.subtitle) {
-            navController.navigate("online_playlist/${block.id}")
+            onNavigate("online_playlist/${block.id}")
         }
         is PageBlock.Album -> PageRow(R.drawable.album, block.title, block.subtitle) {
-            navController.navigate("album/${block.id}")
+            onNavigate("album/${block.id}")
         }
         is PageBlock.Artist -> PageRow(R.drawable.person, block.title, null) {
-            navController.navigate("artist/${block.id}")
+            onNavigate("artist/${block.id}")
         }
         is PageBlock.Search -> PageRow(R.drawable.search_filled, block.title, block.query.takeIf { it != block.title }) {
-            navController.navigate(searchRoute(block.query))
+            onNavigate(searchRoute(block.query))
         }
         // drawn by the page itself, which knows the module's values and its background
         is PageBlock.Setting, is PageBlock.Card, is PageBlock.Shader -> Unit

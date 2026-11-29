@@ -157,10 +157,14 @@ internal object SkinParser {
         return actionTarget(o)?.let { SkinAction(title, o.string("icon"), it) }
     }
 
-    /** a "link" (only to the web, never another app's scheme), a "page" by its id, or a "search" */
+    /** A web link, a module-owned page in a screen or sheet, or a search. */
     fun actionTarget(o: JsonObject): ActionTarget? =
         o.string("link")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let(ActionTarget::Link)
-            ?: o.string("page")?.lowercase()?.takeIf { PageId.matches(it) }?.let(ActionTarget::Page)
+            ?: o.string("sheetPage")?.trim()?.lowercase()?.takeIf { PageId.matches(it) }
+                ?.let { ActionTarget.Page(it, inSheet = true) }
+            ?: o.string("sheet")?.trim()?.lowercase()?.removePrefix("page:")?.takeIf { PageId.matches(it) }
+                ?.let { ActionTarget.Page(it, inSheet = true) }
+            ?: o.string("page")?.lowercase()?.takeIf { PageId.matches(it) }?.let { ActionTarget.Page(it) }
             ?: o.string("search")?.take(120)?.let(ActionTarget::Search)
 
     private val PageId = Regex("[a-z0-9_-]{1,40}")

@@ -31,6 +31,7 @@ import com.mochyy.mochymusic.modules.skin.SkinBlock
 import com.mochyy.mochymusic.modules.skin.SkinTarget
 import com.mochyy.mochymusic.modules.skin.TimeKind
 import com.mochyy.mochymusic.playback.PlayerConnection
+import com.mochyy.mochymusic.ui.component.LocalMenuState
 import com.mochyy.mochymusic.ui.player.menu.openModuleTarget
 import com.mochyy.mochymusic.utils.makeTimeString
 import androidx.media3.common.Player
@@ -136,11 +137,12 @@ private fun rememberTargetOn(target: SkinTarget): Boolean {
 private fun rememberTargetRunner(context: SkinContext): (SkinTarget) -> Unit {
     val connection = LocalPlayerConnection.current
     val android = LocalContext.current
-    return remember(connection, android, context.actions, context.skin) {
+    val menuState = LocalMenuState.current
+    return remember(connection, android, context.actions, context.skin, menuState) {
         { target ->
             when (target) {
                 is SkinTarget.Control -> connection?.let { runControl(target.kind, it, context) }
-                is SkinTarget.Action -> openModuleTarget(android, target.target, connection?.mediaMetadata?.value, context.skin.moduleId, context.actions.onOpenRoute)
+                is SkinTarget.Action -> openModuleTarget(android, target.target, connection?.mediaMetadata?.value, context.skin.moduleId, menuState, context.actions.onOpenRoute)
             }
         }
     }

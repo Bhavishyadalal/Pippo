@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.mochyy.mochymusic.constants.PlayerBackgroundStyle
 import com.mochyy.mochymusic.modules.web.WebModuleManifest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,6 +20,15 @@ class SkinParserTest {
     private fun skin(text: String, files: File? = null, base: String? = null): ModuleSkin? {
         val m = manifest(text)
         return SkinParser.parse("local.test", "Test", m.player, m.font, m.pages, files, base)
+    }
+
+    @Test
+    fun modulePageActionsDistinguishSheetsFromFullPages() {
+        fun parse(json: String) = SkinParser.actionTarget(Json.parseToJsonElement(json).jsonObject)
+        assertEquals(ActionTarget.Page("details", inSheet = true), parse("""{"sheetPage":"Details"}"""))
+        assertEquals(ActionTarget.Page("details", inSheet = true), parse("""{"sheet":"page:details"}"""))
+        assertEquals(ActionTarget.Page("details"), parse("""{"page":"Details"}"""))
+        assertNull(parse("""{"sheetPage":"../details"}"""))
     }
 
     private val vinyl = """

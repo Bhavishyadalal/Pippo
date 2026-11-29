@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -94,7 +95,15 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
         }
     }
 
-    /** the dac's settings and volume knob, read from its descriptors the first time they're needed after it's plugged in */
+    private fun activeConfiguration(connection: UsbDeviceConnection): Int? {
+        val value = ByteArray(1)
+        // USB standard GET_CONFIGURATION, device-to-host. This does not change the DAC's mode.
+        return if (connection.controlTransfer(0x80, 0x08, 0, 0, value, value.size, 300) == 1) {
+            value[0].toInt() and 0xff
+        } else null
+    }
+
+    /** Reads descriptors for the active configuration while the DAC stays attached. */
     @Synchronized
     fun dac(device: UsbDevice): UsbAudioDescriptors.Dac? {
         descriptors[device.deviceId]?.let { return it }
@@ -102,7 +111,10 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
         if (!hasPermission(device)) return null
         val connection = runCatching { usb.openDevice(device) }.getOrNull() ?: return null
         return try {
-            connection.rawDescriptors?.let(UsbAudioDescriptors::parse)?.also { descriptors[device.deviceId] = it }
+            val raw = connection.rawDescriptors ?: return null
+            val configuration = if (device.configurationCount > 1) activeConfiguration(connection) else null
+            if (device.configurationCount > 1 && configuration == null) return null
+            UsbAudioDescriptors.parse(raw, configuration).also { descriptors[device.deviceId] = it }
         } catch (error: Exception) {
             Timber.tag("UsbDacAccess").w(error, "couldn't read the dac's descriptors")
             null
