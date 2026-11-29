@@ -19,6 +19,11 @@ class YouTubeQueue(
     private var endpoint: WatchEndpoint,
     override val preloadItem: MediaMetadata? = null,
 ) : Queue {
+    // The server can change the endpoint as it paginates. The kind of queue is set by the request.
+    internal val isMix: Boolean = endpoint.playlistId?.let {
+        it.startsWith("RD") && !it.startsWith("RDCLAK")
+    } ?: true
+
     private var continuation: String? = null
     private var failedPageLoads = 0
 
@@ -41,13 +46,17 @@ class YouTubeQueue(
                         }
                     }
 
-                    val mix = isMix()
                     endpoint = nextResult.endpoint
                     continuation = nextResult.continuation
                     failedPageLoads = 0
                     val items = nextResult.items.map { it.toMediaItem() }
-                    val index = nextResult.currentIndexFor(preloadItem?.id ?: endpoint.videoId)
-                    if (!mix) {
+                    val requestedId = preloadItem?.id ?: endpoint.videoId
+                    var index = nextResult.currentIndexFor(requestedId)
+                    if (isMix && preloadItem != null && items.getOrNull(index)?.mediaId != preloadItem.id) {
+                        val preloadIndex = items.indexOfFirst { it.mediaId == preloadItem.id }
+                        if (preloadIndex >= 0) index = preloadIndex
+                    }
+                    if (!isMix) {
                         return@withContext Queue.Status(title = nextResult.title, items = items, mediaItemIndex = index)
                     }
                     // the song you started from still plays even if you hid it, only what youtube adds around it goes
@@ -83,7 +92,7 @@ class YouTubeQueue(
                     continuation = nextResult.continuation?.takeUnless { it == currentContinuation }
                     failedPageLoads = 0
                     val items = nextResult.items.map { it.toMediaItem() }
-                    return@withContext if (isMix()) items.filter { it.mediaId !in NotRecommended } else items
+                    return@withContext if (isMix) items.filter { it.mediaId !in NotRecommended } else items
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: OfflineModeException) {
@@ -101,12 +110,6 @@ class YouTubeQueue(
             }
             throw lastException ?: Exception("Failed to get next page")
         }
-    }
-
-    // a song on its own or a radio is youtube picking for you, curated (RDCLAK) and normal playlists and albums play as they are
-    private fun isMix(): Boolean {
-        val playlistId = endpoint.playlistId ?: return true
-        return playlistId.startsWith("RD") && !playlistId.startsWith("RDCLAK")
     }
 
     private fun radioEndpoint(): WatchEndpoint? {
