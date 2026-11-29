@@ -2700,10 +2700,14 @@ class MusicService :
      * Where the upcoming Autoplay songs start, or the end of the queue if there are none. Autoplay
      * songs are only ever appended, so they form the tail; anything the user queues goes in front.
      */
-    private fun upcomingAutoplayStart(): Int {
+    private fun upcomingAutoplayStart(shuffle: Boolean = player.shuffleModeEnabled): Int {
         val count = player.mediaItemCount
-        for (i in player.currentMediaItemIndex + 1 until count) {
-            if (player.getMediaItemAt(i).isAutoplay) return i
+        val timeline = player.currentTimeline
+        var index = player.currentMediaItemIndex
+        while (index in 0 until timeline.windowCount) {
+            index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, shuffle)
+            if (index == C.INDEX_UNSET) break
+            if (player.getMediaItemAt(index).isAutoplay) return index
         }
         return count
     }
@@ -2764,6 +2768,7 @@ class MusicService :
         val timeline = player.currentTimeline
         if (timeline.isEmpty) return 0
         var index = player.currentMediaItemIndex
+        if (index !in 0 until timeline.windowCount) return 0
         var count = 0
         while (count < limit) {
             index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, player.shuffleModeEnabled)
@@ -2822,7 +2827,7 @@ class MusicService :
                 val endedWithNothingNext = player.playbackState == Player.STATE_ENDED || waitingAtModuleEnd(player)
                 // Autoplay goes on the end; the queue's own pages go in front of it, so the songs
                 // the user picked still play before the similar ones.
-                val insertAt = if (fromInfinite) player.mediaItemCount else upcomingAutoplayStart()
+                val insertAt = if (fromInfinite) player.mediaItemCount else upcomingAutoplayStart(shuffle = false)
                 player.addMediaItems(insertAt, newItems)
                 runwayRetryJob?.cancel()
                 runwayRetryJob = null

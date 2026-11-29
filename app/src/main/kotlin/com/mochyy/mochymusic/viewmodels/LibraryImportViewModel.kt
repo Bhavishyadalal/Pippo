@@ -41,6 +41,7 @@ import javax.inject.Inject
 /** A storage scan for the Add music sheet. */
 sealed interface DeviceScan {
     data object Idle : DeviceScan
+    data object Failed : DeviceScan
     data object Scanning : DeviceScan
     data class Found(val songs: List<DeviceSong>) : DeviceScan
 }
@@ -78,7 +79,7 @@ class LibraryImportViewModel @Inject constructor(
                 throw error
             } catch (error: Exception) {
                 Timber.w(error, "Couldn't scan for music")
-                TopToaster.show("Couldn't scan for music. Try again.", iconRes = R.drawable.library_music)
+                _scan.value = DeviceScan.Failed
             } finally {
                 if (_scan.value == DeviceScan.Scanning) _scan.value = DeviceScan.Idle
             }

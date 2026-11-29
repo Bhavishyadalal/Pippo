@@ -37,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -93,7 +95,8 @@ fun ExploreScreen(
 
     val explorePage by exploreViewModel.explorePage.collectAsState()
     val chartsPage by chartsViewModel.chartsPage.collectAsState()
-    val isChartsLoading by chartsViewModel.isLoading.collectAsState()
+    val chartsError by chartsViewModel.error.collectAsState()
+    val exploreFailed by exploreViewModel.loadFailed.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -127,7 +130,15 @@ fun ExploreScreen(
                 ),
             )
 
-            if (isChartsLoading || chartsPage == null || explorePage == null) {
+            if (chartsError != null || exploreFailed) {
+                TextButton(onClick = {
+                    if (chartsError != null) chartsViewModel.loadCharts()
+                    if (exploreFailed) exploreViewModel.retry()
+                }) {
+                    Text(stringResource(R.string.explore_retry))
+                }
+            }
+            if (chartsPage == null && explorePage == null && chartsError == null && !exploreFailed) {
                 ShimmerHost {
                     TextPlaceholder(
                         height = 36.dp,
