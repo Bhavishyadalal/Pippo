@@ -175,7 +175,7 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
+            loadDevices(context, service?.audioOutputs?.activeDevice()?.id, onSuccess = { devices ->
                 audioDevices = devices
                 isLoading = false
             }, onError = { error ->
@@ -188,13 +188,21 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
         }
     }
 
-    fun refreshDevices() {
-        loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
+    fun refreshDevices(expectedDeviceId: Int? = service?.audioOutputs?.activeDevice()?.id) {
+        loadDevices(context, expectedDeviceId, onSuccess = { devices ->
             audioDevices = devices
         }, onError = {})
     }
 
-    DisposableEffect(Unit) {
+    LaunchedEffect(service) {
+        service?.audioOutputs?.devices?.collect { outputs ->
+            if (checkBluetoothPermission(context)) {
+                refreshDevices(outputs.firstOrNull { it.isActive }?.id)
+            }
+        }
+    }
+
+    DisposableEffect(service) {
         val volumeChangeReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == "android.media.VOLUME_CHANGED_ACTION") {
@@ -231,7 +239,7 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
         }
 
         if (checkBluetoothPermission(context)) {
-            loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
+            loadDevices(context, service?.audioOutputs?.activeDevice()?.id, onSuccess = { devices ->
                 audioDevices = devices
                 isLoading = false
             }, onError = { error ->
@@ -839,7 +847,7 @@ fun applyAudioQuality(context: Context, quality: AudioQuality) {
 
 private fun loadDevices(
     context: Context,
-    preferredDeviceId: Int?,
+    expectedDeviceId: Int?,
     onSuccess: (List<AudioDevice>) -> Unit,
     onError: (String) -> Unit
 ) {
@@ -849,11 +857,14 @@ private fun loadDevices(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            var hasActiveDevice = false
 
             audioDevices.forEach { deviceInfo ->
                 val device = when (deviceInfo.type) {
-                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> {
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                    AudioDeviceInfo.TYPE_HEARING_AID,
+                    -> {
                         val batteryLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
                                 if (ActivityCompat.checkSelfPermission(
@@ -940,12 +951,15 @@ private fun loadDevices(
                 device?.let { devices.add(it) }
             }
 
-            val activeDevice = determineActiveDevice(audioManager, audioDevices, preferredDeviceId)
+            val activeDevice = determineActiveDevice(audioDevices, expectedDeviceId)
             val updatedDevices = devices.map { device ->
                 device.copy(isActive = device.deviceId == activeDevice?.id)
             }
 
-            val sortedDevices = updatedDevices.sortedWith(compareBy<AudioDevice> {
+            val visibleDevices = updatedDevices.groupBy { it.type to it.name }.values.map { profiles ->
+                profiles.firstOrNull { it.isActive } ?: profiles.first()
+            }
+            val sortedDevices = visibleDevices.sortedWith(compareBy<AudioDevice> {
                 when (it.type) {
                     AudioDeviceType.PHONE_SPEAKER -> 0
                     AudioDeviceType.WIRED_HEADPHONES -> 1
@@ -955,7 +969,7 @@ private fun loadDevices(
                 }
             }.thenBy { it.name })
 
-            onSuccess(sortedDevices.distinctBy { it.name })
+            onSuccess(sortedDevices)
         } else {
             loadDevicesLegacy(context, onSuccess, onError)
         }
@@ -965,16 +979,11 @@ private fun loadDevices(
 }
 
 private fun determineActiveDevice(
-    audioManager: AudioManager,
     audioDevices: Array<AudioDeviceInfo>,
-    preferredDeviceId: Int?
+    expectedDeviceId: Int?
 ): AudioDeviceInfo? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        val preferred = if (preferredDeviceId != null) {
-            audioDevices.find { it.id == preferredDeviceId }
-        } else null
-
-        preferred ?: when {
+        audioDevices.find { it.id == expectedDeviceId } ?: when {
             audioDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } ->
                 audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
             audioDevices.any {

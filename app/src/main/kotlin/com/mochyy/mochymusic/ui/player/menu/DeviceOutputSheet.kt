@@ -170,7 +170,10 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                     detail = stringResource(R.string.ps_device_automatic_desc),
                     icon = Icons.Rounded.AutoMode,
                     selected = !anyChosen && !isCasting,
-                    onClick = { service?.setPreferredAudioDevice(null) },
+                    onClick = {
+                        if (isCasting) cast?.disconnect()
+                        service?.setPreferredAudioDevice(null)
+                    },
                 )
                 devices.forEach { device ->
                     val larpRow = larping && device.isActive && !isCasting

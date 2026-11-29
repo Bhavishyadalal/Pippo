@@ -78,10 +78,18 @@ class AudioOutputs(private val context: Context) {
     // the service works this out from every effect and transition; the sink reads it on the playback thread
     @Volatile private var requestedFloat = false
     @Volatile private var routeAllowsFloat = true
+    @Volatile private var outputId: Int? = null
+    @Volatile private var floatFailureOutputId: Int? = null
 
     var floatAllowed: Boolean
-        get() = requestedFloat && routeAllowsFloat
+        get() = requestedFloat && routeAllowsFloat && outputId != floatFailureOutputId
         set(value) { requestedFloat = value }
+
+    internal fun fallBackToPcm16(): Boolean {
+        if (!floatAllowed) return false
+        floatFailureOutputId = outputId
+        return true
+    }
 
     /** the hi-fi resampler switch: songs are brought to the output's own rate here instead of in android's mixer */
     @Volatile
@@ -102,7 +110,7 @@ class AudioOutputs(private val context: Context) {
     }
 
     /** told whenever the device every player should play to changes; called on the main thread */
-    var onRouteChanged: (AudioDeviceInfo?) -> Unit = {}
+    internal var onRouteChanged: (Route, Boolean) -> Unit = { _, _ -> }
 
     @Volatile
     private var mixedDevice: AudioDeviceInfo? = null
@@ -118,7 +126,12 @@ class AudioOutputs(private val context: Context) {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = deviceChanged()
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (removedDevices.any { it.id == chosenId }) chosenId = null
+            val removedChoice = removedDevices.firstOrNull { it.id == chosenId }
+            if (removedChoice != null) {
+                chosenId = outputs().firstOrNull { candidate ->
+                    removedDevices.none { it.id == candidate.id } && sameBluetoothDevice(removedChoice, candidate)
+                }?.id
+            }
             if (removedDevices.any { it.id == mixedDevice?.id }) {
                 mixedDevice = null
                 _mixer.value = null
@@ -141,42 +154,54 @@ class AudioOutputs(private val context: Context) {
     /** null goes back to wherever android would send it */
     fun select(id: Int?) {
         chosenId = id
-        routeChanged()
+        routeChanged(explicitSelection = id != null)
     }
 
     /** the device every player is pointed at, or null to leave it to android */
-    fun preferredDevice(): AudioDeviceInfo? {
-        val outputs = outputs()
-        chosenId?.let { id -> outputs.firstOrNull { it.id == id }?.let { return it } }
-        if (preferUsb || passthrough) outputs.firstOrNull { kindOf(it.type) == Kind.USB }?.let { return it }
-        return null
+    fun preferredDevice(): AudioDeviceInfo? = currentRoute().preferred
+
+    /** The expected music output, which may still be negotiating a route. */
+    fun activeDevice(): AudioDeviceInfo? = currentRoute().expected
+
+    internal data class Route(
+        val preferred: AudioDeviceInfo?,
+        val expected: AudioDeviceInfo?,
+        val confirmedByPolicy: Boolean = false,
+    )
+
+    internal fun currentRoute(): Route = resolveRoute(outputs())
+
+    private fun resolveRoute(connected: List<AudioDeviceInfo>): Route {
+        val chosen = connected.firstOrNull { it.id == chosenId }
+        val requested = chosen ?: connected.firstOrNull { (preferUsb || passthrough) && kindOf(it.type) == Kind.USB }
+        val reported = reportedMediaDevice()?.let { device -> connected.firstOrNull { it.id == device.id } }
+        if (requested != null) {
+            // Android can switch an earbud between classic and LE media endpoints.
+            // Leave its media policy in charge when it already routes to those buds.
+            if (reported != null && sameBluetoothDevice(requested, reported)) return Route(null, reported, confirmedByPolicy = true)
+            return Route(requested, requested)
+        }
+        return Route(null, reported ?: defaultDevice(connected), confirmedByPolicy = reported != null)
     }
 
-    /** A heuristic connected-device guess isn't evidence of a route mismatch. */
-    fun hasReportedMediaRoute(): Boolean =
-        preferredDevice() != null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            runCatching { audioManager.getAudioDevicesForAttributes(MediaAttributes).any { kindOf(it.type) != null } }
-                .getOrDefault(false))
+    private fun reportedMediaDevice(): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return runCatching {
+            audioManager.getAudioDevicesForAttributes(MediaAttributes)
+                .firstOrNull { it.isSink && kindOf(it.type) != null }
+        }.getOrNull()
+    }
 
-    /** where the sound is actually going right now */
-    fun activeDevice(): AudioDeviceInfo? {
-        preferredDevice()?.let { return it }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching {
-                // Keep Android's route order, but never treat a telephony-only SCO
-                // device as a music sink.
-                audioManager.getAudioDevicesForAttributes(MediaAttributes)
-                    .firstOrNull { kindOf(it.type) != null }
-            }.getOrNull()?.let { return it }
-        }
-        // android's own order, the same answer it would give: a headset beats a cable beats the speaker
-        val outputs = outputs()
-        return outputs.firstOrNull { kindOf(it.type) == Kind.BLUETOOTH }
+    fun matchesOutput(expected: AudioDeviceInfo, actualId: Int): Boolean =
+        actualId == expected.id || outputs().any { it.id == actualId && sameBluetoothDevice(expected, it) }
+
+    // On older Android releases this is a connected-device estimate.
+    private fun defaultDevice(outputs: List<AudioDeviceInfo>): AudioDeviceInfo? =
+        outputs.firstOrNull { kindOf(it.type) == Kind.BLUETOOTH }
             ?: outputs.firstOrNull { kindOf(it.type) == Kind.WIRED }
             ?: outputs.firstOrNull { kindOf(it.type) == Kind.USB }
             ?: outputs.firstOrNull { kindOf(it.type) == Kind.HDMI }
             ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-    }
 
     /** sets the usb dac's mixer to the song's rate (bit-perfect when it takes exactly our format) just before a track opens */
     @Synchronized
@@ -208,26 +233,35 @@ class AudioOutputs(private val context: Context) {
         }
     }
 
-    private fun routeChanged() {
+    private fun routeChanged(explicitSelection: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { routeChanged() }
+            mainHandler.post { routeChanged(explicitSelection) }
             return
         }
-        val preferred = preferredDevice()
-        val active = activeDevice()
+        val route = refreshMediaRoute()
+        onRouteChanged(route, explicitSelection && route.expected?.let { kindOf(it.type) } == Kind.BLUETOOTH)
+    }
+
+    internal fun refreshMediaRoute(): Route {
+        val connected = outputs()
+        val route = resolveRoute(connected)
+        val active = route.expected
         val activeKind = active?.let { kindOf(it.type) }
+        outputId = active?.id
         // BitChord's route-aware PCM policy highlights that advertised output support
         // matters independently of the source codec. Preserve USB/wired Hi-Fi behavior.
         routeAllowsFloat = permitsRouteFloat(activeKind == Kind.PHONE, activeKind == Kind.BLUETOOTH,
             active?.encodings?.contains(AudioFormat.ENCODING_PCM_FLOAT) == true, active != null)
         fixedOutputRate = systemMixerRate.takeIf { resampler && (activeKind == Kind.PHONE || activeKind == Kind.WIRED) }
-        _devices.value = outputs()
+        _devices.value = connected
             .mapNotNull { info -> kindOf(info.type)?.let { info to it } }
             .map { (info, kind) ->
-                Device(
+                val name = if (kind == Kind.PHONE || kind == Kind.WIRED) "" else info.productName?.toString()?.trim().orEmpty()
+                val key = kind to (bluetoothAddress(info) ?: name)
+                key to Device(
                     id = info.id,
                     type = info.type,
-                    name = if (kind == Kind.PHONE || kind == Kind.WIRED) "" else info.productName?.toString()?.trim().orEmpty(),
+                    name = name,
                     kind = kind,
                     isActive = info.id == active?.id,
                     isChosen = info.id == chosenId,
@@ -235,11 +269,15 @@ class AudioOutputs(private val context: Context) {
                     bitDepths = info.encodings.toList().mapNotNull(::bitDepthOf).distinct().sorted(),
                 )
             }
-            // one row per real device: earbuds show up as a2dp and sco under one name, and only a2dp plays music
-            .groupBy { it.name to it.kind }
-            .map { (_, same) -> same.minBy { preferenceWithin(it.type) } }
+            .groupBy({ it.first }, { it.second })
+            .map { (_, same) ->
+                val representative = same.minBy { preferenceWithin(it.type) }
+                val activeDevice = same.firstOrNull { it.isActive }
+                val chosenDevice = same.firstOrNull { it.isChosen }
+                (activeDevice ?: chosenDevice ?: representative).copy(isChosen = chosenDevice != null)
+            }
             .sortedBy { it.kind.ordinal }
-        onRouteChanged(preferred)
+        return route
     }
 
     private fun outputs(): List<AudioDeviceInfo> =
@@ -277,6 +315,20 @@ class AudioOutputs(private val context: Context) {
             AudioDeviceInfo.TYPE_HDMI_EARC,
             -> Kind.HDMI
             else -> null
+        }
+
+        private fun sameBluetoothDevice(first: AudioDeviceInfo, second: AudioDeviceInfo): Boolean {
+            if (kindOf(first.type) != Kind.BLUETOOTH || kindOf(second.type) != Kind.BLUETOOTH) return false
+            if (first.id == second.id) return true
+            val address = bluetoothAddress(first) ?: return false
+            return address == bluetoothAddress(second)
+        }
+
+        private fun bluetoothAddress(device: AudioDeviceInfo): String? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || kindOf(device.type) != Kind.BLUETOOTH) return null
+            return device.address.takeIf {
+                it.isNotBlank() && it != "02:00:00:00:00:00" && it != "00:00:00:00:00:00"
+            }?.uppercase()
         }
 
         private fun preferenceWithin(type: Int): Int = when (type) {
