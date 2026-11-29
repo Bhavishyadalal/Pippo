@@ -203,7 +203,7 @@ internal fun FlagshipPreview(
     val newBottomBar = flagship || turntable
     val barStyle by rememberEnumPreference(
         if (newBottomBar) FlagshipBottomBarStyleKey else PlayerBottomBarStyleKey,
-        PlayerBottomBarStyle.STACK,
+        PlayerBottomBarStyle.FLAT,
     )
     val (showBottomCard) = rememberPreference(ShowPlayerBottomCardKey, defaultValue = true)
     val transportLayout by rememberEnumPreference(FlagshipTransportLayoutKey, FlagshipTransportLayout.THREE)
@@ -212,7 +212,8 @@ internal fun FlagshipPreview(
     val statusTop = WindowInsets.stableStatusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val edgeToEdge = coverStyle == PlayerCoverStyle.EDGE_TO_EDGE
-    val showVolumeBar = barStyle == PlayerBottomBarStyle.VOLUME
+    val showVolumeBar = barStyle != PlayerBottomBarStyle.STACK
+    val useFlagshipBar = newBottomBar || barStyle == PlayerBottomBarStyle.FLAT
     val showDeck = showBottomCard && barStyle == PlayerBottomBarStyle.STACK
     BoxWithConstraints(modifier = modifier.fillMaxSize().inert()) {
         val backdropWidth = maxWidth
@@ -283,7 +284,7 @@ internal fun FlagshipPreview(
             }
         }
         val belowControls = (if (showSessionVolume) 30.dp else 0.dp) + when {
-            showVolumeBar && newBottomBar -> flagshipBarFootprint()
+            showVolumeBar && useFlagshipBar -> flagshipBarFootprint()
             showVolumeBar -> playerVolumeBarFootprint()
             showDeck -> PlayerDeckHeight
             else -> navBottom + 8.dp
@@ -329,7 +330,8 @@ internal fun FlagshipPreview(
         }
 
         when {
-            showVolumeBar && newBottomBar -> FlagshipBottomBar(
+            showVolumeBar && useFlagshipBar -> FlagshipBottomBar(
+                flat = barStyle == PlayerBottomBarStyle.FLAT,
                 isActive = { false },
                 onAction = {},
                 preview = true,

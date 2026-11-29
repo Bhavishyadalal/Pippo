@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,8 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -70,6 +73,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
@@ -81,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.playback.audio.AudioOutputs
+import com.mochyy.mochymusic.ui.player.PlayerPage
 import com.mochyy.mochymusic.ui.player.PlayerPageTransition
 import com.mochyy.mochymusic.ui.player.rememberMusicVolume
 import com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction
@@ -98,7 +103,7 @@ private val PillGap = 6.dp
 internal val PillHeight = 48.dp
 internal val PillWidth = 112.dp
 
-// the bar from the top of the volume line to the bottom of its pills' touch room
+// The bar from the top of the volume slider to the bottom of its action row.
 internal val FlagshipBarHeight = VolumeRowHeight + PillGap + PillHeight
 
 // the room under the bar, above where the navigation bar comes back
@@ -150,8 +155,9 @@ internal fun FlagshipBottomBar(
     preview: Boolean = false,
     // told where the lyrics or queue button is (root px) just before it opens its page, so the page grows out of it
     onPageFrom: (Rect) -> Unit = {},
-    // the lyrics and queue pages, so the pill can come apart as one grows out of it; the selector's still picture has none
+    // The selector's still picture does not animate the page transition.
     pages: PlayerPageTransition? = null,
+    flat: Boolean = false,
 ) {
     if (LocalPlayerConnection.current == null) return
     val visible by remember { derivedStateOf { progressProvider() > 0.98f } }
@@ -171,15 +177,99 @@ internal fun FlagshipBottomBar(
                 .fillMaxWidth()
                 .height(PillHeight),
         ) {
-            OutputPill(onClick = { onAction(PlayerMenuAction.OUTPUT) }, modifier = Modifier.weight(1f, fill = false))
-            Spacer(Modifier.width(12.dp))
-            PagesPill(
-                isActive = isActive,
-                onAction = onAction,
-                onPageFrom = onPageFrom,
-                pages = pages,
+            OutputControl(
+                flat = flat,
+                onClick = { onAction(PlayerMenuAction.OUTPUT) },
+                modifier = Modifier.weight(1f, fill = false),
             )
+            Spacer(Modifier.width(if (flat) 8.dp else 12.dp))
+            if (flat) {
+                FlatPageActions(onAction, onPageFrom, pages)
+            } else {
+                PagesPill(
+                    isActive = isActive,
+                    onAction = onAction,
+                    onPageFrom = onPageFrom,
+                    pages = pages,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun FlatPageActions(
+    onAction: (PlayerMenuAction) -> Unit,
+    onPageFrom: (Rect) -> Unit,
+    pages: PlayerPageTransition?,
+) {
+    val bounds = remember { mutableMapOf<PlayerPage, Rect>() }
+    val reportOrigin by rememberUpdatedState(onPageFrom)
+    if (pages != null) {
+        LaunchedEffect(pages) {
+            snapshotFlow { pages.linked }.collect { page ->
+                bounds[page]?.let(reportOrigin)
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlatPageAction(
+            label = stringResource(R.string.flagship_lyrics),
+            icon = R.drawable.pippo_player_lyrics,
+            active = pages?.page == PlayerPage.LYRICS,
+            onPositioned = { bounds[PlayerPage.LYRICS] = it },
+            onClick = {
+                bounds[PlayerPage.LYRICS]?.let(reportOrigin)
+                onAction(PlayerMenuAction.LYRICS)
+            },
+        )
+        FlatPageAction(
+            label = stringResource(R.string.flagship_queue),
+            icon = R.drawable.pippo_player_queue,
+            active = pages?.page == PlayerPage.QUEUE,
+            onPositioned = { bounds[PlayerPage.QUEUE] = it },
+            onClick = {
+                bounds[PlayerPage.QUEUE]?.let(reportOrigin)
+                onAction(PlayerMenuAction.QUEUE)
+            },
+        )
+    }
+}
+
+@Composable
+private fun FlatPageAction(
+    label: String,
+    icon: Int,
+    active: Boolean,
+    onPositioned: (Rect) -> Unit,
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val tint = Color.White.copy(alpha = if (active) 1f else 0.82f)
+    Column(
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .widthIn(min = 48.dp, max = 82.dp)
+            .height(PillHeight)
+            .onGloballyPositioned { onPositioned(it.boundsInRoot()) }
+            .clip(RoundedCornerShape(12.dp))
+            .semantics { selected = active }
+            .clickable(interactionSource = source, indication = RemoteFocus, role = Role.Button, onClick = onClick)
+            .pressShrink(source)
+            .padding(horizontal = 4.dp),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(
+            text = label,
+            style = PillText.copy(
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -332,7 +422,7 @@ private fun speakersWidth(heightPx: Float): Float = (QuietSpeakerWidth + LoudSpe
 
 // where the music is coming out right now, as the phone, the headphones, a bluetooth name or a cast receiver
 @Composable
-private fun OutputPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun OutputControl(flat: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val service = LocalPlayerConnection.current?.service
     val devices by remember(service) { service?.audioOutputs?.devices ?: MutableStateFlow(emptyList()) }.collectAsState()
     val cast = service?.castConnectionHandler
@@ -372,13 +462,20 @@ private fun OutputPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
                 .widthIn(max = 224.dp)
                 .height(PillHeight)
                 .pressShrink(source)
-                .clip(OutputShape)
-                .background(OutputFill)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), OutputShape)
-                .padding(start = 8.dp, end = 10.dp),
+                .then(
+                    if (flat) Modifier.padding(horizontal = 4.dp) else Modifier
+                        .clip(OutputShape)
+                        .background(OutputFill)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), OutputShape)
+                        .padding(start = 8.dp, end = 10.dp),
+                ),
         ) {
-            Box(Modifier.size(32.dp).background(Color.White.copy(alpha = 0.11f), OutputShape), contentAlignment = Alignment.Center) {
-                Icon(painter = painter, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+            if (flat) {
+                Icon(painter, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
+            } else {
+                Box(Modifier.size(32.dp).background(Color.White.copy(alpha = 0.11f), OutputShape), contentAlignment = Alignment.Center) {
+                    Icon(painter, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                }
             }
             Text(
                 text = label,
@@ -387,12 +484,14 @@ private fun OutputPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Icon(
-                painter = painterResource(R.drawable.navigate_next),
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.size(16.dp),
-            )
+            if (!flat) {
+                Icon(
+                    painter = painterResource(R.drawable.navigate_next),
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
