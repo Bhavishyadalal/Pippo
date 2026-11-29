@@ -160,7 +160,8 @@ internal fun FlagshipBottomBar(
     flat: Boolean = false,
 ) {
     if (LocalPlayerConnection.current == null) return
-    val visible by remember { derivedStateOf { progressProvider() > 0.98f } }
+    val currentProgress by rememberUpdatedState(progressProvider)
+    val visible by remember { derivedStateOf { currentProgress() > 0.98f } }
     if (!visible) return
     Column(
         modifier = modifier
