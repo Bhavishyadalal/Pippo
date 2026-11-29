@@ -25,6 +25,7 @@ import com.mochyy.mochymusic.playback.ExoDownloadService
 import com.mochyy.mochymusic.ui.component.TopToaster
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import timber.log.Timber
 import javax.inject.Inject
 
 /** A storage scan for the Add music sheet. */
@@ -69,8 +71,17 @@ class LibraryImportViewModel @Inject constructor(
         if (_scan.value == DeviceScan.Scanning) return
         _scan.value = DeviceScan.Scanning
         viewModelScope.launch {
-            val known = withContext(Dispatchers.IO) { knownLocalUris(withMediaStore = true) }
-            _scan.value = DeviceScan.Found(DeviceMusicScanner.scan(context, known))
+            try {
+                val known = withContext(Dispatchers.IO) { knownLocalUris(withMediaStore = true) }
+                _scan.value = DeviceScan.Found(DeviceMusicScanner.scan(context, known))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Timber.w(error, "Couldn't scan for music")
+                TopToaster.show("Couldn't scan for music. Try again.", iconRes = R.drawable.library_music)
+            } finally {
+                if (_scan.value == DeviceScan.Scanning) _scan.value = DeviceScan.Idle
+            }
         }
     }
 

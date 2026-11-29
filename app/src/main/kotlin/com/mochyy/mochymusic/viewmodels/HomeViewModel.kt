@@ -991,16 +991,18 @@ class HomeViewModel @Inject constructor(
                             .filterNot { it.id in hidden }
                         if (filteredItems.isEmpty()) null else section.copy(items = filteredItems)
                     }
-                    homePage.value = page.copy(sections = songVersionsOf(filteredSections))
-                    homeFeedCache.saveHomePage(homePage.value!!)
+                    val filtered = page.copy(sections = songVersionsOf(filteredSections))
+                    homePage.value = filtered
+                    homeFeedCache.saveHomePage(filtered)
                 }.onFailure { reportException(it) }
             }
             launchSafely {
                 YouTube.explore().onSuccess { page ->
-                    explorePage.value = page.copy(
+                    val filtered = page.copy(
                         newReleaseAlbums = page.newReleaseAlbums.filterExplicit(hideExplicit)
                     )
-                    homeFeedCache.saveExplorePage(explorePage.value!!)
+                    explorePage.value = filtered
+                    homeFeedCache.saveExplorePage(filtered)
                 }.onFailure { reportException(it) }
             }
             launchSafely { loadAllTimeHits() }
