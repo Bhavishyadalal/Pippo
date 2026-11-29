@@ -15,6 +15,7 @@ import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.db.entities.SearchHistory
+import com.mochyy.mochymusic.utils.OfflineMode
 import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.get
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,15 +47,15 @@ constructor(
 
     init {
         viewModelScope.launch {
-            query
-                .flatMapLatest { query ->
+            combine(query, OfflineMode.changes) { text, offline -> text to offline }
+                .flatMapLatest { (query, offline) ->
                     if (query.isEmpty()) {
                         database.searchHistory().map { history ->
                             SearchSuggestionViewState(
                                 history = history,
                             )
                         }
-                    } else if (com.mochyy.mochymusic.utils.OfflineMode.isOn) {
+                    } else if (offline) {
                         // offline: the library is all there is to search, shown where YouTube's
                         // top results would be
                         combine(

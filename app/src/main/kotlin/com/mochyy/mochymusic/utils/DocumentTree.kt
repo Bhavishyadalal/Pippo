@@ -103,6 +103,9 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
             while (it.moveToNext()) {
                 if (it.getString(1) == name) return documentUri(it.getString(0))
             }
+            if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
+                throw IOException("The download folder is still loading")
+            }
         }
         return null
     }
@@ -113,13 +116,16 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
         val out = HashMap<String, String>()
         val query = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        runCatching {
-            resolver.query(query, columns, null, null, null)?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val id = cursor.getString(0) ?: continue
-                    val name = cursor.getString(1) ?: continue
-                    out[name] = id
-                }
+        val cursor = resolver.query(query, columns, null, null, null)
+            ?: throw IOException("Couldn't read the destination folder")
+        cursor.use {
+            while (it.moveToNext()) {
+                val id = it.getString(0) ?: continue
+                val name = it.getString(1) ?: continue
+                out[name] = id
+            }
+            if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
+                throw IOException("The destination folder is still loading")
             }
         }
         out

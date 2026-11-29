@@ -75,9 +75,6 @@ fun LibraryHomeScreen(
     val albums by viewModel.albums.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val likedSongs by viewModel.likedSongs.collectAsState()
-    val importedSources by viewModel.importedSources.collectAsState()
-    val playlistSources by viewModel.playlistSources.collectAsState()
-    val importedAlbums by viewModel.importedAlbums.collectAsState()
     val importProgress by viewModel.importProgress.collectAsState()
     val downloads by importViewModel.downloads.collectAsState()
     val localImports by importViewModel.localImports.collectAsState()
@@ -103,9 +100,14 @@ fun LibraryHomeScreen(
             else -> searchLibrary(q, songs, artists, albums, playlists)
         }
     }
-    val services = remember(importedSources, playlists, playlistSources, importedAlbums) {
-        importedServices(importedSources, playlists, playlistSources, importedAlbums)
-    }
+    val services = if (tab == LibraryTab.Imported && query.text.isBlank()) {
+        val importedSources by viewModel.importedSources.collectAsState()
+        val playlistSources by viewModel.playlistSources.collectAsState()
+        val importedAlbums by viewModel.importedAlbums.collectAsState()
+        remember(importedSources, playlists, playlistSources, importedAlbums) {
+            importedServices(importedSources, playlists, playlistSources, importedAlbums)
+        }
+    } else emptyList()
 
     val listState = rememberLazyListState()
     val glassState = remember { GlassState() }
