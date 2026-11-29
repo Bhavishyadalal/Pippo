@@ -458,6 +458,7 @@ class MusicService :
     // Radio source used to keep the queue going once the current queue runs out (infinite queue).
     private var infiniteSource: Queue? = null
     private val usedInfiniteSeeds = HashSet<String>()
+    private val recentlyPlayedQueueIds = LinkedHashSet<String>()
     // Seeds whose radio couldn't be loaded (usually a network error), given another go on a retry.
     private val failedInfiniteSeeds = HashSet<String>()
 
@@ -2581,8 +2582,15 @@ class MusicService :
         manual: List<MediaItem> = emptyList(),
     ) {
         // read once only: a youtube queue moves on to its next page if it's asked twice
-        val initialStatus = read ?: readQueue(queue)
+        val status = read ?: readQueue(queue)
         if (generation != queueGeneration) return
+        val initialStatus = if (queue is YouTubeQueue && queue.isMix) {
+            val blocked = HashSet(recentlyPlayedQueueIds)
+            manual.mapTo(blocked) { it.mediaId }
+            status.withoutRepeatedRecommendations(blocked)
+        } else {
+            status
+        }
 
         val preloadId = queue.preloadItem?.id
         // Only drop the result if the user has moved on from the preloaded song. Don't bail just because
@@ -2772,20 +2780,15 @@ class MusicService :
         }
     }
 
-    /** Drops everything still to come except the songs the user queued by hand. */
-    private fun removeUpcomingExceptManual() {
-        val current = player.currentMediaItemIndex
-        var end = player.mediaItemCount - 1
-        // Back to front in runs, one timeline change per run rather than per song.
-        while (end > current) {
-            if (player.getMediaItemAt(end).isManualQueued) {
-                end--
-                continue
-            }
-            var start = end
-            while (start - 1 > current && !player.getMediaItemAt(start - 1).isManualQueued) start--
-            player.removeMediaItems(start, end + 1)
-            end = start - 1
+    /** Upcoming indices in playback order that a new station can replace. */
+    private fun upcomingStationReplacements(): Set<Int> {
+        val timeline = player.currentTimeline
+        val replacing = HashSet<Int>()
+        var index = player.currentMediaItemIndex
+        while (true) {
+            index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, player.shuffleModeEnabled)
+            if (index == C.INDEX_UNSET) return replacing
+            if (!player.getMediaItemAt(index).isManualQueued) replacing.add(index)
         }
     }
 
@@ -2844,14 +2847,9 @@ class MusicService :
                     return@launch
                 }
 
-                val newItems = if (fromInfinite) {
-                    // Radio mixes repeat songs that are already queued (including their own seed).
-                    val queued = HashSet<String>()
-                    for (i in 0 until player.mediaItemCount) queued += player.getMediaItemAt(i).mediaId
-                    candidates.filter { queued.add(it.mediaId) }.map { it.withAutoplay(true) }
-                } else {
-                    candidates
-                }
+                val isMix = (currentQueue as? YouTubeQueue)?.isMix == true
+                val uniqueItems = if (fromInfinite || isMix) freshQueueRecommendations(candidates) else candidates
+                val newItems = if (fromInfinite) uniqueItems.map { it.withAutoplay(true) } else uniqueItems
                 if (newItems.isEmpty()) return@repeat
 
                 val endedWithNothingNext = player.playbackState == Player.STATE_ENDED || waitingAtModuleEnd(player)
@@ -2917,15 +2915,34 @@ class MusicService :
         return infiniteItems.takeIf { it.isNotEmpty() }?.let { it to true }
     }
 
+    private fun freshQueueRecommendations(
+        candidates: List<MediaItem>,
+        replacing: Set<Int> = emptySet(),
+    ): List<MediaItem> {
+        val seen = HashSet(recentlyPlayedQueueIds)
+        seen.addAll(NotRecommended.songs)
+        for (index in 0 until player.mediaItemCount) {
+            if (index !in replacing) seen.add(player.getMediaItemAt(index).mediaId)
+        }
+        return candidates.filter { seen.add(it.mediaId) }
+    }
+
+    private fun rememberPlayingQueueItem() {
+        if (!player.isPlaying) return
+        val id = player.currentMediaItem?.mediaId ?: return
+        recentlyPlayedQueueIds.remove(id)
+        recentlyPlayedQueueIds.add(id)
+        if (recentlyPlayedQueueIds.size > MAX_RECENT_QUEUE_IDS) {
+            val oldest = recentlyPlayedQueueIds.iterator()
+            oldest.next()
+            oldest.remove()
+        }
+    }
+
     private suspend fun loadInfiniteQueueItems(): List<MediaItem> {
         val request = autoplayGeneration
-        // Only songs that aren't queued yet count: a radio that repeats the queue (or just its own
-        // seed, which is all a signed-out radio sometimes returns) has to fall through to the next source.
-        val queued = HashSet<String>()
-        for (i in 0 until player.mediaItemCount) queued += player.getMediaItemAt(i).mediaId
-        // the songs you said not to recommend again never get lined up
         val hidden = NotRecommended.songs
-        fun List<MediaItem>.fresh() = filter { it.mediaId !in queued && it.mediaId !in hidden }
+        fun List<MediaItem>.fresh() = freshQueueRecommendations(this)
 
         val continuation = infiniteSource ?: currentQueue.takeIf { it.continuesAsRadio }
         if (continuation?.hasNextPage() == true) {
@@ -2983,7 +3000,7 @@ class MusicService :
                     .filterIsInstance<SongItem>()
                     .map { it.toMediaItem() }
             }
-        }.getOrDefault(emptyList()).fresh().distinctBy { it.mediaId }
+        }.getOrDefault(emptyList()).fresh()
         currentCoroutineContext().ensureActive()
         if (request != autoplayGeneration) return emptyList()
         if (artistItems.isNotEmpty()) return artistItems
@@ -3056,16 +3073,19 @@ class MusicService :
                     .filterVideoSongs(hideVideoSongs)
                     .items
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.tag(TAG).w(e, "The radio for $currentMediaId didn't load, trying its related songs")
             // the station's pages don't follow related songs, so infinite queue carries these on instead
             moreFrom = EmptyQueue
             relatedSongs(currentMediaId, hideExplicit, hideVideoSongs)
         }
-        val radioItems = loaded.filter { it.mediaId != currentMediaId && it.mediaId !in NotRecommended }
         if (generation != queueGeneration) return
         // the song moved on while the station loaded, so this isn't its radio any more
         if (player.currentMediaItem?.mediaId != currentMediaId) return
+        val replacing = upcomingStationReplacements()
+        val radioItems = freshQueueRecommendations(loaded, replacing)
         if (radioItems.isEmpty()) {
             showBanner(getString(R.string.radio_failed))
             return
@@ -3073,11 +3093,21 @@ class MusicService :
 
         // what came with the queue after the song makes way for the station; what already played stays as
         // history, and the songs the user queued by hand stay where they are, ahead of the station
-        removeUpcomingExceptManual()
-        player.addMediaItems(player.mediaItemCount, radioItems)
+        var end = player.mediaItemCount - 1
+        while (end >= 0) {
+            if (end !in replacing) {
+                end--
+                continue
+            }
+            var start = end
+            while (start - 1 in replacing) start--
+            player.removeMediaItems(start, end + 1)
+            end = start - 1
+        }
+        val insertAt = player.mediaItemCount
+        player.addMediaItems(insertAt, radioItems)
         if (player.shuffleModeEnabled) {
-            val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
-            applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
+            placeAddedInShuffleOrder(insertAt until insertAt + radioItems.size, shuffleThem = true)
         }
         currentQueue = moreFrom
         queueTitle = getString(R.string.radio_queue_title, title)
@@ -3551,6 +3581,7 @@ class MusicService :
             }
         }
 
+        rememberPlayingQueueItem()
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
             ensureQueueRunway()
         }
@@ -3824,7 +3855,10 @@ class MusicService :
         // effect session or recovery state.
         if (player !== this.player || destroying) return
         if (playerInitialized.value) {
-            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) queueSavePlaying.value = player.isPlaying
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
+                queueSavePlaying.value = player.isPlaying
+                rememberPlayingQueueItem()
+            }
             if (!player.isPlaying && events.contains(Player.EVENT_POSITION_DISCONTINUITY)) scheduleQueueEditSave()
             if (events.containsAny(
                     Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -6914,6 +6948,7 @@ class MusicService :
         // Keep at least this many songs queued after the current one.
         private const val QUEUE_RUNWAY_SIZE = 5
         private const val MAX_RUNWAY_ATTEMPTS = 3
+        private const val MAX_RECENT_QUEUE_IDS = 500
         private const val AUTOPLAY_PREVIEW_RETRY_MS = 60_000L
         private const val MAX_RUNWAY_RETRIES = 5
         private const val RUNWAY_RETRY_BASE_MS = 5_000L

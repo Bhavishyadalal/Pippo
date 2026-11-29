@@ -31,8 +31,16 @@ interface Queue {
         fun filterVideoSongs(disableVideos: Boolean = false): Status =
             if (disableVideos) excluding { it.metadata?.isVideoSong == true } else this
 
-        private fun excluding(remove: (MediaItem) -> Boolean): Status {
-            val retained = items.withIndex().filterNot { remove(it.value) }
+        fun withoutRepeatedRecommendations(blockedIds: Set<String>): Status {
+            val seen = HashSet(blockedIds)
+            items.getOrNull(mediaItemIndex)?.let { seen.add(it.mediaId) }
+            return excluding(keepSelected = true) { !seen.add(it.mediaId) }
+        }
+
+        private fun excluding(keepSelected: Boolean = false, remove: (MediaItem) -> Boolean): Status {
+            val retained = items.withIndex().filter { (index, item) ->
+                (keepSelected && index == mediaItemIndex) || !remove(item)
+            }
             if (retained.size == items.size) return this
             if (retained.isEmpty()) return copy(items = emptyList(), mediaItemIndex = 0, position = 0L)
 
