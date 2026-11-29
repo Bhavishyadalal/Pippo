@@ -213,6 +213,168 @@
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
+        <activity-alias android:name=".PippoBlackRibbon" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_master_black_ribbon_p" android:roundIcon="@mipmap/pippo_master_black_ribbon_p"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork02" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_02_enhanced_violet_glass" android:roundIcon="@mipmap/pippo_art_02_enhanced_violet_glass"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork03" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_03_burgundy_rose_gold_glass" android:roundIcon="@mipmap/pippo_art_03_burgundy_rose_gold_glass"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork04" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_04_burgundy_brushed_rose_gold" android:roundIcon="@mipmap/pippo_art_04_burgundy_brushed_rose_gold"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork05" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_05_midnight_blue_platinum" android:roundIcon="@mipmap/pippo_art_05_midnight_blue_platinum"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork06" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_06_pink_lavender_pearl" android:roundIcon="@mipmap/pippo_art_06_pink_lavender_pearl"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork07" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_07_golden_ribbon_vinyl_black" android:roundIcon="@mipmap/pippo_art_07_golden_ribbon_vinyl_black"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork08" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_08_blue_neon_music_waves" android:roundIcon="@mipmap/pippo_art_08_blue_neon_music_waves"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork09" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_09_emerald_velvet_champagne_gold" android:roundIcon="@mipmap/pippo_art_09_emerald_velvet_champagne_gold"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork10" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_10_carbon_black_copper_audio" android:roundIcon="@mipmap/pippo_art_10_carbon_black_copper_audio"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork11" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_11_iridescent_pink_glass" android:roundIcon="@mipmap/pippo_art_11_iridescent_pink_glass"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork12" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_12_sage_green_botanical" android:roundIcon="@mipmap/pippo_art_12_sage_green_botanical"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork13" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_13_cozy_blue_sleeping_cat" android:roundIcon="@mipmap/pippo_art_13_cozy_blue_sleeping_cat"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork14" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_14_dreamy_blue_celestial" android:roundIcon="@mipmap/pippo_art_14_dreamy_blue_celestial"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork15" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_15_sleeping_cat_on_cloud" android:roundIcon="@mipmap/pippo_art_15_sleeping_cat_on_cloud"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork16" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_16_butter_yellow_celestial" android:roundIcon="@mipmap/pippo_art_16_butter_yellow_celestial"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork17" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_17_dusty_pink_hearts" android:roundIcon="@mipmap/pippo_art_17_dusty_pink_hearts"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias android:name=".PippoArtwork18" android:enabled="false" android:exported="true"
+            android:icon="@mipmap/pippo_art_18_cream_blue_playful_cat" android:roundIcon="@mipmap/pippo_art_18_cream_blue_playful_cat"
+            android:label="@string/app_name" android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
         <activity-alias android:name=".PippoSilverHeadphones" android:enabled="false" android:exported="true"
             android:icon="@mipmap/pippo_silver_headphones" android:roundIcon="@mipmap/pippo_silver_headphones"
             android:label="@string/app_name" android:targetActivity=".MainActivity">

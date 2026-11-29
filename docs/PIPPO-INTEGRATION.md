@@ -4,7 +4,7 @@
 
 ## What ships in 0.1.4
 
-- **Launcher:** the Black Ribbon P is the default. The icon picker also offers alternate artwork, including Silver Headphones and portrait options. Launcher masks and themed icons depend on Android and the launcher.
+- **Launcher** uses Purple Neon Liquid Glass by default. Customisation → Icons includes the new metallic ribbon and cozy artwork collections, Black Ribbon P, Silver Headphones and earlier choices. Launcher masks and themed icons depend on Android and the launcher.
 - **Character artwork:** the refined 02 and 06 characters ship as resized WebP assets. A character and welcome variation are selected once per app process so the artwork stays consistent across screens.
 - **Profile and About:** users can choose a profile image from Pippo's presets or their own images. About shows Pippo's version, artwork, maintainer links and license.
 - **Compatibility:** release builds use `com.bhavishyadalal.pippo`. Internal Kotlin package and storage names preserve compatibility where needed.
