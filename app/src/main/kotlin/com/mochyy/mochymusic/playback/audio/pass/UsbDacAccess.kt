@@ -24,7 +24,9 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
     private val app = context.applicationContext
     val manager: UsbManager? = app.getSystemService(UsbManager::class.java)
     private val permissionAction = "${app.packageName}.AUDIO_PASS_USB"
-    private val descriptors = HashMap<Int, UsbAudioDescriptors.Dac>()
+    private data class CachedDescriptors(val configuration: Int?, val dac: UsbAudioDescriptors.Dac)
+
+    private val descriptors = HashMap<Int, CachedDescriptors>()
     private var asked: Int? = null
     private var started = false
 
@@ -105,16 +107,26 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
 
     /** Reads descriptors for the active configuration while the DAC stays attached. */
     @Synchronized
-    fun dac(device: UsbDevice): UsbAudioDescriptors.Dac? {
-        descriptors[device.deviceId]?.let { return it }
+    fun dac(device: UsbDevice, verifyConfiguration: Boolean = false): UsbAudioDescriptors.Dac? {
         val usb = manager ?: return null
         if (!hasPermission(device)) return null
+        val cached = descriptors[device.deviceId]
+        val multipleConfigurations = device.configurationCount > 1
+        if (cached != null && (!multipleConfigurations || !verifyConfiguration)) return cached.dac
         val connection = runCatching { usb.openDevice(device) }.getOrNull() ?: return null
         return try {
+            val configuration = if (multipleConfigurations) {
+                activeConfiguration(connection)?.takeIf { it > 0 } ?: run {
+                    descriptors.remove(device.deviceId)
+                    return null
+                }
+            } else null
+            if (cached != null && cached.configuration == configuration) return cached.dac
+            descriptors.remove(device.deviceId)
             val raw = connection.rawDescriptors ?: return null
-            val configuration = if (device.configurationCount > 1) activeConfiguration(connection) else null
-            if (device.configurationCount > 1 && configuration == null) return null
-            UsbAudioDescriptors.parse(raw, configuration).also { descriptors[device.deviceId] = it }
+            UsbAudioDescriptors.parse(raw, configuration).also {
+                if (it.settings.isNotEmpty()) descriptors[device.deviceId] = CachedDescriptors(configuration, it)
+            }
         } catch (error: Exception) {
             Timber.tag("UsbDacAccess").w(error, "couldn't read the dac's descriptors")
             null

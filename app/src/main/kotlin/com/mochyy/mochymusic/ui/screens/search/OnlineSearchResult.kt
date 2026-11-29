@@ -140,7 +140,7 @@ fun OnlineSearchResult(
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
-    val searchFilter by viewModel.filter.collectAsState()
+    val searchFilter = viewModel.filter.collectAsState().value
     val summary = viewModel.summaryPage
     val firstPageFailed = viewModel.firstPageFailed(searchFilter)
     val nextPageFailed = viewModel.nextPageFailed(searchFilter)
@@ -161,15 +161,22 @@ fun OnlineSearchResult(
         SearchCategories.indexOfFirst { it.second?.value == searchFilter?.value }.coerceAtLeast(0)
     }
 
-    LaunchedEffect(searchFilter) { listState.scrollToItem(0) }
+    var lastCategory by rememberSaveable { mutableStateOf(searchFilter?.value) }
+    LaunchedEffect(searchFilter) {
+        if (lastCategory != searchFilter?.value) {
+            listState.scrollToItem(0)
+            lastCategory = searchFilter?.value
+        }
+    }
 
     LaunchedEffect(listState, searchFilter, itemsPage) {
+        val selected = searchFilter
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             last >= info.totalItemsCount - 4
         }.collect { nearEnd ->
-            if (nearEnd && itemsPage?.continuation != null) viewModel.loadMore()
+            if (nearEnd && itemsPage?.continuation != null) viewModel.loadMore(selected)
         }
     }
 
@@ -269,7 +276,7 @@ fun OnlineSearchResult(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (firstPageFailed) {
-                                    TextButton(onClick = viewModel::retryFirstPage) {
+                                    TextButton(onClick = { viewModel.retryFirstPage(searchFilter) }) {
                                         Text(stringResource(R.string.try_again))
                                     }
                                 } else SearchLoadingDots()
@@ -345,7 +352,7 @@ fun OnlineSearchResult(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (firstPageFailed) {
-                                    TextButton(onClick = viewModel::retryFirstPage) {
+                                    TextButton(onClick = { viewModel.retryFirstPage(searchFilter) }) {
                                         Text(stringResource(R.string.try_again))
                                     }
                                 } else SearchLoadingDots()
@@ -386,7 +393,7 @@ fun OnlineSearchResult(
                     if (nextPageFailed) {
                         item(key = "next_page_retry") {
                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                TextButton(onClick = { viewModel.loadMore(retry = true) }) {
+                                TextButton(onClick = { viewModel.loadMore(searchFilter, retry = true) }) {
                                     Text(stringResource(R.string.try_again))
                                 }
                             }

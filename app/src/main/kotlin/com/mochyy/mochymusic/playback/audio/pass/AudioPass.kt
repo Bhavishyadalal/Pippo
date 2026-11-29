@@ -163,7 +163,12 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
                 val device = usb.device() ?: return Skip.NoDac
                 if (!usb.hasPermission(device)) return Skip.NoUsbAccess
                 val dac = usb.dac(device) ?: return Skip.NoUsbAccess
-                Skip.DacCantPlay.takeIf { UsbAudioDescriptors.plans(dac, rate, channels, bits).isEmpty() }
+                if (UsbAudioDescriptors.plans(dac, rate, channels, bits).isNotEmpty()) null
+                else if (device.configurationCount <= 1) Skip.DacCantPlay
+                else {
+                    val active = usb.dac(device, verifyConfiguration = true) ?: return Skip.NoUsbAccess
+                    Skip.DacCantPlay.takeIf { UsbAudioDescriptors.plans(active, rate, channels, bits).isEmpty() }
+                }
             }
         }
     }
@@ -188,7 +193,7 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
             AudioPassMode.DIRECT_USB -> {
                 val manager = usb.manager ?: throw PassFailure("no usb")
                 val device = usb.device() ?: throw PassFailure("no usb dac")
-                val dac = usb.dac(device) ?: throw PassFailure("no usb access")
+                val dac = usb.dac(device, verifyConfiguration = true) ?: throw PassFailure("no usb access")
                 UsbPass.open(manager, device, dac, rate, channels, bits, allowFixedVolume, remembered[dacKey(device.vendorId, device.productId)])
             }
         }

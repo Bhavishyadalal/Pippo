@@ -54,8 +54,9 @@ constructor(
     fun firstPageFailed(filter: YouTube.SearchFilter?) = firstPageErrors[filter?.value.orEmpty()] == true
     fun nextPageFailed(filter: YouTube.SearchFilter?) = nextPageErrors[filter?.value.orEmpty()] == true
 
-    fun retryFirstPage() {
-        firstPageErrors.remove(filter.value?.value.orEmpty())
+    fun retryFirstPage(selected: YouTube.SearchFilter?) {
+        if (filter.value != selected) return
+        firstPageErrors.remove(selected?.value.orEmpty())
         retryVersion.value++
     }
 
@@ -102,8 +103,9 @@ constructor(
 
     private val loadingMore = mutableSetOf<String>()
 
-    fun loadMore(retry: Boolean = false) {
-        val filter = filter.value?.value ?: return
+    fun loadMore(selected: YouTube.SearchFilter?, retry: Boolean = false) {
+        if (filter.value != selected) return
+        val filter = selected?.value ?: return
         val viewState = viewStateMap[filter] ?: return
         val continuation = viewState.continuation ?: return
         if (!retry && nextPageErrors[filter] == true) return

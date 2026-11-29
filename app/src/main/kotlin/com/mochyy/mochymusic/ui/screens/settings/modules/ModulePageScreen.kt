@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -114,13 +116,24 @@ internal fun ModulePageSheetContent(
     val skin = remember(entry) { entry?.let { viewModel.skinOf(it.id) } }
     val page = skin?.pages?.firstOrNull { it.id == pageId }
     val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.72f
-    Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
-        if (entry == null || skin == null || page == null) {
-            Text(stringResource(R.string.module_page_missing), color = LabColors.Secondary)
-        } else {
-            Text(page.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(12.dp))
-            PageBlocks(page.blocks, entry, skin, viewModel, onNavigate, glass = null)
+    val glass = remember(page) { if (page?.frosted == true) GlassState() else null }
+    Box(Modifier.fillMaxWidth().heightIn(max = maxHeight).clipToBounds()) {
+        if (skin != null && page?.background != null) {
+            Box(Modifier.matchParentSize()) { PageBackdrop(page.background, skin, glass) }
+        } else if (glass != null) {
+            Box(Modifier.matchParentSize().glassRoot(glass))
+        }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
+                .padding(bottom = 12.dp),
+        ) {
+            if (entry == null || skin == null || page == null) {
+                Text(stringResource(R.string.module_page_missing), color = LabColors.Secondary)
+            } else {
+                Text(page.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(12.dp))
+                PageBlocks(page.blocks, entry, skin, viewModel, onNavigate, glass)
+            }
         }
     }
 }
@@ -283,13 +296,13 @@ private fun PageBlockView(block: PageBlock, skin: ModuleSkin, onNavigate: (Strin
             connection?.playQueue(YouTubeQueue(WatchEndpoint(videoId = block.id)))
         }
         is PageBlock.Playlist -> PageRow(R.drawable.queue_music, block.title, block.subtitle) {
-            onNavigate("online_playlist/${block.id}")
+            onNavigate("online_playlist/${Uri.encode(block.id)}")
         }
         is PageBlock.Album -> PageRow(R.drawable.album, block.title, block.subtitle) {
-            onNavigate("album/${block.id}")
+            onNavigate("album/${Uri.encode(block.id)}")
         }
         is PageBlock.Artist -> PageRow(R.drawable.person, block.title, null) {
-            onNavigate("artist/${block.id}")
+            onNavigate("artist/${Uri.encode(block.id)}")
         }
         is PageBlock.Search -> PageRow(R.drawable.search_filled, block.title, block.query.takeIf { it != block.title }) {
             onNavigate(searchRoute(block.query))
