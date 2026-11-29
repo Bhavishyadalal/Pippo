@@ -206,6 +206,7 @@ import com.mochyy.mochymusic.lyrics.LyricsHelper
 import com.mochyy.mochymusic.models.PersistPlayerState
 import com.mochyy.mochymusic.models.PersistQueue
 import com.mochyy.mochymusic.models.toMediaMetadata
+import com.mochyy.mochymusic.playback.audio.AudioOutputs
 import com.mochyy.mochymusic.playback.audio.PlatformOutputMonitor
 import com.mochyy.mochymusic.playback.audio.SilenceDetectorAudioProcessor
 import com.mochyy.mochymusic.playback.audio.HapticAudioProcessor
@@ -384,11 +385,8 @@ class MusicService :
     private var callResume: InterruptionResume? = null
     private val callWatcher by lazy { CallWatcher(this, ::onCallChanged) }
     private var muteResume: InterruptionResume? = null
-    var preferredDeviceId: Int? = null
-        private set
-
     /** the outputs, the one picked in the player, the usb dac's mixer, and whether 32-bit float may pass */
-    val audioOutputs by lazy { com.mochyy.mochymusic.playback.audio.AudioOutputs(this) }
+    val audioOutputs by lazy { AudioOutputs(this) }
 
     /** the exclusive output every player shares: bit-perfect, aaudio exclusive and the direct usb driver */
     val audioPass by lazy { AudioPass(this, audioOutputs) }
@@ -537,12 +535,12 @@ class MusicService :
     val canRestorePassBlockers: Flow<Boolean> by lazy { dataStore.data.map { it[AudioPassRestoreKey] != null }.distinctUntilChanged() }
 
     fun setPreferredAudioDevice(deviceId: Int?) {
-        preferredDeviceId = deviceId
         audioOutputs.select(deviceId)
     }
 
     private var lastAudioRoute: AudioRouteIdentity? = null
     private val bluetoothOutput = MutableStateFlow(false)
+    private val offloadFailed = MutableStateFlow(false)
     private var useAudioOffload = false
     private var lastPreferredRouteId: Int? = null
     private var externalRouteWasMissing = false
@@ -558,27 +556,32 @@ class MusicService :
     private val usesSingleExternalOutput: Boolean
         get() = lastAudioRoute?.external == true
 
-    private fun applyOutputRoute(device: AudioDeviceInfo?, refreshPass: Boolean = false) {
+    private fun applyOutputRoute(
+        selection: AudioOutputs.Route,
+        refreshPass: Boolean = false,
+        reselectBluetooth: Boolean = false,
+    ) {
         if (destroying) return
+        val device = selection.preferred
         val preferenceChanged = lastPreferredRouteId != device?.id
         lastPreferredRouteId = device?.id
-        if (preferenceChanged) {
+        if (preferenceChanged || reselectBluetooth) {
             val players = (playerCrossmixProcessors.keys.filterIsInstance<ExoPlayer>() +
                 listOfNotNull(if (::player.isInitialized) player else null, secondaryPlayer, fadingPlayer)).distinct()
             players.forEach { it.setPreferredAudioDevice(device) }
         }
 
-        val active = audioOutputs.activeDevice()
+        val active = selection.expected
         val route = active?.let {
-            val kind = com.mochyy.mochymusic.playback.audio.AudioOutputs.kindOf(it.type)
+            val kind = AudioOutputs.kindOf(it.type)
             AudioRouteIdentity(
                 it.id,
-                bluetooth = kind == com.mochyy.mochymusic.playback.audio.AudioOutputs.Kind.BLUETOOTH,
-                usb = kind == com.mochyy.mochymusic.playback.audio.AudioOutputs.Kind.USB,
+                bluetooth = kind == AudioOutputs.Kind.BLUETOOTH,
+                usb = kind == AudioOutputs.Kind.USB,
             )
         }
         val previous = lastAudioRoute
-        val changed = preferenceChanged || previous != route || externalRouteWasMissing
+        val changed = preferenceChanged || previous != route || externalRouteWasMissing || reselectBluetooth
         if (changed) audioOutputRecoveryAttempts = 0
         if (refreshPass || (route != null && changed) || (route == null && !externalRouteWasMissing && previous?.external == true)) {
             audioPass.onOutputRouteChanged()
@@ -593,7 +596,7 @@ class MusicService :
             outputMonitorJob = null
             return
         }
-        val needsRefresh = needsBluetoothRouteRefresh(previous, route) || needsUsbRouteRefresh(previous, route) ||
+        val needsRefresh = reselectBluetooth || needsBluetoothRouteRefresh(previous, route) || needsUsbRouteRefresh(previous, route) ||
             (externalRouteWasMissing && route.external) ||
             (preferenceChanged && (previous?.external == true || route.external))
         externalRouteWasMissing = false
@@ -633,7 +636,7 @@ class MusicService :
                 target.seekTo(target.currentMediaItemIndex, target.contentPosition.coerceAtLeast(0L))
             }
         }
-        watchPlatformOutput(target)
+        watchPlatformOutput(target, selection)
     }
 
     private fun canRefreshPlatformOutput(target: Player, mediaId: String): Boolean =
@@ -644,7 +647,7 @@ class MusicService :
             audioPass.status.value !is AudioPass.Status.Playing &&
             !transport.isFading && !isCrossfading && !crossmixDirector.isTransitioning
 
-    private fun watchPlatformOutput(target: Player) {
+    private fun watchPlatformOutput(target: Player, selection: AudioOutputs.Route? = null) {
         if (destroying || target !== player) return
         val deck = player
         if (!target.isPlaying) {
@@ -660,9 +663,10 @@ class MusicService :
         val attempt = occurrence to generation
         val pauseGeneration = transport.pauseGeneration
         if (outputMonitorJob?.isActive == true) return
+        val expected = selection ?: audioOutputs.currentRoute()
+        val routeDevice = expected.expected
         val hasPreferredRoute = lastPreferredRouteId != null
-        val compareRoute = hasPreferredRoute || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            audioOutputs.hasReportedMediaRoute())
+        val compareRoute = hasPreferredRoute || expected.confirmedByPolicy
 
         outputMonitorJob = scope.launch {
             var previous: PlatformOutputMonitor.Sample? = null
@@ -686,25 +690,30 @@ class MusicService :
                     continue
                 }
                 val sample = monitor.sample()
-                missingOutput = if (sample == null || sample.playState != android.media.AudioTrack.PLAYSTATE_PLAYING ||
-                    ((hasPreferredRoute || route.bluetooth) && sample.deviceId == null)) missingOutput + 1 else 0
+                // A live AudioTrack can advance even when the platform withholds its route ID.
+                missingOutput = if (sample == null || sample.playState != android.media.AudioTrack.PLAYSTATE_PLAYING) {
+                    missingOutput + 1
+                } else 0
                 val prior = previous
                 val sameTrack = sample != null && prior?.track === sample.track
                 val framesAdvanced = prior?.frames != sample?.frames
                 stalled = if (sameTrack && !framesAdvanced) stalled + 1 else 0
                 val actualRouteId = sample?.deviceId
-                wrongRoute = if (compareRoute && actualRouteId != null && actualRouteId != route.id) {
+                wrongRoute = if (compareRoute && actualRouteId != null && actualRouteId != route.id &&
+                    routeDevice?.let { audioOutputs.matchesOutput(it, actualRouteId) } != true
+                ) {
                     if (sameTrack) wrongRoute + 1 else 1
                 } else 0
                 previous = sample
                 if (!needsOutputRecovery(stalled, wrongRoute, missingOutput)) continue
                 Timber.tag(TAG).w("Audio output unhealthy: stalled=$stalled wrongRoute=$wrongRoute missing=$missingOutput expected=${route.id} actual=$actualRouteId state=${sample?.playState}")
 
-                val preferred = audioOutputs.preferredDevice()
+                val current = audioOutputs.currentRoute()
+                val preferred = current.preferred
                 // A device change may be queued on Android's routing callback. Let it take
                 // precedence over a recovery scheduled for the previous output.
-                if (lastPreferredRouteId != preferred?.id || audioOutputs.activeDevice()?.id != route.id) {
-                    applyOutputRoute(preferred)
+                if (lastPreferredRouteId != preferred?.id || current.expected?.id != route.id) {
+                    applyOutputRoute(audioOutputs.refreshMediaRoute())
                     return@launch
                 }
                 val index = target.currentMediaItemIndex
@@ -712,6 +721,9 @@ class MusicService :
                 deck.setPreferredAudioDevice(preferred)
                 if (outputRebindAttempt != attempt) {
                     outputRebindAttempt = attempt
+                    if (audioOutputs.fallBackToPcm16()) {
+                        Timber.tag(TAG).w("Using 16-bit PCM after an unhealthy output")
+                    }
                     Timber.tag(TAG).w("Reapplying the selected audio output after missing or stalled playback")
                     target.seekTo(index, position)
                     previous = null
@@ -724,15 +736,12 @@ class MusicService :
                 if (outputReopenAttempt == attempt) {
                     // Do not skip a healthy recording or discard its cache for a sink failure.
                     Timber.tag(TAG).w("Audio output still unhealthy after bounded recovery")
-                    lastPlaybackError = PlaybackException(getString(R.string.audio_output_reconnect), null,
-                        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
-                    target.pause()
                     // A deliberate retry after the visible failure gets a fresh bounded budget.
                     outputRebindAttempt = null
                     outputReopenAttempt = null
-                    showBanner(getString(R.string.audio_output_reconnect))
-                    notifyPlaybackError(target.currentMediaItem?.mediaMetadata?.title?.toString() ?: "Pippo",
-                        getString(R.string.audio_output_reconnect))
+                    val message = getString(R.string.audio_output_reconnect)
+                    lastPlaybackError = PlaybackException(message, null, PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
+                    reportAudioOutputFailure()
                     return@launch
                 }
                 outputReopenAttempt = attempt
@@ -1193,7 +1202,9 @@ class MusicService :
         connectivityObserver = NetworkConnectivityObserver(this)
         audioQuality = dataStore.get(AudioQualityKey).toEnum(com.mochyy.mochymusic.constants.AudioQuality.AUTO)
         ipVersion = dataStore.get(IpVersionKey).toEnum(IpVersion.AUTO)
-        audioOutputs.onRouteChanged = { applyOutputRoute(it, refreshPass = true) }
+        audioOutputs.onRouteChanged = { route, reselectBluetooth ->
+            applyOutputRoute(route, refreshPass = true, reselectBluetooth = reselectBluetooth)
+        }
         audioOutputs.preferUsb = dataStore.get(PreferUsbDacKey, false)
         audioOutputs.passthrough = dataStore.get(UsbPassthroughKey, false)
         audioOutputs.resampler = dataStore.get(HiFiResamplerKey, false)
@@ -1550,14 +1561,11 @@ class MusicService :
             dataStore.data.map { transitionModeOf(it) != CrossmixMode.OFF },
             audioLab.shapesSound,
             bluetoothOutput,
-        ) { offloadPref, transitions, shapesSound, bluetooth ->
-             shouldUseAudioOffload(offloadPref, transitions, shapesSound, bluetooth)
+            offloadFailed,
+        ) { offloadPref, transitions, shapesSound, bluetooth, failed ->
+            shouldUseAudioOffload(offloadPref && !failed, transitions, shapesSound, bluetooth)
         }.distinctUntilChanged()
-        .collectLatest(scope) { useOffload ->
-             useAudioOffload = useOffload
-             (playerCrossmixProcessors.keys.filterIsInstance<ExoPlayer>() + listOf(player)).distinct()
-                 .forEach { it.setOffloadEnabled(useOffload) }
-        }
+            .collect(scope) { setPlaybackOffload(it) }
 
         // Discord needs the artist's picture (from the library) and the codec (from the decoder),
         // which both turn up a moment after the song starts
@@ -1707,6 +1715,12 @@ class MusicService :
         }
     }
 
+    private fun setPlaybackOffload(enabled: Boolean) {
+        useAudioOffload = enabled && !offloadFailed.value && !bluetoothOutput.value
+        (playerCrossmixProcessors.keys.filterIsInstance<ExoPlayer>() + listOf(player)).distinct()
+            .forEach { it.setOffloadEnabled(useAudioOffload) }
+    }
+
     private fun createExoPlayer(publish: Boolean = true): ExoPlayer {
         val eqProcessor = CustomEqualizerAudioProcessor()
         equalizerService.addAudioProcessor(eqProcessor)
@@ -1724,7 +1738,7 @@ class MusicService :
         val inspector = StreamInspector()
         val platformOutput = PlatformOutputMonitor { output ->
             if (::player.isInitialized && platformOutputs[player] === output) {
-                applyOutputRoute(audioOutputs.preferredDevice())
+                applyOutputRoute(audioOutputs.refreshMediaRoute())
             }
         }
 
@@ -1841,7 +1855,7 @@ class MusicService :
         player.addAnalyticsListener(inspector)
         player.setPreferredAudioDevice(audioOutputs.preferredDevice())
 
-        player.setOffloadEnabled(useAudioOffload && !bluetoothOutput.value)
+        player.setOffloadEnabled(useAudioOffload && !bluetoothOutput.value && !offloadFailed.value)
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this))
         if (publish) _playerFlow.value = player
@@ -1971,6 +1985,9 @@ class MusicService :
             )
         }
         hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED && player.playWhenReady) {
+            pauseForInterruption()?.let { focusResume = it }
+        }
         // granted straight back after a duck: no GAIN callback follows, and the player stayed
         // at a fifth of its volume for good
         if (hasAudioFocus && lastAudioFocusState == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
@@ -3803,7 +3820,10 @@ class MusicService :
         player: Player,
         events: Player.Events,
     ) {
-        if (player === this.player && !destroying && playerInitialized.value) {
+        // Late events from an outgoing deck must not change the active deck's focus,
+        // effect session or recovery state.
+        if (player !== this.player || destroying) return
+        if (playerInitialized.value) {
             if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) queueSavePlaying.value = player.isPlaying
             if (!player.isPlaying && events.contains(Player.EVENT_POSITION_DISCONTINUITY)) scheduleQueueEditSave()
             if (events.containsAny(
@@ -3822,7 +3842,7 @@ class MusicService :
         ) {
             watchForPlaybackStall(player)
         }
-        if (player === this.player && events.containsAny(
+        if (events.containsAny(
                 Player.EVENT_IS_PLAYING_CHANGED,
                 Player.EVENT_MEDIA_ITEM_TRANSITION,
                 Player.EVENT_TIMELINE_CHANGED,
@@ -3830,7 +3850,7 @@ class MusicService :
                 Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
             )
         ) watchForModuleTrackEnd(player)
-        if (player === this.player && player.playbackState == Player.STATE_READY &&
+        if (player.playbackState == Player.STATE_READY &&
             events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_TRACKS_CHANGED, Player.EVENT_TIMELINE_CHANGED)
         ) {
             providerHandoff?.let { handoff ->
@@ -4099,12 +4119,20 @@ class MusicService :
         }
     }
 
-    private fun isAudioRendererError(error: PlaybackException): Boolean {
-        return error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
-                (error.cause as? PlaybackException)?.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-                (error.cause as? PlaybackException)?.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
-    }
+    private fun audioTrackErrorCode(error: PlaybackException): Int? =
+        generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<PlaybackException>()
+            .map { it.errorCode }
+            .firstOrNull {
+                when (it) {
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+                    -> true
+                    else -> false
+                }
+            }
 
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
@@ -4114,9 +4142,22 @@ class MusicService :
             return
         }
 
+        val outputErrorCode = audioTrackErrorCode(error)
+        val outputError = outputErrorCode != null
+        val offloadError = outputErrorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED ||
+            outputErrorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
+        if (offloadError && !offloadFailed.value) {
+            // Reopen with the standard mixer for this session. The stored preference still
+            // applies the next time the service starts.
+            offloadFailed.value = true
+            setPlaybackOffload(false)
+        } else if (outputError && audioPass.status.value !is AudioPass.Status.Playing && audioOutputs.fallBackToPcm16()) {
+            Timber.tag(TAG).w("Using 16-bit PCM after AudioTrack rejected the output")
+        }
+
         providerHandoff?.let { handoff ->
             if (providerHandoffHost.currentTarget() == handoff.target) {
-                if (!isAudioRendererError(error)) discardFailedRendition(handoff.stream?.cacheKey)
+                if (!outputError) discardFailedRendition(handoff.stream?.cacheKey)
                 handoff.ready.complete(ProviderSwitch.HandoffResult.Failed(
                     getString(R.string.pc_force_player_error, error.errorCodeName)
                 ))
@@ -4126,7 +4167,7 @@ class MusicService :
 
         // AudioTrack failures are local output failures, not a bad provider or corrupt stream.
         // Recover before provider fallback/cache eviction can discard a healthy song.
-        if (isAudioRendererError(error)) {
+        if (outputError) {
             lastPlaybackError = error
             val failedId = player.currentMediaItem?.mediaId
             if (failedId == null || audioOutputRecoveryAttempts >= MAX_RETRY_PER_SONG) {
@@ -4285,47 +4326,44 @@ class MusicService :
     }
 
     private fun reportAudioOutputFailure() {
-        failStream(allowAutoRecovery = false)
-        showBanner(getString(R.string.audio_output_reconnect))
+        val message = getString(R.string.audio_output_reconnect)
+        clearStreamFailure()
+        player.pause()
+        showBanner(message)
+        notifyPlaybackError(player.currentMediaItem?.mediaMetadata?.title?.toString() ?: "Pippo", message)
     }
 
     private fun handleAudioRendererError(mediaId: String) {
         audioOutputRecoveryAttempts++
 
-        // whether it was playing, read before the pause below wipes it: the recovery used to go
-        // by the audio-focus flag instead, so it re-prepared the song and left it paused
         val target = player
-        val resume = player.playWhenReady || focusResume?.stillCurrent() == true
         val occurrence = providerOccurrence
         val pauseGeneration = transport.pauseGeneration
+        fun canRetry() = !destroying && playerInitialized.value && player === target &&
+            providerOccurrence == occurrence && target.currentMediaItem?.mediaId == mediaId &&
+            target.playbackState == Player.STATE_IDLE && transport.pauseGeneration == pauseGeneration &&
+            handoffFor(mediaId) == null && castConnectionHandler?.isCasting?.value != true
         retryJob?.cancel()
         retryJob = scope.launch {
             try {
-
-                if (player !== target || providerOccurrence != occurrence ||
-                    target.playbackState != Player.STATE_IDLE || transport.pauseGeneration != pauseGeneration ||
-                    handoffFor(mediaId) != null || castConnectionHandler?.isCasting?.value == true
-                ) return@launch
-                target.pause()
+                if (!canRetry()) return@launch
+                // An idle player cannot emit audio. Keep its intent so a real pause
+                // from the headphones or media session can cancel auto-resume.
                 audioOutputs.releaseMixer()
-                Timber.tag(TAG).d("Paused playback due to AudioTrack error")
 
                 delay(RETRY_DELAY_MS * 3)
 
-                if (!playerInitialized.value || player !== target || providerOccurrence != occurrence ||
-                    target.playbackState != Player.STATE_IDLE || transport.pauseGeneration != pauseGeneration ||
-                    handoffFor(mediaId) != null || castConnectionHandler?.isCasting?.value == true) {
-                    Timber.tag(TAG).w("Player no longer initialized, aborting AudioTrack recovery")
-                    return@launch
-                }
+                if (!canRetry()) return@launch
 
-                val currentIndex = player.currentMediaItemIndex
+                val currentIndex = target.currentMediaItemIndex
                 if (currentIndex != C.INDEX_UNSET) {
-
-                    val currentPosition = player.currentPosition
-                    player.seekTo(currentIndex, currentPosition)
+                    val position = target.contentPosition.coerceAtLeast(0L)
+                    applyOutputRoute(audioOutputs.refreshMediaRoute())
+                    if (!canRetry()) return@launch
+                    target.seekTo(currentIndex, position)
                     val shouldResume = mayResumeRecovery(mediaId, target.currentMediaItem?.mediaId,
-                        resume || target.playWhenReady, castConnectionHandler?.isCasting?.value == true,
+                        target.playWhenReady || focusResume?.canResume() == true,
+                        castConnectionHandler?.isCasting?.value == true,
                         pauseGeneration, transport.pauseGeneration)
                     // Restore intent BEFORE prepare: READY cancels retryJob, so waiting after prepare
                     // could cancel the only code that would ever press play again.

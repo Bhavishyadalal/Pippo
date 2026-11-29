@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.playback.audio
 
+import android.media.AudioTrack
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -108,7 +109,14 @@ class PrecisionSink(
         if (pending == null && inputFormat != null &&
             (configuredAllowed != outputs.floatAllowed || configuredTarget != outputs.fixedOutputRate)
         ) {
-            applyConfiguration()
+            try {
+                applyConfiguration()
+            } catch (failure: AudioSink.ConfigurationException) {
+                // Media3 catches configuration failures during setup. During writes it
+                // expects AudioTrack init or write failures.
+                throw AudioSink.WriteException(AudioTrack.ERROR_BAD_VALUE, failure.format, false)
+                    .apply { initCause(failure) }
+            }
         }
         if (!processing) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
 
