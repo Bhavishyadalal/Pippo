@@ -2037,9 +2037,9 @@ class MusicService :
         null
     }
 
-    private fun writeQueueFile(name: String, value: Serializable) {
+    private fun writeQueueFile(name: String, value: Serializable): Boolean {
         val file = androidx.core.util.AtomicFile(filesDir.resolve(name))
-        runCatching {
+        return runCatching {
             val stream = file.startWrite()
             try {
                 ObjectOutputStream(stream).apply {
@@ -2051,7 +2051,7 @@ class MusicService :
                 file.failWrite(stream)
                 throw e
             }
-        }.onFailure { Timber.tag(TAG).e(it, "Failed to save %s", name) }
+        }.onFailure { Timber.tag(TAG).e(it, "Failed to save %s", name) }.isSuccess
     }
 
     fun hasAudioFocusForPlayback(): Boolean {
@@ -5225,9 +5225,9 @@ class MusicService :
 
     private val queueSavePlaying = MutableStateFlow(false)
     private var queueEditSaveJob: Job? = null
-    private var savedQueueKey: Int? = null
+    // Only the serialized disk writer may acknowledge a persisted snapshot.
+    @Volatile private var committedQueueSave: Pair<Int, Long>? = null
     private var savedQueueIndex = 0
-    private var savedPosition = -1L
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) scheduleQueueEditSave()
@@ -5255,19 +5255,27 @@ class MusicService :
         return key
     }
 
-    private fun saveQueueToDisk(onlyChanges: Boolean = false) {
-        if (player.mediaItemCount == 0) {
-            Timber.tag(TAG).d("Skipping queue save - no media items")
-            return
-        }
+    /** Persist a deliberate dismissal, not a transient empty player during startup/handoff. */
+    fun persistDismissedQueue() {
+        if (player.mediaItemCount != 0) return
+        // Invalidate a startup restore already reading the old queue.
+        queueGeneration++
+        queueEditSaveJob?.cancel()
+        if (!dataStore.get(PersistentQueueKey, true)) return
+        saveQueueToDisk(allowEmpty = true)
+    }
+
+    private fun saveQueueToDisk(onlyChanges: Boolean = false, allowEmpty: Boolean = false) {
+        if (player.mediaItemCount == 0 && !allowEmpty) return
         val key = queueKey()
-        val position = player.currentPosition
-        val queueChanged = key != savedQueueKey
-        if (onlyChanges && !queueChanged && kotlin.math.abs(position - savedPosition) < PositionSaveStepMs) return
-        // a timed save with only the place moved writes the small player state, not the whole queue again
+        val position = if (player.mediaItemCount == 0) 0L else player.currentPosition
+        val committed = committedQueueSave
+        val queueChanged = key != committed?.first
+        if (onlyChanges && committed != null && !queueChanged &&
+            kotlin.math.abs(position - committed.second) < PositionSaveStepMs
+        ) return
+        // A timed save with only the place moved writes the small player state, not the whole queue again.
         val writeQueue = !onlyChanges || queueChanged
-        savedQueueKey = key
-        savedPosition = position
 
         try {
             // Refill unplayed Autoplay suggestions after restore using the current preference.
@@ -5325,10 +5333,13 @@ class MusicService :
             // file if Android kills the process mid-save, including during service destruction.
             queueFileWriter.execute {
                 synchronized(queueFileLock) {
-                    persistQueue?.let { writeQueueFile(PERSISTENT_QUEUE_FILE, it) }
-                    manualIndices?.let { writeQueueFile(PERSISTENT_MANUAL_QUEUE_FILE, it) }
-                    persistAutomix?.let { writeQueueFile(PERSISTENT_AUTOMIX_FILE, it) }
-                    writeQueueFile(PERSISTENT_PLAYER_STATE_FILE, persistPlayerState)
+                    // A position-only save must not acknowledge a failed/different full snapshot.
+                    if (!writeQueue && committedQueueSave?.first != key) return@synchronized
+                    val queueOk = persistQueue?.let { writeQueueFile(PERSISTENT_QUEUE_FILE, it) } ?: true
+                    val manualOk = manualIndices?.let { writeQueueFile(PERSISTENT_MANUAL_QUEUE_FILE, it) } ?: true
+                    val automixOk = persistAutomix?.let { writeQueueFile(PERSISTENT_AUTOMIX_FILE, it) } ?: true
+                    val stateOk = writeQueueFile(PERSISTENT_PLAYER_STATE_FILE, persistPlayerState)
+                    committedQueueSave = if (queueOk && manualOk && automixOk && stateOk) key to position else null
                 }
             }
         } catch (e: Exception) {
