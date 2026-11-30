@@ -231,12 +231,7 @@ object TransferRestore {
         } else {
             transaction.preserve(File(context.filesDir, "datastore"))
         }
-        listOf(
-            MusicService.PERSISTENT_QUEUE_FILE,
-            MusicService.PERSISTENT_AUTOMIX_FILE,
-            MusicService.PERSISTENT_MANUAL_QUEUE_FILE,
-            MusicService.PERSISTENT_PLAYER_STATE_FILE,
-        ).forEach {
+        MusicService.QueuePersistenceFiles.forEach {
             transaction.replace(File(context.filesDir, it), null)
         }
         transaction.preserve(context.noBackupFilesDir)
