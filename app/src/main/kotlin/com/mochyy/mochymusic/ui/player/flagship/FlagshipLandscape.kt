@@ -76,6 +76,7 @@ import com.mochyy.mochymusic.ui.player.PlayerProgressSlider
 import com.mochyy.mochymusic.ui.player.PressScaleActionButton
 import com.mochyy.mochymusic.ui.player.QueueScreen
 import com.mochyy.mochymusic.ui.player.carouselText
+import com.mochyy.mochymusic.ui.player.letTouchesThroughWhenHidden
 import com.mochyy.mochymusic.ui.player.likeButtonTarget
 import com.mochyy.mochymusic.ui.player.rememberTextSlots
 import com.mochyy.mochymusic.ui.player.styles.styleSongSwipe
@@ -365,6 +366,7 @@ internal fun FlagshipLandscape(
                                 val p = lyricsProgress()
                                 alpha = p
                                 translationY = (1f - p) * 40.dp.toPx()
+                                letTouchesThroughWhenHidden()
                             },
                     )
                 }
@@ -382,6 +384,7 @@ internal fun FlagshipLandscape(
                                 val p = queueProgress()
                                 alpha = p
                                 translationY = (1f - p) * 40.dp.toPx()
+                                letTouchesThroughWhenHidden()
                             },
                     )
                 }

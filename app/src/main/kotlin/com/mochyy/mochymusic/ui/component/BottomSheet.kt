@@ -630,7 +630,7 @@ fun BottomSheet(
                                         state.release(velocityY, pxPerDp, collapse = closesOnRelease(velocityY, dragSum.y))
                                     }
                                     velocityTracker.resetTracking()
-                                    swipe?.onEnd(0f)
+                                    swipe?.onCancel()
                                     swipe = null
                                     sideSwipe?.onEnd(totalHorizontalDrag, 0f, size.width.toFloat(), cancelled = true)
                                     sideSwipe = null
@@ -1195,6 +1195,7 @@ interface ExpandedSwipe {
 
     /** [velocityY] in px/s, negative going up; 0 when the gesture was cancelled. */
     fun onEnd(velocityY: Float)
+    fun onCancel() = onEnd(0f)
 
     /**
      * False where a swipe down must not close the sheet even though [onStart] didn't take it -
