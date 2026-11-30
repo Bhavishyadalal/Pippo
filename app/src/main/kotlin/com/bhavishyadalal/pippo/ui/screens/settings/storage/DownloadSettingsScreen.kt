@@ -98,6 +98,7 @@ fun DownloadSettingsScreen(
     val context = LocalContext.current
     val resolver = context.contentResolver
     val quality by modules.downloadQuality.collectAsState()
+    val effectiveQuality = quality ?: DownloadQuality.HIGH
     val (provider, setProvider) = rememberPreference(DownloadProviderKey, "")
     val (folder, setFolder) = rememberPreference(DownloadFolderKey, "")
     val entries by modules.entries.collectAsState()
@@ -109,10 +110,10 @@ fun DownloadSettingsScreen(
 
     val eligible = buildList {
         add("")
-        if (SourceModules.supportsDownloadQuality(SourceModules.YouTubeId, quality)) add(SourceModules.YouTubeId)
+        if (SourceModules.supportsDownloadQuality(SourceModules.YouTubeId, effectiveQuality)) add(SourceModules.YouTubeId)
         entries.filter { entry ->
             entry.enabled && entry.downloadsAllowed && entry.adds(ModuleFeature.AudioSource) &&
-                SourceModules.supportsDownloadQuality(entry.id, quality) &&
+                SourceModules.supportsDownloadQuality(entry.id, effectiveQuality) &&
                 (entry.module.signIn == null || entry.account is AccountState.SignedIn)
         }.forEach { add(it.id) }
     }
@@ -125,7 +126,7 @@ fun DownloadSettingsScreen(
             else -> modules.nameOf(id)
         }
     }
-    val currentProviderFailed = provider.isNotEmpty() && (provider to quality) in providerFailures.values
+    val currentProviderFailed = provider.isNotEmpty() && (provider to effectiveQuality) in providerFailures.values
 
     val tree = remember(folder) { folder.takeIf(String::isNotBlank)?.toUri() }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -285,7 +286,7 @@ private fun DownloadCardHeader(icon: Int, title: String, detail: String? = null)
 }
 
 @Composable
-private fun DownloadQualityChoices(quality: DownloadQuality, onPick: (DownloadQuality) -> Unit) {
+private fun DownloadQualityChoices(quality: DownloadQuality?, onPick: (DownloadQuality) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
         val columns = if (maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.25f) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -304,6 +305,7 @@ private fun DownloadQualityChoices(quality: DownloadQuality, onPick: (DownloadQu
                                 .border(1.dp, if (selected) Color.White.copy(alpha = 0.28f) else LabColors.StageLine, shape)
                                 .selectable(
                                     selected = selected,
+                                    enabled = quality != null,
                                     interactionSource = press,
                                     indication = RemoteFocus,
                                     role = Role.RadioButton,

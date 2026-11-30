@@ -95,13 +95,8 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
             }
             return
         }
-        val temporaryName = ".pippo-${UUID.nameUUIDFromBytes(name.toByteArray())}.partial"
-        children[temporaryName]?.let { id ->
-            if (!DocumentsContract.deleteDocument(resolver, documentUri(id))) {
-                throw IOException("Couldn't clear the previous incomplete copy")
-            }
-            children.remove(temporaryName)
-        }
+        // A previous partial may belong to another worker or another app.
+        val temporaryName = ".pippo-${UUID.randomUUID()}.partial"
         val temp = DocumentsContract.createDocument(
             resolver, documentUri(parentId), "application/octet-stream", temporaryName,
         ) ?: throw IOException("Couldn't create a temporary document")
@@ -109,10 +104,16 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
         try {
             val output = resolver.openOutputStream(temp, "w") ?: throw IOException("Couldn't open the document")
             output.buffered(256 * 1024).use(block)
+            // The folder may have changed while the bytes were being written.
+            listed.remove(parentId)
+            val currentChildren = childrenOf(parentId)
+            if (currentChildren.containsKey(name)) {
+                throw IOException("A document with this name appeared during export; retry or choose another folder")
+            }
             val result = DocumentsContract.renameDocument(resolver, temp, name)
                 ?: throw IOException("This folder cannot publish a completed file")
             published = true
-            children[name] = DocumentsContract.getDocumentId(result)
+            currentChildren[name] = DocumentsContract.getDocumentId(result)
         } finally {
             if (!published) runCatching { DocumentsContract.deleteDocument(resolver, temp) }
         }

@@ -20,7 +20,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.retryWhen
+import java.io.IOException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.properties.ReadOnlyProperty
@@ -35,6 +40,13 @@ val Context.dataStore: DataStore<Preferences>
         sealedSettings ?: SecretPreferences(applicationContext.settingsFile).also { sealedSettings = it }
     }
 
+internal fun Flow<Preferences>.retryPreferenceReads(): Flow<Preferences> = retryWhen { error, attempt ->
+    if (error !is IOException) return@retryWhen false
+    if (attempt == 0L) android.util.Log.w("PippoSettings", "Settings read failed; retrying")
+    delay(1_000L shl attempt.coerceAtMost(4).toInt())
+    true
+}
+
 object PreferencesCache {
 
     private val snapshotState = mutableStateOf(emptyPreferences())
@@ -47,12 +59,17 @@ object PreferencesCache {
 
     private val writeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val writer by lazy {
+        writeScope.launch { for (write in writes) write() }
+    }
+
     val snapshot: State<Preferences> get() = snapshotState
 
     fun start(context: Context, scope: CoroutineScope) {
         val store = context.applicationContext.dataStore
         scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
-            store.data.collect { prefs ->
+            store.data.retryPreferenceReads().collect { prefs ->
                 plain = prefs
                 warm = true
                 snapshotState.value = prefs
@@ -62,7 +79,12 @@ object PreferencesCache {
 
     fun current(store: DataStore<Preferences>): Preferences {
         if (warm) return plain
-        val prefs = runBlocking(Dispatchers.IO) { store.data.first() }
+        val prefs = try {
+            runBlocking(Dispatchers.IO) { store.data.first() }
+        } catch (_: IOException) {
+            // The app-scope observer will publish the committed settings when storage recovers.
+            return plain
+        }
         plain = prefs
         warm = true
         snapshotState.value = prefs
@@ -70,13 +92,17 @@ object PreferencesCache {
     }
 
     fun <T> set(store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context? = null) {
-        writeScope.launch {
+        writer
+        writes.trySend {
             try {
                 store.edit { it[key] = value }
-            } catch (_: SecretStorageException) {
-                android.util.Log.w("PippoSettings", "Secure credential write refused")
+            } catch (error: Exception) {
+                if (error !is SecretStorageException && error !is IOException) throw error
+                android.util.Log.w("PippoSettings", "Settings write failed")
                 if (context != null) kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(context, "Couldn't securely save this credential. Please try again.", android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(
+                        context, com.bhavishyadalal.pippo.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_LONG,
+                    ).show()
                 }
             }
         }

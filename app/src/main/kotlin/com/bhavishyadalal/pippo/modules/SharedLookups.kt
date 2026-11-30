@@ -34,6 +34,17 @@ internal class SharedLookups<K, V>(
             }
             selected?.also { it.waiters++ }
         } ?: return produce()
+        return await(key, entry)
+    }
+
+    suspend fun awaitPending(key: K): V? {
+        val entry = synchronized(lock) {
+            pending[key]?.takeUnless { it.work.isCancelled }?.also { it.waiters++ }
+        } ?: return null
+        return await(key, entry)
+    }
+
+    private suspend fun await(key: K, entry: Entry<V>): V {
         try {
             entry.work.start()
             return entry.work.await()

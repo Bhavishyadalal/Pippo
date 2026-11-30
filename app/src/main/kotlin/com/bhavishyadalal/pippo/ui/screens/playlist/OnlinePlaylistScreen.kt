@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -128,6 +129,10 @@ fun OnlinePlaylistScreen(
     val relatedItems by viewModel.relatedItems.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val isLoadingMore by viewModel.isLoadingMore.collectAsState()
+    val continuation by viewModel.nextPage.collectAsState()
+    val pageError by viewModel.pageError.collectAsState()
+    val loadError by viewModel.error.collectAsState()
+
 
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -218,16 +223,18 @@ fun OnlinePlaylistScreen(
             .union(WindowInsets.ime).asPaddingValues(),
         onMoreClick = playlist?.let { currentPlaylist ->
             {
-                menuState.show {
-                    YouTubePlaylistMenu(
-                        playlist = currentPlaylist,
-                        songs = songs,
-                        coroutineScope = coroutineScope,
-                        onDismiss = menuState::dismiss,
-                        onImportedPlaylist = { playlistId ->
-                            navController.navigate("local_playlist/$playlistId")
-                        },
-                    )
+                viewModel.withAllSongs { allSongs ->
+                    menuState.show {
+                        YouTubePlaylistMenu(
+                            playlist = currentPlaylist,
+                            songs = allSongs,
+                            coroutineScope = coroutineScope,
+                            onDismiss = menuState::dismiss,
+                            onImportedPlaylist = { playlistId ->
+                                navController.navigate("local_playlist/$playlistId")
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -274,13 +281,18 @@ fun OnlinePlaylistScreen(
         },
     ) {
         val currentPlaylist = playlist
-        if (currentPlaylist == null || songs.isEmpty()) {
+        if (currentPlaylist == null) {
             if (isLoading) {
                 item(key = "loading_header") {
                     Spacer(Modifier.height(com.bhavishyadalal.pippo.ui.component.detail.playlistCoverHeight() * 0.975f))
                 }
                 item(key = "loading_tracks") {
                     PlaylistTrackBones()
+                }
+            }
+            if (loadError != null && !isLoading) {
+                item("playlist_error") {
+                    TextButton(onClick = viewModel::retry) { Text(stringResource(R.string.retry)) }
                 }
             }
             return@PlaylistDetailScaffold
@@ -307,8 +319,8 @@ fun OnlinePlaylistScreen(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
-                                    initialSongs = songs,
-                                    initialContinuation = viewModel.continuation
+                                    initialSongs = viewModel.playbackSongs(),
+                                    initialContinuation = continuation
                                 )
                             )
                         }
@@ -318,14 +330,16 @@ fun OnlinePlaylistScreen(
                             YouTubePlaylistQueue(
                                 playlistId = currentPlaylist.id,
                                 playlistTitle = currentPlaylist.title,
-                                initialSongs = songs.shuffled(),
-                                initialContinuation = viewModel.continuation
+                                initialSongs = viewModel.playbackSongs().shuffled(),
+                                initialContinuation = continuation
                             )
                         )
                     },
                     isSaved = if (isEditableRemote) null else dbPlaylist?.playlist?.bookmarkedAt != null,
                     onSaveClick = {
-                        database.toggleSavedPlaylist(currentPlaylist, dbPlaylist, songs, coroutineScope)
+                        viewModel.withAllSongs { allSongs ->
+                            database.toggleSavedPlaylist(currentPlaylist, dbPlaylist, allSongs, coroutineScope)
+                        }
                     },
                 )
             }
@@ -370,7 +384,7 @@ fun OnlinePlaylistScreen(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
                                     initialSongs = filteredSongs.map { it.second },
-                                    initialContinuation = viewModel.continuation,
+                                    initialContinuation = continuation,
                                     startIndex = position
                                 )
                             )
@@ -403,7 +417,16 @@ fun OnlinePlaylistScreen(
         }
 
         if (!isSearching) {
-            if (!isLoadingMore && viewModel.continuation == null) {
+            if (!isLoadingMore && (continuation != null || pageError)) {
+                item(key = "load_more_tracks") {
+                    TextButton(onClick = {
+                        if (continuation == null) viewModel.retry() else viewModel.loadMoreSongs()
+                    }) {
+                        Text(stringResource(if (pageError) R.string.retry else R.string.pippo_playlist_load_more))
+                    }
+                }
+            }
+            if (!isLoadingMore && continuation == null && !pageError) {
                 item(key = "end_of_line") {
                     PlaylistEndOfLine(songCount = songs.size, totalSeconds = totalSeconds)
                 }

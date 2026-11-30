@@ -5,7 +5,6 @@ package com.bhavishyadalal.pippo.viewmodels
 import android.media.MediaDrm
 import android.media.NotProvisionedException
 import android.os.Build
-import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
@@ -26,11 +25,12 @@ import com.mochyy.mochymusic.module.ServerProblem
 import com.mochyy.mochymusic.module.SourceModule
 import com.mochyy.mochymusic.module.StreamDrm
 import com.mochyy.mochymusic.module.TrackQuery
-import com.bhavishyadalal.pippo.R
 import com.bhavishyadalal.pippo.constants.DownloadQuality
 import com.bhavishyadalal.pippo.constants.DownloadQualityKey
 import com.bhavishyadalal.pippo.extensions.toEnum
 import com.bhavishyadalal.pippo.utils.dataStore
+import com.bhavishyadalal.pippo.utils.PreferencesCache
+import com.bhavishyadalal.pippo.utils.retryPreferenceReads
 import com.bhavishyadalal.pippo.modules.CatalogModule
 import com.bhavishyadalal.pippo.modules.ModuleCatalog
 import com.bhavishyadalal.pippo.modules.ModuleRegistry
@@ -50,9 +50,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import java.io.IOException
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,24 +77,12 @@ class ModulesViewModel @Inject constructor(
 
     fun setVisibleDownloadOrder(ids: List<String>) = modules.setVisibleDownloadOrder(ids)
 
-    val downloadQuality = context.dataStore.data
+    val downloadQuality = context.dataStore.data.retryPreferenceReads()
         .map { it[DownloadQualityKey].toEnum(DownloadQuality.HIGH) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DownloadQuality.HIGH)
-
-    private val downloadQualityWrite = Mutex()
+        .stateIn<DownloadQuality?>(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun setDownloadQuality(quality: DownloadQuality) {
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            downloadQualityWrite.withLock {
-                try {
-                    context.dataStore.edit { it[DownloadQualityKey] = quality.name }
-                } catch (_: IOException) {
-                    android.widget.Toast.makeText(
-                        context, R.string.download_settings_quality_save_failed, android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            }
-        }
+        PreferencesCache.set(context.dataStore, DownloadQualityKey, quality.name, context)
     }
 
     /** YouTube Music's switch; it's not a module, so it isn't in [entries] */
