@@ -17,6 +17,8 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.utils.NetworkConnectivityObserver
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import com.mochyy.mochymusic.utils.reportException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,6 +81,10 @@ constructor(
                     lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
                         results.update { if (searchGeneration.get() == generation) it + result else it }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    reportException(error)
                 } finally {
                     if (searchGeneration.get() == generation) isLoading.value = false
                 }
@@ -122,6 +128,7 @@ constructor(
     val sources: StateFlow<Map<String, SourceState>> = _sources.asStateFlow()
     private var sourcesJob: Job? = null
     private var sourcesFor: String? = null
+    private val sourceGeneration = java.util.concurrent.atomic.AtomicLong()
 
     /**
      * Asks every source for this song at once and reports each as it answers, so the picker can
@@ -129,7 +136,10 @@ constructor(
      * pick applies the lyrics already fetched instead of searching again.
      */
     fun checkSources(mediaMetadata: MediaMetadata) {
-        if (sourcesFor == mediaMetadata.id && _sources.value.isNotEmpty()) return
+        if (sourcesFor == mediaMetadata.id && _sources.value.isNotEmpty() &&
+            _sources.value.values.none { it == SourceState.Checking } &&
+            _sources.value.values.any { it is SourceState.Available }) return
+        val generation = sourceGeneration.incrementAndGet()
         sourcesJob?.cancel()
         sourcesFor = mediaMetadata.id
         _sources.value = LyricsProviderRegistry.providerNames.associateWith { SourceState.Checking }
@@ -149,7 +159,7 @@ constructor(
                             ?.let { SourceState.Available(it) }
                             ?: SourceState.Unavailable
                     }
-                    _sources.update { it + (provider.name to state) }
+                    _sources.update { if (sourceGeneration.get() == generation) it + (provider.name to state) else it }
                 }
             }
         }
