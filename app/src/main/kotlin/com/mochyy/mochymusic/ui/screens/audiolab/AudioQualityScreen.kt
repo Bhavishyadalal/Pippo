@@ -55,10 +55,11 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.AudioQuality
 import com.mochyy.mochymusic.constants.AudioQualityKey
 import com.mochyy.mochymusic.constants.DownloadQuality
-import com.mochyy.mochymusic.constants.DownloadQualityKey
+import com.mochyy.mochymusic.constants.DownloadProviderKey
 import com.mochyy.mochymusic.eq.audio.AudioTap
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import com.mochyy.mochymusic.utils.rememberEnumPreference
+import com.mochyy.mochymusic.utils.rememberPreference
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -79,11 +80,8 @@ private val YouTubeOptions = listOf(
 @Composable
 fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel = hiltViewModel()) {
     val (stored, onQuality) = rememberEnumPreference(AudioQualityKey, defaultValue = AudioQuality.AUTO)
-    val (downloadQuality, onDownloadQuality) = rememberEnumPreference(
-        DownloadQualityKey,
-        defaultValue = DownloadQuality.HIGH,
-    )
-    val losslessDownloads = downloadQuality == DownloadQuality.LOSSLESS
+    val downloadQuality by modules.downloadQuality.collectAsState()
+    val (downloadProvider, setDownloadProvider) = rememberPreference(DownloadProviderKey, "")
     // the tiers Monochrome used to serve from here belong to its module now
     val quality = if (stored.usesMonochrome) AudioQuality.HIGH else stored
     val entries by modules.entries.collectAsState()
@@ -124,9 +122,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
     val context = LocalContext.current
     val qualityStatus = { label: String -> context.getString(R.string.aq_provider_selected_quality, label) }
     val shownDownloadOrder = downloadOrder.filter { id ->
-        id == SourceModules.YouTubeId ||
-            (SourceModules.supportsDownloadQuality(id, downloadQuality) &&
-                shownModules.any { it.id == id && it.downloadsAllowed })
+        id == SourceModules.YouTubeId || shownModules.any { it.id == id && it.downloadsAllowed }
     }
     val subtitle = when {
         shownModules.any { usable(it.id) } -> stringResource(R.string.aq_automatic_provider)
@@ -217,7 +213,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
 
         Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.aq_section_download))
-        DownloadQualityGroup(downloadQuality, onDownloadQuality)
+        DownloadQualityGroup(downloadQuality, modules::setDownloadQuality)
         Footnote(stringResource(R.string.download_settings_quality_note))
         LabTextAction(stringResource(R.string.download_settings_title), R.drawable.download) {
             navController.navigate(com.mochyy.mochymusic.ui.screens.settings.storage.DownloadSettingsRoute)
@@ -225,22 +221,30 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
 
         Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.quality_download_order))
-        if (shownDownloadOrder.size > 1) {
-            Footnote(stringResource(R.string.quality_reorder_hint), Modifier.padding(bottom = 10.dp))
+        if (downloadProvider.isNotEmpty()) {
+            Footnote(stringResource(R.string.quality_download_order_pinned, modules.nameOf(downloadProvider)))
+            LabTextAction(stringResource(R.string.download_settings_use_automatic), R.drawable.refresh) {
+                setDownloadProvider("")
+            }
         }
-        val youTubeForDownloads = stringResource(
-            if (losslessDownloads) R.string.quality_download_order_youtube_skipped else R.string.quality_download_order_youtube,
-        )
+        if (shownDownloadOrder.size > 1) {
+            Footnote(stringResource(R.string.quality_download_order_drag_hint), Modifier.padding(bottom = 10.dp))
+        }
+        val incompatibleQuality = stringResource(R.string.quality_download_order_youtube_skipped)
+        val youTubeForDownloads = stringResource(R.string.quality_download_order_youtube)
         ProviderOrder(
             order = shownDownloadOrder,
             name = modules::nameOf,
             logo = ::providerLogo,
-            usable = { id -> if (id == SourceModules.YouTubeId) !losslessDownloads else usable(id) },
+            usable = { id ->
+                SourceModules.supportsDownloadQuality(id, downloadQuality) &&
+                    (id == SourceModules.YouTubeId || usable(id))
+            },
             status = { id ->
-                if (id == SourceModules.YouTubeId) {
-                    youTubeForDownloads
-                } else {
-                    entries.firstOrNull { it.module.info.id == id }?.let(moduleStatus) ?: statusNotInstalled
+                when {
+                    !SourceModules.supportsDownloadQuality(id, downloadQuality) -> incompatibleQuality
+                    id == SourceModules.YouTubeId -> youTubeForDownloads
+                    else -> shownModules.firstOrNull { it.id == id }?.let(moduleStatus) ?: statusNotInstalled
                 }
             },
             // youtube is always there for downloads, so only a module's row has somewhere to go
@@ -248,8 +252,9 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
                 if (id != SourceModules.YouTubeId) navController.navigate(com.mochyy.mochymusic.ui.screens.settings.modules.moduleRoute(id))
             },
             onReorder = modules::setVisibleDownloadOrder,
+            dragFromHandle = true,
         )
-        if (!losslessDownloads) Footnote(stringResource(R.string.quality_download_order_footnote))
+        Footnote(stringResource(R.string.quality_download_order_footnote))
     }
 }
 
