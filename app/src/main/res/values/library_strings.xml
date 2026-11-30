@@ -127,4 +127,5 @@
     <string name="lib_manage_clear_cache_title">Clear your cache?</string>
     <string name="lib_manage_clear_cache_msg">Every cached song is deleted from this phone and streams again the next time you play it. Your library and your downloads stay as they are.</string>
     <string name="lib_manage_remove_songs">Remove songs</string>
+    <string name="lib_action_failed">Couldn’t complete that library action. Try again.</string>
 </resources>
