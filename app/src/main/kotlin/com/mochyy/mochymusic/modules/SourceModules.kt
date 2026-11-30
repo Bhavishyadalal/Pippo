@@ -28,6 +28,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,6 +148,7 @@ class SourceModules @Inject constructor(
     internal suspend fun route(
         track: TrackQuery?,
         order: List<PlaybackProvider>,
+        fastFallback: Boolean = true,
         onUndecodable: (id: String, stream: SourceStream) -> Unit = { _, _ -> },
     ): Route {
         val sources = order.takeWhile { it.id != YouTubeId }
@@ -154,19 +157,58 @@ class SourceModules @Inject constructor(
             return if (youtube) Route.YouTube else Route.Exhausted(temporaryFailure = false)
         }
         val deadline = SystemClock.elapsedRealtime() + ModuleTimeoutMs
-        val lookups = sources.map { provider ->
+        val answers = Channel<Pair<Int, Pair<ResolveResult, String?>?>>(sources.size)
+        val requested = sources.map { provider ->
+            val module = checkNotNull(provider.module)
+            if (module.info.id == MonochromeModule.Id) 2
+            else qualityRank(streamQuality(module, checkNotNull(provider.config).picks))
+        }
+        val lookups = sources.mapIndexed { index, provider ->
             val module = checkNotNull(provider.module)
             val config = checkNotNull(provider.config)
-            resolveScope.async { resolve(module, track) { config.picks } }
+            resolveScope.launch {
+                answers.trySend(index to resolve(module, track) { config.picks })
+            }
         }
+        val pending = sources.indices.toMutableSet()
+        val ready = mutableMapOf<Int, Route.Module>()
+        var graceUntil = Long.MAX_VALUE
         var temporaryFailure = false
         var undecodable: Pair<String, SourceStream>? = null
         try {
-            for ((index, lookup) in lookups.withIndex()) {
-                val response = if (lookup.isCompleted) lookup.await() else {
-                    val remaining = deadline - SystemClock.elapsedRealtime()
-                    withTimeoutOrNull(remaining) { lookup.await() }
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val best = ready.entries.minWithOrNull(
+                    compareBy<Map.Entry<Int, Route.Module>> { (index, route) ->
+                        qualityShortfall(requested[index], route.stream)
+                    }.thenBy { it.key }
+                )
+                val now = SystemClock.elapsedRealtime()
+                if (best != null) {
+                    val (index, route) = best
+                    val delivered = streamRank(route.stream)
+                    val shortfall = qualityShortfall(requested[index], route.stream)
+                    val canStillImprove = pending.any { it < index || shortfall > 0 }
+                    if (!canStillImprove) return route
+                    // A ready stream can only jump the order after the preferred providers' head
+                    // start, and only if it meets both its own and their known quality targets.
+                    val canUseGrace = fastFallback && shortfall == 0 &&
+                        pending.none { it < index && requested[it] > delivered }
+                    if (canUseGrace) {
+                        if (graceUntil == Long.MAX_VALUE) graceUntil = now + ReadyProviderGraceMs
+                    } else graceUntil = Long.MAX_VALUE
+                } else graceUntil = Long.MAX_VALUE
+
+                val left = minOf(deadline, graceUntil) - now
+                val answer = answers.tryReceive().getOrNull()
+                    ?: if (left > 0 && pending.isNotEmpty()) withTimeoutOrNull(left) { answers.receive() } else null
+                if (answer == null) {
+                    if (best != null) return best.value
+                    temporaryFailure = temporaryFailure || pending.isNotEmpty()
+                    break
                 }
+                val (index, response) = answer
+                pending.remove(index)
                 if (response == null) {
                     temporaryFailure = true
                     continue
@@ -181,18 +223,39 @@ class SourceModules @Inject constructor(
                             if (undecodable == null) undecodable = provider.id to stream
                             continue
                         }
-                        return Route.Module(checkNotNull(provider.module), stream, quality)
+                        ready[index] = Route.Module(checkNotNull(provider.module), stream, quality)
                     }
                     is ResolveResult.Unavailable -> temporaryFailure = true
                     is ResolveResult.NotFound -> Unit
                 }
             }
-            currentCoroutineContext().ensureActive()
             undecodable?.let { (id, stream) -> onUndecodable(id, stream) }
             return if (youtube) Route.YouTube else Route.Exhausted(temporaryFailure)
         } finally {
             lookups.forEach { it.cancel() }
+            answers.cancel()
         }
+    }
+
+    private fun qualityRank(option: String?): Int = when (option?.lowercase()) {
+        "hires", "hi-res", "max" -> 3
+        "lossless", "flac", "alac" -> 2
+        else -> 0
+    }
+
+    // Some providers omit codec metadata. Keep their established order and don't use an
+    // unlabelled result to cut short a known lossless preference.
+    private fun streamRank(stream: SourceStream): Int {
+        val label = stream.qualityLabel.lowercase()
+        if ("hi-res" in label || "hires" in label ||
+            (stream.isLosslessDownload && (stream.sampleRateHz ?: 0) > 48_000)) return 3
+        if (stream.isLosslessDownload || ("lossless" in label && "lossy" !in label)) return 2
+        return 0
+    }
+
+    private fun qualityShortfall(requested: Int, stream: SourceStream): Int {
+        if (stream.codec.isNullOrBlank() && streamRank(stream) == 0) return 0
+        return (requested - streamRank(stream)).coerceAtLeast(0)
     }
 
     private suspend fun resolve(
@@ -427,6 +490,7 @@ class SourceModules @Inject constructor(
         private const val Tag = "SourceModules"
         // how long a module may take to find a song before the next provider in the order plays it
         private const val ModuleTimeoutMs = 12_000L
+        private const val ReadyProviderGraceMs = 900L
         // the choice every module names its stream quality with, and the option data saver steps down to
         const val QualityChoice = "quality"
         private const val SaverOption = "high"

@@ -29,8 +29,8 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.bhavishyadalal.pippo"
         minSdk = 24
         targetSdk = 37
-        versionCode = 78
-        versionName = "0.1.5-beta"
+        versionCode = 80
+        versionName = "0.1.6-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

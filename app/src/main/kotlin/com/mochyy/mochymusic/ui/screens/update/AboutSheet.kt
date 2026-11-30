@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -30,25 +34,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.mochyy.mochymusic.BuildConfig
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.ui.component.PopupSheetHandle
@@ -58,6 +70,7 @@ import com.mochyy.mochymusic.ui.component.pressBounce
 import com.mochyy.mochymusic.ui.component.TopToaster
 import com.mochyy.mochymusic.ui.utils.AppMotion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -85,101 +98,187 @@ private val aboutLinks = listOf(
 )
 
 fun PopupSheetState.showAboutSheet(onOpenDevSpace: (Int) -> Unit = {}) {
-    var about: PopupSheetHandle? = null
-    var license: PopupSheetHandle? = null
-    about = showWithHandle(
-        fullBleed = true,
-        surface = Color.Black,
-        buttonBar = { SheetPrimaryButton(stringResource(R.string.done)) { about?.dismiss() } },
-        onClosed = { license?.dismiss() },
-    ) {
-        AboutContent(onLicense = {
-            if (about?.isClosing == false && license == null) {
-                license = showPippoLicense(onClosed = { license = null })
-            }
-        })
-    }
-}
-
-@Composable
-private fun AboutContent(onLicense: () -> Unit) {
-    val motion = AppMotion.durationScale.scaleFactor > 0f
-    val reveal = remember { Animatable(if (motion) 0f else 1f) }
-    LaunchedEffect(motion) {
-        if (motion) reveal.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
-        else reveal.snapTo(1f)
-    }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
-                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AboutHero(Modifier.aboutEntrance(reveal, 0f))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                aboutLinks.forEachIndexed { index, link ->
-                    AboutLinkBadge(link, Modifier.aboutEntrance(reveal, 0.12f + index * 0.13f))
-                }
-            }
-            TextButton(
-                onClick = onLicense,
-                modifier = Modifier.aboutEntrance(reveal, 0.5f),
-            ) {
-                Text(stringResource(R.string.pippo_about_license), color = Color(0xFFD0D0D0))
-            }
+    var handle: PopupSheetHandle? = null
+    handle = showWithHandle(fullBleed = true, surface = Color.Black) {
+        val closing = handle?.isClosing == true
+        if (!closing) {
+            AboutCredits(onDone = { handle?.dismiss() })
         }
     }
 }
 
-private fun Modifier.aboutEntrance(reveal: Animatable<Float, *>, start: Float) = graphicsLayer {
-    val progress = ((reveal.value - start) / (1f - start)).coerceIn(0f, 1f)
-    alpha = progress
-    translationY = 12.dp.toPx() * (1f - progress)
-}
+private const val CreditsStage = 3
 
 @Composable
-private fun AboutHero(modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(24.dp)
-    Box(
-        modifier.fillMaxWidth().heightIn(min = 190.dp).clip(shape)
-            .background(Color(0xFF211A1B))
-            .border(1.dp, Color.White.copy(alpha = 0.13f), shape),
-    ) {
-        AsyncImage(
-            model = R.drawable.pippo_home_scene_07,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.matchParentSize(),
-        )
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(0f to Color(0x19130B0D), 0.35f to Color(0x40201314), 1f to Color.Black),
-            ),
-        )
-        Column(
-            Modifier.align(Alignment.BottomStart).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Box(
-                    Modifier.size(37.dp).clip(RoundedCornerShape(11.dp)).background(Color.Black.copy(alpha = 0.6f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(painterResource(R.drawable.ic_launcher_mark), null, Modifier.size(23.dp), tint = Color.White)
+private fun AboutCredits(onDone: () -> Unit) {
+    val motion = AppMotion.durationScale.scaleFactor
+    var skip by rememberSaveable { mutableStateOf(false) }
+    var stage by rememberSaveable { mutableIntStateOf(0) }
+    var letters by remember { mutableIntStateOf(0) }
+    var showLicense by rememberSaveable { mutableStateOf(false) }
+    val lines = listOf(
+        stringResource(R.string.pippo_credits_open),
+        stringResource(R.string.pippo_credits_origin),
+        stringResource(R.string.pippo_credits_name),
+    )
+    val stageProgress = remember { Animatable(0f) }
+    val reveal = remember { Animatable(0f) }
+    val currentStage = if (skip || motion <= 0f) CreditsStage else stage
+    val storyScroll = rememberScrollState()
+    val finalScroll = rememberScrollState()
+
+    LaunchedEffect(skip, motion, lines) {
+        if (skip || motion <= 0f || stage == CreditsStage) return@LaunchedEffect
+        fun ms(value: Long) = (value * motion.coerceIn(0.55f, 2f)).toLong()
+        for (index in stage until CreditsStage) {
+            stageProgress.snapTo(0f)
+            reveal.snapTo(0f)
+            letters = 0
+            stage = index
+            stageProgress.animateTo(1f, tween(ms(250).toInt(), easing = FastOutSlowInEasing))
+            if (index == 0) {
+                val boundaries = java.text.BreakIterator.getCharacterInstance().apply { setText(lines[index]) }
+                var end = boundaries.next()
+                while (end != java.text.BreakIterator.DONE) {
+                    letters = end
+                    delay(ms(if (lines[index][end - 1] in "?!…") 210L else 32L))
+                    end = boundaries.next()
                 }
-                Text("Pippo", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
-                    color = Color.White, modifier = Modifier.semantics { heading() })
+            } else {
+                letters = lines[index].length
+                reveal.animateTo(1f, tween(ms(600).toInt(), easing = FastOutSlowInEasing))
             }
-            Text(
-                stringResource(R.string.pippo_about_description),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFFF2EAE6),
-            )
-            Text(
-                stringResource(R.string.pippo_about_version, BuildConfig.VERSION_NAME),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color(0xFFCFBDB6),
-            )
+            delay(ms(if (index == 2) 1_400L else 1_900L))
+            stageProgress.animateTo(0f, tween(ms(220).toInt()))
+        }
+        stage = CreditsStage
+    }
+
+    Dialog(
+        onDismissRequest = { if (showLicense) showLicense = false else onDone() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(
+            Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Pippo", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = {
+                    if (currentStage != CreditsStage) skip = true
+                    else if (showLicense) showLicense = false else onDone()
+                }) {
+                    val label = when {
+                        currentStage != CreditsStage -> R.string.pippo_credits_skip
+                        showLicense -> R.string.yt_login_back
+                        else -> R.string.done
+                    }
+                    Text(stringResource(label), color = Color.White)
+                }
+            }
+            if (currentStage < CreditsStage) {
+                Box(
+                    Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val line = lines[currentStage]
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(storyScroll)
+                            .graphicsLayer {
+                                alpha = stageProgress.value
+                                translationY = (1f - stageProgress.value) * 18.dp.toPx()
+                            },
+                    ) {
+                        val copy = if (currentStage == 0) line.take(letters.coerceAtMost(line.length)) + "▏" else line
+                        val base = MaterialTheme.typography.displaySmall
+                        val typography = if (currentStage == 2) base.copy(
+                            brush = Brush.linearGradient(listOf(Color(0xFFACA7B6), Color.White, Color(0xFFB6A9D4))),
+                        ) else base.copy(color = Color.White)
+                        if (currentStage == 1) {
+                            Box(Modifier.width(60.dp).height(2.dp).background(Color(0xFFD6C5F6)))
+                            Spacer(Modifier.height(20.dp))
+                        }
+                        Text(
+                            copy,
+                            style = typography,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clearAndSetSemantics { contentDescription = line }
+                                .drawWithContent {
+                                    when (currentStage) {
+                                        1 -> {
+                                            // Three bands reveal the sentence at staggered intervals.
+                                            repeat(3) { band ->
+                                                val width = size.width * (reveal.value * 1.4f - band * 0.2f).coerceIn(0f, 1f)
+                                                clipRect(
+                                                    top = size.height * band / 3f,
+                                                    right = width,
+                                                    bottom = size.height * (band + 1) / 3f,
+                                                ) { this@drawWithContent.drawContent() }
+                                            }
+                                        }
+                                        2 -> clipRect(right = size.width * reveal.value) { this@drawWithContent.drawContent() }
+                                        else -> drawContent()
+                                    }
+                                },
+                        )
+                        if (currentStage == 2) {
+                            Spacer(Modifier.height(14.dp))
+                            Text(stringResource(R.string.pippo_credits_work), color = Color(0xFFCAC5D1))
+                        }
+                    }
+                }
+                Box(
+                    Modifier.widthIn(max = 560.dp).fillMaxWidth().height(2.dp)
+                        .background(Color(0xFF26232C)),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth((currentStage + 1f) / CreditsStage)
+                            .height(2.dp).background(Color(0xFFD6C5F6)),
+                    )
+                }
+            } else if (showLicense) {
+                AboutLicense(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth())
+            } else {
+                val uriHandler = LocalUriHandler.current
+                val error = stringResource(R.string.pippo_about_link_error)
+                Column(
+                    Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth()
+                        .verticalScroll(finalScroll).padding(top = 30.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.pippo_credits_name),
+                        style = MaterialTheme.typography.displaySmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(stringResource(R.string.pippo_credits_work), color = Color(0xFFDED8E6))
+                    Text(stringResource(R.string.pippo_credits_origin), color = Color(0xFFAAA4B3))
+                    Text(
+                        stringResource(R.string.pippo_about_version, BuildConfig.VERSION_NAME),
+                        color = Color(0xFFCDBBE8),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    aboutLinks.forEach { AboutLinkBadge(it) }
+                    Column(Modifier.fillMaxWidth()) {
+                        TextButton(onClick = {
+                            runCatching {
+                                uriHandler.openUri("https://github.com/Bhavishyadalal/Pippo/blob/main/NOTICE.md")
+                            }.onFailure { TopToaster.error(error) }
+                        }) { Text(stringResource(R.string.pippo_credits_full), color = Color.White) }
+                        TextButton(onClick = { showLicense = true }) {
+                            Text(stringResource(R.string.pippo_credits_license), color = Color.White)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -221,29 +320,22 @@ private fun AboutLinkBadge(link: AboutLink, modifier: Modifier = Modifier) {
     }
 }
 
-private fun PopupSheetState.showPippoLicense(onClosed: () -> Unit): PopupSheetHandle {
-    var handle: PopupSheetHandle? = null
-    val opened = showWithHandle(
-        buttonBar = { SheetPrimaryButton(stringResource(R.string.done)) { handle?.dismiss() } },
-        onClosed = onClosed,
-    ) {
-        val context = LocalContext.current
-        val license by produceState<String?>(initialValue = "", context) {
-            value = try {
-                withContext(Dispatchers.IO) {
-                    context.assets.open("LICENSE.txt").bufferedReader().use { it.readText() }
-                }
-            } catch (_: IOException) {
-                null
+@Composable
+private fun AboutLicense(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val license by produceState<String?>(initialValue = "", context) {
+        value = try {
+            withContext(Dispatchers.IO) {
+                context.assets.open("LICENSE.txt").bufferedReader().use { it.readText() }
             }
+        } catch (_: IOException) {
+            null
         }
-        Text(
-            text = license ?: stringResource(R.string.pippo_about_license_unavailable),
-            modifier = Modifier.fillMaxWidth().height(420.dp)
-                .verticalScroll(rememberScrollState()).padding(24.dp),
-            style = MaterialTheme.typography.bodySmall,
-        )
     }
-    handle = opened
-    return opened
+    Text(
+        text = license ?: stringResource(R.string.pippo_about_license_unavailable),
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = Color.White,
+    )
 }

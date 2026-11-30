@@ -5793,7 +5793,7 @@ class MusicService :
             it.order == order && it.expiresAt > System.currentTimeMillis()
         }
         if (warmed != null && !cacheBytes) return
-        when (val route = warmed?.route ?: sourceModules.route(trackQueryOf(id, item.metadata), order)) {
+        when (val route = warmed?.route ?: sourceModules.route(trackQueryOf(id, item.metadata), order, fastFallback = false)) {
             is SourceModules.Route.Module -> {
                 val stream = route.stream
                 val uri = stream.url.toUri()
