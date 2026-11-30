@@ -1,6 +1,8 @@
 # Pippo 0.1.7 experimental handoff
 
-This update reconciles the original continuation handoff with the v4 remaining-issues report. It covers work on `pippo-beta-experimental-0.1.7` from `c384f1b644fc7843f57372f7fa1b2fceef6fe554` through source commit `84a32c4c6fd88e68636f5c3acb7fe01274121cdd`. That commit changes 21 files, including three JVM tests in one new test file. The branch name identifies the experiment. The app still reports 0.1.6 with version code 81 and application ID `com.bhavishyadalal.pippo`.
+This update reconciles the original continuation handoff with the v4 remaining-issues report. It covers work on `pippo-beta-experimental-0.1.7` from `c384f1b644fc7843f57372f7fa1b2fceef6fe554` through source commit `84a32c4c6fd88e68636f5c3acb7fe01274121cdd`. That commit changes 21 files, including three JVM tests in one new test file.
+
+The `beta-0.1.7` branch starts from experimental head `e8659ee7` and reports `0.1.7-beta`, version code 82. It includes the latest regular beta app source at `95ad1220` through its equivalent stable base `7c66ef98`. The verification record below covers the experimental source fixes.
 
 ## Changes and remaining checks
 
