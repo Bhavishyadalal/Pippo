@@ -115,15 +115,16 @@ class UpdateDownloadWorker(context: Context, workerParams: WorkerParameters) :
             } else temp
             currentCoroutineContext().ensureActive()
             if (isStopped) throw CancellationException("Update stopped")
+            // Use an APK-suffixed path for package parsing, but do not announce it until validated.
+            // Each worker owns a distinct file so cancelled workers cannot delete another one's APK.
+            val finalFile = File(dir, "pippo-${java.util.UUID.randomUUID()}.apk")
+            if (!candidate.renameTo(finalFile)) throw IOException("Couldn't stage downloaded APK")
+            published = finalFile
             @Suppress("DEPRECATION")
-            val archive = context.packageManager.getPackageArchiveInfo(candidate.absolutePath, 0)
-            if (candidate.length() <= 0L || archive?.packageName != context.packageName) {
+            val archive = context.packageManager.getPackageArchiveInfo(finalFile.absolutePath, 0)
+            if (finalFile.length() <= 0L || archive?.packageName != context.packageName) {
                 throw IOException("Downloaded file is not an APK for this app")
             }
-            // Each worker publishes a distinct file. A cancelled worker cannot delete a newer one's APK.
-            val finalFile = File(dir, "pippo-${java.util.UUID.randomUUID()}.apk")
-            if (!candidate.renameTo(finalFile)) throw IOException("Couldn't publish downloaded APK")
-            published = finalFile
             currentCoroutineContext().ensureActive()
             if (isStopped) throw CancellationException("Update stopped")
             // Downloading is not installation. Android's package installer still verifies signing.

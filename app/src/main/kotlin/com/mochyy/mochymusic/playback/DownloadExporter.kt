@@ -313,7 +313,13 @@ class DownloadExporter @Inject constructor(
             if (file.length() != span.length) return null
             file
         }
-        return CachedAudio(files, extensionOf(files) ?: return null)
+        val extension = try {
+            extensionOf(files)
+        } catch (_: IOException) {
+            // A cache file can disappear while scanning; skip this track, not the whole export.
+            null
+        } ?: return null
+        return CachedAudio(files, extension)
     }
 
     // read off the file's first bytes rather than the saved format, since a module download can carry any container
