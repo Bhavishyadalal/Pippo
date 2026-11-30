@@ -176,13 +176,16 @@ internal class WebModule(
 
     // ---- songs ----------------------------------------------------------------------------------
 
+    internal fun wantsPlayableAtmos(picks: Map<String, String>): Boolean =
+        picks[ChoiceMix] == OptionAtmos && DeviceDecoders.canPlay(AtmosCodec)
+
     override suspend fun resolve(track: TrackQuery, picks: Map<String, String>): ResolveResult = diagnose(track, picks) {}
 
     override suspend fun diagnose(track: TrackQuery, picks: Map<String, String>, report: (DiagnosticStep) -> Unit): ResolveResult {
         if (ModuleFeature.AudioSource !in adds) return ResolveResult.Unavailable("${info.name} doesn't play songs")
         val tier = picks[ChoiceQuality]?.takeIf { it in TidalNames } ?: OptionLossless
         // the atmos mix only when this phone can decode it, otherwise the stereo one plays instead of silence
-        val atmos = picks[ChoiceMix] == OptionAtmos && DeviceDecoders.canPlay(AtmosCodec)
+        val atmos = wantsPlayableAtmos(picks)
         val asked = "$tier|$atmos"
         val key = LookupKey(track, tier, atmos)
         val missedAt = misses[key]
