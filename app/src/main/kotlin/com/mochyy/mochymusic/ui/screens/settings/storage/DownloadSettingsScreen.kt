@@ -63,7 +63,6 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.DownloadFolderKey
 import com.mochyy.mochymusic.constants.DownloadProviderKey
 import com.mochyy.mochymusic.constants.DownloadQuality
-import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.ModuleFeature
 import com.mochyy.mochymusic.modules.SourceModules
@@ -80,7 +79,6 @@ import com.mochyy.mochymusic.ui.screens.audiolab.downloadDetailRes
 import com.mochyy.mochymusic.ui.screens.audiolab.downloadTitleRes
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import com.mochyy.mochymusic.ui.theme.PippoColors
-import com.mochyy.mochymusic.utils.rememberEnumPreference
 import com.mochyy.mochymusic.utils.rememberPreference
 import com.mochyy.mochymusic.viewmodels.ModulesViewModel
 import com.mochyy.mochymusic.viewmodels.StorageViewModel
@@ -99,7 +97,7 @@ fun DownloadSettingsScreen(
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val (quality, setQuality) = rememberEnumPreference(DownloadQualityKey, DownloadQuality.HIGH)
+    val quality by modules.downloadQuality.collectAsState()
     val (provider, setProvider) = rememberPreference(DownloadProviderKey, "")
     val (folder, setFolder) = rememberPreference(DownloadFolderKey, "")
     val entries by modules.entries.collectAsState()
@@ -196,7 +194,7 @@ fun DownloadSettingsScreen(
         LabCard(padding = 16.dp) {
             DownloadCardHeader(R.drawable.equalizer, stringResource(R.string.download_settings_quality))
             Spacer(Modifier.height(14.dp))
-            DownloadQualityChoices(quality, setQuality)
+            DownloadQualityChoices(quality, modules::setDownloadQuality)
             Spacer(Modifier.height(10.dp))
             DownloadSettingNote(stringResource(R.string.download_settings_quality_note))
         }
