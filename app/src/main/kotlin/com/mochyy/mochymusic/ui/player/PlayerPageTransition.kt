@@ -128,6 +128,7 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
     private val queue = Animatable(0f)
     private var job: Job? = null
     private var dragValue = 0f
+    private var dragUpdate: Job? = null
 
     /** Cover and title moving into the header. Can run a hair past 1 when the open spring lands. */
     val headerProgress: Float get() = header.value
@@ -159,6 +160,8 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
             close()
             return
         }
+        if (target == page && !dragging && !preparingClose) return
+        stopDrag()
         // Opened over the other page: remember it, so a swipe down can go back to it. Opened again
         // while already showing, nothing changes.
         if (page == PlayerPage.NONE) previous = PlayerPage.NONE
@@ -166,7 +169,8 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
         page = target
         job?.cancel()
         job = scope.launch {
-            if (linked == target || header.value < 0.001f) {
+            val fromRest = header.value < 0.001f && lyricsProgress < 0.001f && queueProgress < 0.001f
+            if (linked == target || fromRest) {
                 // From the player (or turning round mid-close): grow out of the card.
                 if (linked != target) {
                     lyrics.snapTo(0f)
@@ -199,8 +203,8 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
                     launch { animatableOf(other(target)).animateTo(0f, SwitchTween) }
                 }
                 // Settled: tie the page to the header again, so closing it shrinks it into the card.
-                animatableOf(target).snapTo(1f)
                 linked = target
+                animatableOf(target).snapTo(0f)
             }
         }
     }
@@ -220,6 +224,7 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
     }
 
     fun close() {
+        stopDrag()
         // The page stays put while the deck is built, so the controls don't start sliding in yet
         val prepare = page != PlayerPage.NONE && closeNeedsPreparing()
         if (!prepare) {
@@ -239,15 +244,16 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
                     preparingClose = false
                 }
             }
-            if (linked == PlayerPage.NONE) {
-                // Closed in the middle of a switch: the page more in view goes back into the card.
-                linked = if (lyrics.value >= queue.value) PlayerPage.LYRICS else PlayerPage.QUEUE
-            }
-            val fading = animatableOf(other(linked))
+            // A close during a crossfade keeps each page at its current visibility.
+            // Relinking either page here would jump its visibility up to the header's.
             coroutineScope {
                 launch { header.animateTo(0f, CloseSpring) }
-                launch { fading.animateTo(0f, SwitchTween) }
+                if (linked != PlayerPage.LYRICS) launch { lyrics.animateTo(0f, CloseSpring) }
+                if (linked != PlayerPage.QUEUE) launch { queue.animateTo(0f, CloseSpring) }
             }
+            lyrics.snapTo(0f)
+            queue.snapTo(0f)
+            linked = PlayerPage.NONE
         }
     }
 
@@ -255,7 +261,7 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
     fun reset() {
         page = PlayerPage.NONE
         previous = PlayerPage.NONE
-        dragging = false
+        stopDrag()
         job?.cancel()
         job = scope.launch {
             header.snapTo(0f)
@@ -270,7 +276,7 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
      * page open, the page's own list owns vertical drags.
      */
     fun beginDrag(target: PlayerPage): Boolean {
-        if (target == PlayerPage.NONE || page != PlayerPage.NONE || header.value > 0.02f) return false
+        if (target == PlayerPage.NONE || dragging || page != PlayerPage.NONE || header.value > 0.02f) return false
         job?.cancel()
         dragValue = header.value
         dragging = true
@@ -304,7 +310,8 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
         val value = dragValue
         // A snap still queued when the finger lifts would cancel the release spring and leave the
         // page stuck where the finger was - so it only lands while the drag is still on.
-        scope.launch { if (dragging) header.snapTo(value) }
+        dragUpdate?.cancel()
+        dragUpdate = scope.launch { header.snapTo(value) }
     }
 
     /**
@@ -315,11 +322,25 @@ internal class PlayerPageTransition(private val scope: CoroutineScope) {
      */
     fun release(velocity: Float) {
         if (!dragging) return
-        dragging = false
         val projected = dragValue + velocity * ReleaseProjectionSec
         val open = if (kotlin.math.abs(velocity) > FlingDecides) velocity > 0f else projected > OpenThreshold
-        val target = linked
-        page = if (open) target else PlayerPage.NONE
+        settleDrag(open, velocity)
+    }
+
+    /** A cancelled gesture returns to the state at the start of the swipe. */
+    fun cancelDrag() {
+        if (dragging) settleDrag(open = page != PlayerPage.NONE, velocity = 0f)
+    }
+
+    private fun stopDrag() {
+        dragging = false
+        dragUpdate?.cancel()
+        dragUpdate = null
+    }
+
+    private fun settleDrag(open: Boolean, velocity: Float) {
+        stopDrag()
+        page = if (open) linked else PlayerPage.NONE
         job?.cancel()
         val from = dragValue
         job = scope.launch {
@@ -512,6 +533,7 @@ internal fun Modifier.pageTransitionLayer(
         val progress = crossfadeProgress().coerceIn(0f, 1f)
         alpha = smoothstepF(progress)
         translationY = (1f - progress) * 18.dp.toPx()
+        letTouchesThroughWhenHidden()
     }
     val cardClip = remember { InsetRoundRectShape() }
     return graphicsLayer {
@@ -539,6 +561,7 @@ internal fun Modifier.pageTransitionLayer(
             transformOrigin = TransformOrigin(0.5f, 0.86f)
             translationY = (1f - p) * size.height * 0.10f
         }
+        letTouchesThroughWhenHidden()
     }
 }
 
