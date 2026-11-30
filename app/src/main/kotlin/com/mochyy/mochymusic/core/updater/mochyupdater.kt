@@ -32,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Observer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,11 +138,11 @@ fun UpdateScreen(navController: NavHostController) {
         DownloadNotificationManager.initialize(context)
     }
 
-    LaunchedEffect(Unit) {
-        WorkManager.getInstance(context)
-            .getWorkInfosForUniqueWorkLiveData("update_download")
-            .observeForever { workInfos ->
-                val workInfo = workInfos?.firstOrNull() ?: return@observeForever
+    DisposableEffect(context) {
+        val work = WorkManager.getInstance(context).getWorkInfosForUniqueWorkLiveData("update_download")
+        val observer = Observer<List<WorkInfo>> { workInfos ->
+                val workInfo = workInfos?.firstOrNull { !it.state.isFinished } ?: workInfos?.firstOrNull()
+                if (workInfo == null) return@Observer
 
                 when (workInfo.state) {
                     WorkInfo.State.RUNNING -> {
@@ -149,25 +151,28 @@ fun UpdateScreen(navController: NavHostController) {
                     }
                     WorkInfo.State.SUCCEEDED -> {
                         isDownloading = false
-                        isDownloadComplete = true
-                        val filePath = workInfo.outputData.getString("file_path")
-                        if (filePath != null) {
-                            downloadedFile = File(filePath)
-                        }
+                        downloadedFile = workInfo.outputData.getString("file_path")?.let(::File)?.takeIf { it.isFile && it.length() > 0 }
+                        isDownloadComplete = downloadedFile != null
                     }
                     WorkInfo.State.FAILED -> {
                         isDownloading = false
+                        isDownloadComplete = false
+                        downloadedFile = null
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(R.string.download_failed))
                         }
                     }
                     WorkInfo.State.CANCELLED -> {
                         isDownloading = false
+                        isDownloadComplete = false
+                        downloadedFile = null
                         downloadProgress = 0f
                     }
                     else -> {}
                 }
-            }
+        }
+        work.observeForever(observer)
+        onDispose { work.removeObserver(observer) }
     }
 
     LaunchedEffect(isDownloadComplete, downloadedFile) {
@@ -274,8 +279,14 @@ fun UpdateScreen(navController: NavHostController) {
                     when (val currentStatus = status) {
                         is MochyUpdateStatus.Idle, is MochyUpdateStatus.Checking, is MochyUpdateStatus.NoUpdate, is MochyUpdateStatus.Error -> {
                             AnimatedActionButton(
-                                text = stringResource(R.string.check_for_update),
-                                onClick = { triggerUpdateCheck() },
+                                text = stringResource(R.string.pippo_view_releases),
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Bhavishyadalal/Pippo/releases")))
+                                    } catch (_: android.content.ActivityNotFoundException) {
+                                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.cant_check_updates)) }
+                                    }
+                                },
                                 enabled = currentStatus !is MochyUpdateStatus.Checking && !isDownloading,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -388,7 +399,7 @@ fun UpdateScreen(navController: NavHostController) {
                                     )
                                     Spacer(modifier = Modifier.height(24.dp))
                                     Text(
-                                        text = stringResource(R.string.on_latest_version),
+                                        text = stringResource(R.string.pippo_manual_updates),
                                         style = MaterialTheme.typography.titleLarge,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         textAlign = TextAlign.Center,

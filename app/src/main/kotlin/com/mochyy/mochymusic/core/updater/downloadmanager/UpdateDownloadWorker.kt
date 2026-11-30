@@ -6,146 +6,142 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.mochyy.mochymusic.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.ZipInputStream
 
-class UpdateDownloadWorker(private val context: Context, workerParams: WorkerParameters) :
+class UpdateDownloadWorker(context: Context, workerParams: WorkerParameters) :
     CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val context = applicationContext
         val apkUrl = inputData.getString("apk_url") ?: return@withContext Result.failure()
         val version = inputData.getString("version") ?: "unknown"
-        val fileSize = inputData.getString("file_size") ?: ""
-
-        DownloadNotificationManager.showDownloadStarting(version, fileSize)
-
+        val fileSize = inputData.getString("file_size").orEmpty()
+        var connection: HttpURLConnection? = null
+        var downloaded: File? = null
+        var extracted: File? = null
+        var published: File? = null
+        var success = false
         try {
+            runCatching {
+                DownloadNotificationManager.initialize(context)
+                DownloadNotificationManager.showDownloadStarting(version, fileSize)
+            }
             val url = URL(apkUrl)
-            val connection = url.openConnection() as HttpURLConnection
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
-            connection.connect()
-
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                DownloadNotificationManager.showDownloadFailed(
-                    version,
-                    context.getString(R.string.server_error, connection.responseCode)
-                )
-                return@withContext Result.failure()
+            require(url.protocol == "https" || url.protocol == "http") { "Unsupported update URL" }
+            val http = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 15000
             }
-
-            val fileLength = connection.contentLength
-            val inputStream = connection.inputStream
-
-            val downloadDir = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                "mochy_updates"
-            )
-            if (!downloadDir.exists()) {
-                downloadDir.mkdirs()
+            connection = http
+            http.connect()
+            if (http.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IOException(context.getString(R.string.server_error, http.responseCode))
             }
-
-            val isZip = apkUrl.contains("nightly.link") || apkUrl.endsWith(".zip")
-            val downloadFile = if (isZip) File(downloadDir, "mochy_temp.zip") else File(downloadDir, "mochy.apk")
-            val outputStream = FileOutputStream(downloadFile)
-
-            val buffer = ByteArray(8192)
-            var bytesRead: Int
-            var totalBytesRead: Long = 0
-
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                if (isStopped) {
-                    outputStream.close()
-                    inputStream.close()
-                    connection.disconnect()
-                    if (downloadFile.exists()) {
-                        downloadFile.delete()
-                    }
-                    return@withContext Result.retry()
-                }
-
-                outputStream.write(buffer, 0, bytesRead)
-                totalBytesRead += bytesRead
-
-                if (fileLength > 0) {
-                    val progress = (totalBytesRead.toFloat() / fileLength.toFloat() * 100).toInt()
-
-                    DownloadNotificationManager.updateDownloadProgress(progress, version)
-
-                    setProgress(workDataOf("progress" to progress.toFloat() / 100f))
-                }
-            }
-
-            outputStream.flush()
-            outputStream.close()
-            inputStream.close()
-            connection.disconnect()
-
-            val finalFile = if (isZip) {
-                val targetApkFile = File(downloadDir, "mochy.apk")
-                var extracted = false
-                try {
-                    ZipInputStream(downloadFile.inputStream()).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            if (!entry.isDirectory && entry.name.endsWith(".apk")) {
-                                FileOutputStream(targetApkFile).use { fos ->
-                                    zis.copyTo(fos)
-                                }
-                                extracted = true
-                                break
+            val expected = http.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+            val root = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: throw IOException("Update storage is unavailable")
+            val dir = File(root, "mochy_updates")
+            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Couldn't create update directory")
+            val temp = File.createTempFile("pippo-update-", ".partial", dir)
+            downloaded = temp
+            var bytes = 0L
+            var lastPercent = -1
+            http.inputStream.use { input ->
+                temp.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        if (isStopped) throw CancellationException("Update stopped")
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        bytes += count
+                        if (expected >= 0 && bytes > expected) throw IOException("Update exceeded declared length")
+                        output.write(buffer, 0, count)
+                        if (expected > 0) {
+                            val percent = (bytes * 100.0 / expected).toInt().coerceIn(0, 99)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                runCatching { DownloadNotificationManager.updateDownloadProgress(percent, version) }
+                                setProgress(workDataOf("progress" to percent / 100f))
                             }
-                            entry = zis.nextEntry
                         }
                     }
-                } catch (e: Exception) {
-                    if (downloadFile.exists()) downloadFile.delete()
-                    DownloadNotificationManager.showDownloadFailed(
-                        version,
-                        e.message ?: "Failed to extract zip file"
-                    )
-                    return@withContext Result.failure()
-                } finally {
-                    if (downloadFile.exists()) {
-                        downloadFile.delete()
+                }
+            }
+            if (bytes <= 0 || (expected >= 0 && bytes != expected)) throw IOException("Incomplete update download")
+            val isZip = url.host.equals("nightly.link", ignoreCase = true) || url.path.endsWith(".zip", ignoreCase = true)
+            val candidate = if (isZip) {
+                val apk = File.createTempFile("pippo-extract-", ".partial", dir)
+                extracted = apk
+                var found = false
+                ZipInputStream(temp.inputStream().buffered()).use { zip ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        if (isStopped) throw CancellationException("Update stopped")
+                        val entry = zip.nextEntry ?: break
+                        if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
+                            apk.outputStream().buffered().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (isStopped) throw CancellationException("Update stopped")
+                                    val count = zip.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    if (total > 1024L * 1024 * 1024) throw IOException("APK exceeds extraction limit")
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                            found = true
+                            break
+                        }
+                        zip.closeEntry()
                     }
                 }
-                if (!extracted) {
-                    DownloadNotificationManager.showDownloadFailed(
-                        version,
-                        "Could not find APK in zip"
-                    )
-                    return@withContext Result.failure()
-                }
-                targetApkFile
-            } else {
-                downloadFile
+                if (!found) throw IOException("Could not find APK in zip")
+                apk
+            } else temp
+            currentCoroutineContext().ensureActive()
+            if (isStopped) throw CancellationException("Update stopped")
+            @Suppress("DEPRECATION")
+            val archive = context.packageManager.getPackageArchiveInfo(candidate.absolutePath, 0)
+            if (candidate.length() <= 0L || archive?.packageName != context.packageName) {
+                throw IOException("Downloaded file is not an APK for this app")
             }
-
-            if (version.startsWith("nightly-r")) {
-                val runNumberString = version.removePrefix("nightly-r")
-                val runNumber = runNumberString.toIntOrNull()
-                if (runNumber != null) {
-                    val sharedPreferences = context.getSharedPreferences("update_settings", Context.MODE_PRIVATE)
-                    sharedPreferences.edit().putInt("last_installed_nightly_run", runNumber).apply()
-                }
-            }
-
-            DownloadNotificationManager.showDownloadComplete(version, finalFile.absolutePath)
-
+            // Each worker publishes a distinct file. A cancelled worker cannot delete a newer one's APK.
+            val finalFile = File(dir, "pippo-${java.util.UUID.randomUUID()}.apk")
+            if (!candidate.renameTo(finalFile)) throw IOException("Couldn't publish downloaded APK")
+            published = finalFile
+            currentCoroutineContext().ensureActive()
+            if (isStopped) throw CancellationException("Update stopped")
+            // Downloading is not installation. Android's package installer still verifies signing.
+            runCatching { DownloadNotificationManager.showDownloadComplete(version, finalFile.absolutePath) }
+            success = true
             Result.success(workDataOf("file_path" to finalFile.absolutePath))
-        } catch (e: Exception) {
-            DownloadNotificationManager.showDownloadFailed(
-                version,
-                e.message ?: context.getString(R.string.download_failed)
-            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            runCatching {
+                DownloadNotificationManager.showDownloadFailed(version, error.message ?: context.getString(R.string.download_failed))
+            }
             Result.failure()
+        } finally {
+            runCatching { connection?.disconnect() }
+            downloaded?.delete()
+            extracted?.delete()
+            if (!success) published?.delete()
         }
     }
 }
