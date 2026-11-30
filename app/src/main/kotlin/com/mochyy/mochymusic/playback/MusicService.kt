@@ -234,6 +234,7 @@ import com.mochyy.mochymusic.playback.queues.YouTubeQueue
 import com.mochyy.mochymusic.playback.queues.filterExplicit
 import com.mochyy.mochymusic.playback.queues.filterVideoSongs
 import com.mochyy.mochymusic.utils.NotRecommended
+import com.mochyy.mochymusic.utils.ArtworkLoader
 import com.mochyy.mochymusic.utils.CoilBitmapLoader
 import com.mochyy.mochymusic.utils.NetworkConnectivityObserver
 import com.mochyy.mochymusic.scrobble.ScrobbleTimer
@@ -5799,7 +5800,6 @@ class MusicService :
         val online = canWarm && playing
         val nextCover = if (online) upcoming.firstOrNull()?.let { item ->
             (item.metadata?.thumbnailUrl ?: item.mediaMetadata.artworkUri?.toString())
-                ?.let { PlaybackReadAhead.artworkUrl(it) }
                 ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
         } else null
         if (nextCover != artworkAheadUrl) {
@@ -5813,7 +5813,7 @@ class MusicService :
                 }
                 withContext(Dispatchers.IO) {
                     try {
-                        PlaybackReadAhead.warmArtwork(applicationContext, nextCover)
+                        ArtworkLoader.prefetch(applicationContext, nextCover)
                     } catch (error: Exception) {
                         ensureActive()
                         Timber.tag(TAG).d(error, "Couldn't prepare upcoming artwork")
