@@ -17,6 +17,8 @@ import com.mochyy.mochymusic.constants.DiscordProfileKey
 import com.mochyy.mochymusic.constants.DiscordRefreshTokenKey
 import com.mochyy.mochymusic.constants.DiscordTokenExpiresAtKey
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.editRemovingSecrets
+import com.mochyy.mochymusic.utils.SecretStorageException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -146,7 +148,7 @@ class DiscordAuth @Inject constructor(
                     "code_verifier" to verifier,
                 ),
             )
-            check(reply.ok) { "token exchange failed: HTTP ${reply.code} ${reply.body.take(200)}" }
+            check(reply.ok) { "token exchange failed: HTTP ${reply.code}" }
             val token = saveTokens(reply.body)
             val profile = DiscordProfile.fetch(token)
             context.dataStore.edit { it[DiscordProfileKey] = profile.toJson() }
@@ -186,7 +188,7 @@ class DiscordAuth @Inject constructor(
         val current = prefs[DiscordAccessTokenKey] ?: return@withLock null
         // someone else renewed it while this waited
         if (current != rejected) return@withLock current
-        val refreshToken = prefs[DiscordRefreshTokenKey] ?: return@withLock null.also { signOutHere() }
+        val refreshToken = prefs[DiscordRefreshTokenKey] ?: return@withLock null
         val reply = try {
             DiscordHttp.postForm(
                 "/oauth2/token",
@@ -203,7 +205,7 @@ class DiscordAuth @Inject constructor(
             return@withLock current
         }
         when {
-            reply.ok -> saveTokens(reply.body)
+            reply.ok -> try { saveTokens(reply.body) } catch (_: SecretStorageException) { current }
             reply.code in 400..401 -> null.also { signOutHere() }
             else -> current
         }
@@ -243,7 +245,7 @@ class DiscordAuth @Inject constructor(
     }
 
     private suspend fun signOutHere() {
-        context.dataStore.edit {
+        context.dataStore.editRemovingSecrets(DiscordAccessTokenKey, DiscordRefreshTokenKey) {
             it.remove(DiscordAccessTokenKey)
             it.remove(DiscordRefreshTokenKey)
             it.remove(DiscordTokenExpiresAtKey)

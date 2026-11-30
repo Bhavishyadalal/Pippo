@@ -4,6 +4,8 @@ package com.mochyy.mochymusic.utils
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.edit
 import com.mochyy.mochymusic.constants.DataSyncIdKey
 import com.mochyy.mochymusic.constants.DeeplApiKey
 import com.mochyy.mochymusic.constants.DiscordAccessTokenKey
@@ -24,8 +26,18 @@ import kotlinx.coroutines.flow.map
 class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Preferences> {
     override val data: Flow<Preferences> = raw.data.map(::unseal)
 
-    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
-        val stored = raw.updateData { stored -> seal(transform(unseal(stored)), stored) }
+    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+        updateRemovingSecrets(emptySet(), transform)
+
+    internal suspend fun updateRemovingSecrets(
+        removals: Set<Preferences.Key<String>>,
+        transform: suspend (Preferences) -> Preferences,
+    ): Preferences {
+        val stored = raw.updateData { stored ->
+            val before = unseal(stored)
+            val after = transform(before.toMutablePreferences())
+            seal(after, stored, before, removals)
+        }
         return unseal(stored)
     }
 
@@ -33,7 +45,10 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
     suspend fun sealLeftovers() {
         val stored = raw.data.first()
         if (SecretKeys.none { key -> stored[key]?.let { !SecretVault.isSealed(it) } == true }) return
-        raw.updateData { seal(unseal(it), it) }
+        raw.updateData { stored ->
+            val plain = unseal(stored)
+            seal(plain, stored, plain, emptySet())
+        }
     }
 
     companion object {
@@ -53,7 +68,7 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
             ProxyPasswordKey,
         )
 
-        // the stored preferences with every secret opened; one sealed by a key this phone doesn't have is dropped, so the user signs in again
+        // Unreadable credentials are omitted only from the decoded view, not from disk.
         fun unseal(stored: Preferences): Preferences {
             val out = stored.toMutablePreferences()
             for (key in SecretKeys) {
@@ -64,15 +79,65 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
             return out
         }
 
-        // what goes to disk: a secret that didn't change keeps the sealed form it had, a new or changed one is sealed afresh
-        fun seal(plain: Preferences, stored: Preferences): Preferences {
+        private fun seal(
+            plain: Preferences,
+            stored: Preferences,
+            decodedBefore: Preferences,
+            removals: Set<Preferences.Key<String>>,
+        ): Preferences {
             val out = plain.toMutablePreferences()
             for (key in SecretKeys) {
-                val value = plain[key] ?: continue
                 val before = stored[key]
-                out[key] = if (before != null && SecretVault.isSealed(before) && SecretVault.open(before) == value) before else SecretVault.seal(value)
+                val previousPlain = decodedBefore[key]
+                val value = plain[key]
+                val result = reconcileSecret(before, previousPlain, value, key in removals, SecretVault::isSealed, SecretVault::sealOrNull)
+                if (result == null) out.remove(key) else out[key] = result
             }
             return out
         }
     }
+}
+
+/** A credential write was refused; ordinary preferences remain readable and the old transaction is intact. */
+class SecretStorageException : IllegalStateException("Secure credential storage is temporarily unavailable")
+
+/** Explicit logout must also remove ciphertext that is currently unreadable. */
+suspend fun DataStore<Preferences>.editRemovingSecrets(
+    vararg keys: Preferences.Key<String>,
+    transform: suspend (MutablePreferences) -> Unit,
+): Preferences {
+    val applyChanges: suspend (Preferences) -> Preferences = { before ->
+        before.toMutablePreferences().also { after ->
+            transform(after)
+            keys.forEach { after.remove(it) }
+        }
+    }
+    return if (this is SecretPreferences) updateRemovingSecrets(keys.toSet(), applyChanges)
+    else edit { after ->
+        transform(after)
+        keys.forEach { after.remove(it) }
+    }
+}
+
+/** Pure transaction policy; encryption is injected so failures can be tested without Android Keystore. */
+internal fun reconcileSecret(
+    stored: String?,
+    decodedBefore: String?,
+    requested: String?,
+    explicitRemoval: Boolean,
+    isSealed: (String) -> Boolean,
+    seal: (String) -> String?,
+): String? {
+    if (explicitRemoval) return null
+    if (requested == null) {
+        // A failed decryption must not become an accidental logout during a theme/other edit.
+        return if (decodedBefore == null && stored != null && isSealed(stored)) stored else null
+    }
+    if (stored != null && isSealed(stored) && requested == decodedBefore) return stored
+    val encrypted = seal(requested)
+    if (encrypted != null && isSealed(encrypted)) return encrypted
+    // An unchanged pre-existing legacy plaintext can be migrated on the next healthy write.
+    // Never spread it or save a newly submitted plaintext value.
+    if (stored != null && !isSealed(stored) && stored == requested && decodedBefore == requested) return stored
+    throw SecretStorageException()
 }

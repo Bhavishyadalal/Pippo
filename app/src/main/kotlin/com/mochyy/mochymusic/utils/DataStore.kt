@@ -69,10 +69,16 @@ object PreferencesCache {
         return prefs
     }
 
-    fun <T> set(store: DataStore<Preferences>, key: Preferences.Key<T>, value: T) {
-
+    fun <T> set(store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context? = null) {
         writeScope.launch {
-            store.edit { it[key] = value }
+            try {
+                store.edit { it[key] = value }
+            } catch (_: SecretStorageException) {
+                android.util.Log.w("PippoSettings", "Secure credential write refused")
+                if (context != null) kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, "Couldn't securely save this credential. Please try again.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }
@@ -102,7 +108,8 @@ fun <T> rememberPreference(
     key: Preferences.Key<T>,
     defaultValue: T,
 ): MutableState<T> {
-    val store = LocalContext.current.applicationContext.dataStore
+    val appContext = LocalContext.current.applicationContext
+    val store = appContext.dataStore
 
     PreferencesCache.current(store)
 
@@ -114,7 +121,7 @@ fun <T> rememberPreference(
         object : MutableState<T> {
             override var value: T
                 get() = valueState.value
-                set(value) = PreferencesCache.set(store, key, value)
+                set(value) = PreferencesCache.set(store, key, value, appContext)
 
             override fun component1() = value
 
@@ -128,7 +135,8 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
     key: Preferences.Key<String>,
     defaultValue: T,
 ): MutableState<T> {
-    val store = LocalContext.current.applicationContext.dataStore
+    val appContext = LocalContext.current.applicationContext
+    val store = appContext.dataStore
     PreferencesCache.current(store)
 
     val valueState = remember(key, defaultValue) {
@@ -139,7 +147,7 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
         object : MutableState<T> {
             override var value: T
                 get() = valueState.value
-                set(value) = PreferencesCache.set(store, key, value.name)
+                set(value) = PreferencesCache.set(store, key, value.name, appContext)
 
             override fun component1() = value
 

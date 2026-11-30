@@ -31,6 +31,8 @@ import com.mochyy.mochymusic.utils.CrashHandler
 import com.mochyy.mochymusic.utils.PreferencesCache
 import com.mochyy.mochymusic.utils.cipher.CipherDeobfuscator
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.editRemovingSecrets
+import com.mochyy.mochymusic.utils.SecretStorageException
 import com.mochyy.mochymusic.utils.AppProxy
 import com.mochyy.mochymusic.utils.BotDetectionMitigator
 import com.mochyy.mochymusic.utils.reportException
@@ -257,8 +259,10 @@ class App : Application(), SingletonImageLoader.Factory {
                 .collect { visitorData ->
                     YouTube.visitorData = visitorData?.takeIf { it != "null" }
                         ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
-                            dataStore.edit { settings ->
-                                settings[VisitorDataKey] = newVisitorData
+                            try {
+                                dataStore.edit { settings -> settings[VisitorDataKey] = newVisitorData }
+                            } catch (_: SecretStorageException) {
+                                Timber.w("Couldn't securely persist the visitor session")
                             }
                         }
                 }
@@ -385,7 +389,7 @@ class App : Application(), SingletonImageLoader.Factory {
             Timber.d("forgetAccount: Starting logout process")
 
             Timber.d("forgetAccount: Clearing DataStore preferences")
-            context.dataStore.edit { settings ->
+            context.dataStore.editRemovingSecrets(InnerTubeCookieKey, VisitorDataKey, DataSyncIdKey) { settings ->
                 settings.remove(InnerTubeCookieKey)
                 settings.remove(VisitorDataKey)
                 settings.remove(DataSyncIdKey)
