@@ -105,7 +105,7 @@ internal class PlaybackReadAhead(
 
     companion object {
         const val UpcomingBytes = 512L * 1024
-        const val ArtworkPixels = 1200
+        const val ArtworkPixels = 768
 
         fun artworkUrl(url: String): String {
             // Many videos have an HQ thumbnail without the optional maxres image.
