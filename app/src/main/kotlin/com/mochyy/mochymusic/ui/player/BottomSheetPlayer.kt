@@ -431,8 +431,9 @@ private fun PlayerSheet(
     val showDeck = showPlayerBottomCard && barStyle == PlayerBottomBarStyle.STACK
     val showVolumeBar = barStyle != PlayerBottomBarStyle.STACK
     val useFlagshipBar = newBottomBar || barStyle == PlayerBottomBarStyle.FLAT
-    // the flagship's bar has no card to grow a page from, so the page grows out of the pill's lyrics or queue half
-    val pillMorph = useFlagshipBar && showVolumeBar
+    // Flat actions stay in the footer. Only the split pill supplies a morphing surface.
+    val flatPageTransition = barStyle == PlayerBottomBarStyle.FLAT
+    val pillMorph = useFlagshipBar && showVolumeBar && !flatPageTransition
     val pageLook = if (pillMorph) FlagshipPillLook else cardLook
     // a style stored by the ones these replaced lands on its successor
     val (storedPlayerStyle, onStoredPlayerStyle) = rememberPreference(com.mochyy.mochymusic.constants.PlayerStyleKey, "")
@@ -1283,8 +1284,11 @@ private fun PlayerSheet(
 
             // The card growing into the page, under it: its glass widens to the full screen while
             // the player behind dims a touch. Only there while a page is growing or shrinking.
-            if (pillMorph) FlagshipPillMorphSurface(transition = transition, morph = morph)
-            else ExpandingCardSurface(transition = transition, morph = morph, look = cardLook)
+            when {
+                flatPageTransition -> Unit
+                pillMorph -> FlagshipPillMorphSurface(transition = transition, morph = morph)
+                else -> ExpandingCardSurface(transition = transition, morph = morph, look = cardLook)
+            }
 
             // Unmounted while the player is collapsed - even though the page itself is remembered -
             // because its lines keep per-frame clocks of their own that would otherwise tick away
@@ -1300,12 +1304,15 @@ private fun PlayerSheet(
                     onImmersiveChange = { lyricsImmersive = it },
                     isSheetDragging = isSheetInTransition,
                     isMorphing = lyricsMorphing,
-                    enterProgressProvider = { transition.cardMorphProgress(PlayerPage.LYRICS) },
-                    morph = morph,
+                    enterProgressProvider = { if (flatPageTransition) 1f else transition.cardMorphProgress(PlayerPage.LYRICS) },
+                    morph = morph.takeUnless { flatPageTransition },
                     onSwitchSource = { showLyricsSource = true },
                     modifier = Modifier
                         .fillMaxSize()
-                        .pageTransitionLayer(PlayerPage.LYRICS, transition, morph, pageLook) { lyricsPageProgress },
+                        .pageTransitionLayer(
+                            PlayerPage.LYRICS, transition, morph, pageLook,
+                            flat = flatPageTransition,
+                        ) { lyricsPageProgress },
                 )
             }
 
@@ -1318,11 +1325,14 @@ private fun PlayerSheet(
                     controlsClearance = QueueButtonColumnHeight + 12.dp - SeekBarLift,
                     likeBurst = likeBurst,
                     onImmersiveChange = { queueImmersive = it },
-                    enterProgressProvider = { transition.cardMorphProgress(PlayerPage.QUEUE) },
-                    morph = morph,
+                    enterProgressProvider = { if (flatPageTransition) 1f else transition.cardMorphProgress(PlayerPage.QUEUE) },
+                    morph = morph.takeUnless { flatPageTransition },
                     modifier = Modifier
                         .fillMaxSize()
-                        .pageTransitionLayer(PlayerPage.QUEUE, transition, morph, pageLook) { queuePageProgress },
+                        .pageTransitionLayer(
+                            PlayerPage.QUEUE, transition, morph, pageLook,
+                            flat = flatPageTransition,
+                        ) { queuePageProgress },
                 )
             }
 

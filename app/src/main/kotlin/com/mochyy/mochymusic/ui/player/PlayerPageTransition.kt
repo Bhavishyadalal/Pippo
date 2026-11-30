@@ -505,8 +505,14 @@ internal fun Modifier.pageTransitionLayer(
     transition: PlayerPageTransition,
     morph: CardMorphState,
     look: PlayerCardLook = ClassicCardLook,
+    flat: Boolean = false,
     crossfadeProgress: () -> Float,
 ): Modifier {
+    if (flat) return graphicsLayer {
+        val progress = crossfadeProgress().coerceIn(0f, 1f)
+        alpha = smoothstepF(progress)
+        translationY = (1f - progress) * 18.dp.toPx()
+    }
     val cardClip = remember { InsetRoundRectShape() }
     return graphicsLayer {
         if (transition.isCardMorph(page)) {

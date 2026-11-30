@@ -64,8 +64,6 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -185,7 +183,7 @@ internal fun FlagshipBottomBar(
             )
             Spacer(Modifier.width(if (flat) 8.dp else 12.dp))
             if (flat) {
-                FlatPageActions(onAction, onPageFrom, pages)
+                FlatPageActions(onAction, pages)
             } else {
                 PagesPill(
                     isActive = isActive,
@@ -201,38 +199,20 @@ internal fun FlagshipBottomBar(
 @Composable
 private fun FlatPageActions(
     onAction: (PlayerMenuAction) -> Unit,
-    onPageFrom: (Rect) -> Unit,
     pages: PlayerPageTransition?,
 ) {
-    val bounds = remember { mutableMapOf<PlayerPage, Rect>() }
-    val reportOrigin by rememberUpdatedState(onPageFrom)
-    if (pages != null) {
-        LaunchedEffect(pages) {
-            snapshotFlow { pages.linked }.collect { page ->
-                bounds[page]?.let(reportOrigin)
-            }
-        }
-    }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         FlatPageAction(
             label = stringResource(R.string.flagship_lyrics),
             icon = R.drawable.pippo_player_lyrics,
             active = pages?.page == PlayerPage.LYRICS,
-            onPositioned = { bounds[PlayerPage.LYRICS] = it },
-            onClick = {
-                bounds[PlayerPage.LYRICS]?.let(reportOrigin)
-                onAction(PlayerMenuAction.LYRICS)
-            },
+            onClick = { onAction(PlayerMenuAction.LYRICS) },
         )
         FlatPageAction(
             label = stringResource(R.string.flagship_queue),
             icon = R.drawable.pippo_player_queue,
             active = pages?.page == PlayerPage.QUEUE,
-            onPositioned = { bounds[PlayerPage.QUEUE] = it },
-            onClick = {
-                bounds[PlayerPage.QUEUE]?.let(reportOrigin)
-                onAction(PlayerMenuAction.QUEUE)
-            },
+            onClick = { onAction(PlayerMenuAction.QUEUE) },
         )
     }
 }
@@ -242,7 +222,6 @@ private fun FlatPageAction(
     label: String,
     icon: Int,
     active: Boolean,
-    onPositioned: (Rect) -> Unit,
     onClick: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -253,7 +232,6 @@ private fun FlatPageAction(
         modifier = Modifier
             .widthIn(min = 48.dp, max = 82.dp)
             .height(PillHeight)
-            .onGloballyPositioned { onPositioned(it.boundsInRoot()) }
             .clip(RoundedCornerShape(12.dp))
             .semantics { selected = active }
             .clickable(interactionSource = source, indication = RemoteFocus, role = Role.Button, onClick = onClick)
