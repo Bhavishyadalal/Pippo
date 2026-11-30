@@ -113,17 +113,5 @@ constructor(
                     PlaylistCovers.refreshIfStale(context, database, entity, topSongId, artworkUrl)
                 }
         }
-
-        viewModelScope.launch {
-            val sortedSongs =
-                playlistSongs.first().sortedWith(compareBy({ it.map.position }, { it.map.id }))
-            database.transaction {
-                sortedSongs.forEachIndexed { index, playlistSong ->
-                    if (playlistSong.map.position != index) {
-                        update(playlistSong.map.copy(position = index))
-                    }
-                }
-            }
-        }
     }
 }

@@ -27,7 +27,11 @@
     <string name="download_settings_save_error">A download could not be saved. Check folder access and free space, then retry the download.</string>
     <string name="download_settings_folder_error">Pippo needs permission to read and write in this folder. Choose it again or select another folder.</string>
     <string name="download_settings_picked_folder">Selected folder</string>
-    <string name="download_settings_quality_save_failed">Couldn’t save download quality. Try again.</string>
+    <string name="pippo_settings_save_failed">Couldn’t save the setting. Try again.</string>
     <string name="quality_download_order_drag_hint">Drag a handle to change the download order.</string>
     <string name="quality_download_order_pinned">Downloads are set to %1$s. Switch to Automatic to use this order.</string>
+    <string name="pippo_playlist_load_more">Load more songs</string>
+    <string name="pippo_storage_operation_failed">Couldn’t finish the storage action. Check the current files and try again.</string>
+    <string name="pippo_download_move_up">Move download provider up</string>
+    <string name="pippo_download_move_down">Move download provider down</string>
 </resources>

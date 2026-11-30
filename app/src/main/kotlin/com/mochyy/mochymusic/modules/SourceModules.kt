@@ -70,6 +70,7 @@ class SourceModules @Inject constructor(
         return withBundledSources(saved)
     }
 
+    @Synchronized
     fun setOrder(ids: List<String>) {
         val full = (ids + _order.value).distinct()
         if (full == _order.value) return
@@ -78,6 +79,7 @@ class SourceModules @Inject constructor(
     }
 
     /** a new order for the providers a page shows; the ones it hides (modules switched off) keep their places */
+    @Synchronized
     fun setVisibleOrder(visible: List<String>) = setOrder(reorderVisible(_order.value, visible))
 
     // downloads walk their own order, started as a copy of the playback one, since a kept file may want another source than what plays
@@ -93,6 +95,7 @@ class SourceModules @Inject constructor(
         return copy
     }
 
+    @Synchronized
     fun setDownloadOrder(ids: List<String>) {
         val full = (ids + _downloadOrder.value).distinct()
         if (full == _downloadOrder.value) return
@@ -100,6 +103,7 @@ class SourceModules @Inject constructor(
         _downloadOrder.value = full
     }
 
+    @Synchronized
     fun setVisibleDownloadOrder(visible: List<String>) = setDownloadOrder(reorderVisible(_downloadOrder.value, visible))
 
     private fun reorderVisible(current: List<String>, visible: List<String>): List<String> {
@@ -501,8 +505,10 @@ class SourceModules @Inject constructor(
 
     private fun refreshOrders() {
         val installed = registry.all().filter { ModuleFeature.AudioSource in it.adds }.map { it.info.id }
-        slotIn(installed, _order.value, ::setOrder)
-        slotIn(installed, _downloadOrder.value, ::setDownloadOrder)
+        synchronized(this) {
+            slotIn(installed, _order.value, ::setOrder)
+            slotIn(installed, _downloadOrder.value, ::setDownloadOrder)
+        }
     }
 
     // a module installed since goes into an order just ahead of youtube
