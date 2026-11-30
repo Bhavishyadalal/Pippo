@@ -139,12 +139,18 @@ class ModulesViewModel @Inject constructor(
     /** one of the module's own settings; a look that's on changes with it */
     fun setField(id: String, fieldId: String, value: String) = registry.setField(id, fieldId, value)
 
-    /** a section of the modules page dragged into a new order; songs then play from the modules in that order too */
+    /** Audio rows share the streaming order. The registry still controls other module features. */
     fun reorder(ids: List<String>, looks: Boolean) {
-        val all = entries.value
-        val others = all.filter { it.id !in ids }.map { it.id }
-        registry.setOrder(if (looks) others + ids else ids + others)
-        modules.setVisibleOrder(ids.filter { id -> all.firstOrNull { it.id == id }?.adds(ModuleFeature.AudioSource) == true })
+        val all = entries.value.associateBy { it.id }
+        val shown = ids.distinct().filter { it in all }
+        if (shown.isEmpty()) return
+        if (!looks) {
+            val audio = shown.filter { all.getValue(it).adds(ModuleFeature.AudioSource) }
+            if (audio.size > 1) setVisibleOrder(audio)
+        }
+        val shownIds = shown.toSet()
+        val others = all.keys.filterNot { it in shownIds }
+        registry.setOrder(if (looks) others + shown else shown + others)
     }
 
     // ---- the test's song search ----

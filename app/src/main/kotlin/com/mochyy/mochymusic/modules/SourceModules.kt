@@ -72,6 +72,7 @@ class SourceModules @Inject constructor(
 
     fun setOrder(ids: List<String>) {
         val full = (ids + _order.value).distinct()
+        if (full == _order.value) return
         prefs.edit { putString("provider_order", full.joinToString(",")) }
         _order.value = full
     }
@@ -94,6 +95,7 @@ class SourceModules @Inject constructor(
 
     fun setDownloadOrder(ids: List<String>) {
         val full = (ids + _downloadOrder.value).distinct()
+        if (full == _downloadOrder.value) return
         prefs.edit { putString("download_order", full.joinToString(",")) }
         _downloadOrder.value = full
     }
@@ -102,7 +104,7 @@ class SourceModules @Inject constructor(
 
     private fun reorderVisible(current: List<String>, visible: List<String>): List<String> {
         val shown = visible.toSet()
-        val reordered = ArrayDeque(visible)
+        val reordered = ArrayDeque(shown)
         return current.map { if (it in shown && reordered.isNotEmpty()) reordered.removeFirst() else it } + reordered
     }
 
@@ -447,7 +449,10 @@ class SourceModules @Inject constructor(
         ?: module.choices.firstOrNull { it.id.contains(QualityChoice, ignoreCase = true) }
 
     fun streamQuality(module: SourceModule, picks: Map<String, String>): String? =
-        qualityChoice(module)?.let { picks[it.id] ?: it.options.firstOrNull()?.id }
+        qualityChoice(module)?.let { choice ->
+            val saved = picks[choice.id]
+            (choice.options.firstOrNull { it.id == saved } ?: choice.options.firstOrNull())?.id
+        }
 
     internal sealed interface PlaybackLookup {
         data class Found(val stream: SourceStream, val quality: String?) : PlaybackLookup
