@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -57,32 +58,39 @@ fun ProviderOrder(
                     .clip(rowShape)
                     .background(if (isDragged) Color(0xFF29292E) else Color(0xFF1B1B1E))
                     .border(1.dp, Color.White.copy(alpha = if (isDragged) 0.22f else 0.06f), rowShape)
-                    .clickable { onTap(id) }
-                    .padding(start = 10.dp, end = 4.dp),
+                    .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = (index + 1).toString(),
-                    color = if (index == 0 && on) Color.White else LabColors.Secondary,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(end = 8.dp),
-                )
-                val providerName = name(id)
-                Box(Modifier.graphicsLayer { alpha = if (on) 1f else 0.55f }) {
-                    ProviderLogo(logo(id), size = 34, name = providerName)
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
+                Row(
+                    Modifier.weight(1f)
+                        .fillMaxHeight()
+                        .clickable { onTap(id) }
+                        .padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        providerName, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp, color = Color.White.copy(alpha = if (on) 1f else 0.68f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        text = (index + 1).toString(),
+                        color = if (index == 0 && on) Color.White else LabColors.Secondary,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(end = 8.dp),
                     )
-                    status(id)?.let {
-                        Text(it, fontFamily = InterFontFamily, fontSize = 11.sp, color = LabColors.Secondary,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val providerName = name(id)
+                    Box(Modifier.graphicsLayer { alpha = if (on) 1f else 0.55f }) {
+                        ProviderLogo(logo(id), size = 34, name = providerName)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            providerName, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp, color = Color.White.copy(alpha = if (on) 1f else 0.68f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        status(id)?.let {
+                            Text(it, fontFamily = InterFontFamily, fontSize = 11.sp, color = LabColors.Secondary,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 handle()
