@@ -31,6 +31,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -88,8 +90,22 @@ internal fun ReorderableRows(
                 row(id, index, lifted, modifier) {
                     if (order.size > 1) {
                         val savedIndex = order.indexOf(id)
+                        val actions = if (dragFromHandle) {
+                            val up = stringResource(R.string.pippo_download_move_up)
+                            val down = stringResource(R.string.pippo_download_move_down)
+                            buildList {
+                                fun moveTo(target: Int): Boolean {
+                                    if (dragging != null || latestOrder != order) return false
+                                    onSave(order.moveRow(savedIndex, target))
+                                    return true
+                                }
+                                if (savedIndex > 0) add(CustomAccessibilityAction(up) { moveTo(savedIndex - 1) })
+                                if (savedIndex < order.lastIndex) add(CustomAccessibilityAction(down) { moveTo(savedIndex + 1) })
+                            }
+                        } else emptyList()
                         RowReorderHandle(
                             name = name(id),
+                            actions = actions,
                             drag = Modifier.pointerInput(id, order, slotPx, dragFromHandle) {
                                 fun start() {
                                     if (dragging != null || latestOrder != order) return
@@ -148,11 +164,14 @@ internal fun ReorderableRows(
 }
 
 @Composable
-private fun RowReorderHandle(name: String, drag: Modifier) {
+private fun RowReorderHandle(name: String, actions: List<CustomAccessibilityAction>, drag: Modifier) {
     val label = stringResource(R.string.quality_reorder_provider, name)
     Canvas(
         Modifier.size(48.dp)
-            .semantics { contentDescription = label }
+            .semantics {
+                contentDescription = label
+                customActions = actions
+            }
             .then(drag),
     ) {
         val half = 11.dp.toPx()

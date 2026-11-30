@@ -182,7 +182,7 @@ constructor(
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
             if (OfflineMode.isOn) throw com.music.innertube.OfflineModeException()
-            val selection = selections.getOrPut(mediaId) {
+            val selection = selections.computeIfAbsent(mediaId) {
                 val prefs = runBlocking(Dispatchers.IO) { context.dataStore.data.first() }
                 DownloadSelection(
                     prefs[DownloadQualityKey].toEnum(DownloadQuality.HIGH),
@@ -608,6 +608,7 @@ constructor(
             val started = downloads.first { map -> map.values.any { it.isUnderWay } }
             val ids = started.values.filter { it.isUnderWay }.mapTo(LinkedHashSet()) { it.request.id }
             val songs = HashMap<String, com.mochyy.mochymusic.db.entities.Song?>()
+            val availability = HashMap<Download, Boolean>()
             while (true) {
                 // the manager may only be read on the thread it was made on
                 val running = kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -626,7 +627,9 @@ constructor(
                         val download = latest[id]?.takeUnless { it.state == Download.STATE_REMOVING }
                             ?: return@mapNotNull null
                         val current = active[id]?.takeIf { it.state == download.state } ?: download
-                        transferItem(id, current, songs[id])
+                        val available = current.state != Download.STATE_COMPLETED ||
+                            availability.getOrPut(current) { isAvailableOffline(current) }
+                        transferItem(id, current, songs[id], available)
                     },
                 )
                 if (running.isEmpty()) break
@@ -691,7 +694,12 @@ constructor(
     private val Download.isUnderWay: Boolean
         get() = state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING
 
-    private fun transferItem(id: String, download: Download?, song: com.mochyy.mochymusic.db.entities.Song?): TransferItem =
+    private fun transferItem(
+        id: String,
+        download: Download?,
+        song: com.mochyy.mochymusic.db.entities.Song?,
+        available: Boolean,
+    ): TransferItem =
         TransferItem(
             key = id,
             title = song?.song?.title
@@ -700,7 +708,7 @@ constructor(
             subtitle = song?.artists?.joinToString { it.name }?.ifBlank { null },
             artworkUrl = song?.song?.thumbnailUrl,
             state = when (download?.state) {
-                Download.STATE_COMPLETED -> TransferState.Done
+                Download.STATE_COMPLETED -> if (available) TransferState.Done else TransferState.Failed
                 Download.STATE_DOWNLOADING -> TransferState.Running
                 Download.STATE_QUEUED, Download.STATE_RESTARTING -> TransferState.Waiting
                 else -> TransferState.Failed
@@ -710,16 +718,22 @@ constructor(
             songId = id,
         )
 
+    internal fun isAvailableOffline(download: Download): Boolean {
+        if (download.state != Download.STATE_COMPLETED) return false
+        val id = download.request.id
+        if (isFolderDownload(id)) return folderDownloads.saved(id, verifyUnknownLength = true) != null
+        val cacheKey = download.request.customCacheKey ?: download.request.uri.toString()
+        val length = download.contentLength.takeIf { it > 0 }
+            ?: ContentMetadata.getContentLength(downloadCache.getContentMetadata(cacheKey)).takeIf { it > 0 }
+            ?: download.bytesDownloaded
+        return length > 0 && downloadCache.isCached(cacheKey, 0, length)
+    }
+
     internal fun needsPlaylistRepair(download: Download?): Boolean = when (download?.state) {
         null, Download.STATE_FAILED -> true
-        Download.STATE_COMPLETED -> if (isFolderDownload(download.request.id)) {
-            folderDownloads.canRepair(download.request.id) && folderDownload(download.request.id) == null
-        } else {
-            val cacheKey = download.request.customCacheKey ?: download.request.uri.toString()
-            val length = download.contentLength.takeIf { it > 0 }
-                ?: ContentMetadata.getContentLength(downloadCache.getContentMetadata(cacheKey)).takeIf { it > 0 }
-                ?: download.bytesDownloaded
-            length <= 0 || !downloadCache.isCached(cacheKey, 0, length)
+        Download.STATE_COMPLETED -> {
+            val id = download.request.id
+            (!isFolderDownload(id) || folderDownloads.canRepair(id)) && !isAvailableOffline(download)
         }
         else -> false
     }

@@ -68,13 +68,17 @@ internal class FolderDownloads(private val context: Context) {
         if (!prefs.edit().putString(id, record.toString()).commit()) throw IOException("Couldn't record the download file")
     }
 
-    fun saved(id: String): Saved? {
+    fun saved(id: String, verifyUnknownLength: Boolean = false): Saved? {
         val doc = document(id)?.takeIf { it.length > 0 } ?: return null
         val uri = doc.uri ?: return null
-        val size = runCatching {
-            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-        }.getOrNull() ?: return null
-        return Saved(uri, doc.length, doc.extension, doc.tree).takeIf { size < 0 || size == doc.length }
+        val readable = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                val length = descriptor.length
+                if (length >= 0) length == doc.length
+                else !verifyUnknownLength || descriptor.createInputStream().use { it.read() != -1 }
+            } ?: false
+        }.getOrDefault(false)
+        return Saved(uri, doc.length, doc.extension, doc.tree).takeIf { readable }
     }
 
     fun hasDocument(id: String): Boolean = prefs.contains(id)
