@@ -1064,6 +1064,7 @@ private fun PlayerSheet(
                 playerConnection.service.clearAutomix()
                 playerConnection.player.stop()
                 playerConnection.player.clearMediaItems()
+                playerConnection.service.persistDismissedQueue()
             },
             collapsedContent = {},
         ) {
