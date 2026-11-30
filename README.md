@@ -27,18 +27,17 @@
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Published APKs** are listed in GitHub Releases. The latest published tag at the time of this update is [Pippo 0.1.2](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.2).
-- **0.1.4 source** is on [`stable-0.1.4`](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4). Builds from this branch display version `0.1.4`.
+- **Published APKs** are listed in [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases).
+- **0.1.6 source** is on [stable-0.1.6](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.6). The development branch displays version `0.1.6-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.6)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
-## What changed in 0.1.4
+## What changed in 0.1.6
 
-- Direct-to-folder downloads avoid a second saved audio file. Older downloads stay in their original locations. Lossless availability depends on the provider and song.
-- Search follows the selected category, offers a retry after failure and stops at repeated page tokens.
-- Offline Mode can recover from a pending network retry using playable local audio. Queue pagination keeps its place when Offline Mode interrupts a request.
-- Playback shares eligible in-flight lookups, prioritizes foreground audio and warms upcoming tracks within its read-ahead budget.
+- Audio Lab puts streaming priority first and shows each provider's preferred tier. Hold a handle to drag, or tap it for Move up and Move down. Streaming and downloads have separate orders.
+- Playback checks eligible providers in parallel. It gives preferred sources time to respond, considers the reported audio quality, and uses a ready fallback when a preferred source is slow. Web modules can try standard lossless when Hi-Res is unavailable or unsupported.
+- About App uses full-screen animated credits with Skip, Replay, and in-app access to the license. [Download the offline preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.6/docs/previews/Pippo-About-App.html)
 
-See the [0.1.4 source notes](docs/README.md#pippo-014) for the engineering details and verification status, or browse the [source archive index](source%20code/README.md).
+Earlier releases are listed in the [source archive index](source%20code/README.md).
 
 ## Project
 

@@ -223,12 +223,15 @@ internal class WebModule(
 
         report(DiagnosticStep("Stream", null, "Asking for the stream…"))
         val asTiered = streamFor(found, tier, atmos)
-        // a 192 khz master this phone can't decode would be passed over, the same song in cd quality is the better answer
-        val stream = if (asTiered != null && tier == OptionHiRes && !DeviceDecoders.canPlay(asTiered)) {
-            streamFor(found, OptionLossless, atmos) ?: asTiered
-        } else {
-            asTiered
-        }
+        // Some tracks lack a Hi-Res stream, and some phones cannot decode the one offered.
+        // Try the same recording in standard lossless before giving up on this provider.
+        val needsLosslessFallback = tier == OptionHiRes &&
+            (asTiered == null || !DeviceDecoders.canPlay(asTiered)) &&
+            qualityValue(tier) != qualityValue(OptionLossless)
+        val stream = if (needsLosslessFallback) {
+            val lossless = streamFor(found, OptionLossless, atmos)
+            lossless?.takeIf { DeviceDecoders.canPlay(it) } ?: asTiered ?: lossless
+        } else asTiered
         if (stream == null) {
             matches.remove(key, found)
             report(DiagnosticStep("Stream", false, "$siteName gave no stream Pippo can play"))
