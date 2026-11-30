@@ -152,12 +152,19 @@ constructor(
                 .mapNotNull { LyricsProviderRegistry.getProviderByName(it) }
             all.forEachIndexed { order, provider ->
                 launch {
-                    val state = if (!lyricsHelper.isProviderEnabled(provider)) {
-                        SourceState.Off
-                    } else {
-                        lyricsHelper.fetchCandidate(mediaMetadata, provider, order)
-                            ?.let { SourceState.Available(it) }
-                            ?: SourceState.Unavailable
+                    val state = try {
+                        if (!lyricsHelper.isProviderEnabled(provider)) {
+                            SourceState.Off
+                        } else {
+                            lyricsHelper.fetchCandidate(mediaMetadata, provider, order)
+                                ?.let { SourceState.Available(it) }
+                                ?: SourceState.Unavailable
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        reportException(error)
+                        SourceState.Unavailable
                     }
                     _sources.update { if (sourceGeneration.get() == generation) it + (provider.name to state) else it }
                 }
