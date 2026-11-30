@@ -240,7 +240,9 @@ class PhoneLinkHost @Inject constructor(
                     host = if (kind.isTv) null else peer.host,
                     port = if (kind.isTv) 0 else reply.optInt("port", LinkWire.PhonePort),
                 )
-                change { list -> list.filterNot { it.id == id } + paired }
+                if (!change { list -> list.filterNot { it.id == id } + paired }) {
+                    throw PairException(PairException.Reason.Failed)
+                }
                 paired
             }
         }.onSuccess { paired ->
@@ -276,7 +278,9 @@ class PhoneLinkHost @Inject constructor(
             host = remoteHost,
             port = port,
         )
-        change { list -> list.filterNot { it.id == id } + device }
+        if (!change { list -> list.filterNot { it.id == id } + device }) {
+            return Result.failure(PairException(PairException.Reason.Failed))
+        }
         refresh()
         markLive(device, remoteHost, port, now)
         PhoneLinkService.start(context)
@@ -298,7 +302,7 @@ class PhoneLinkHost @Inject constructor(
     // a phone hears about it straight away, a tv at its next hello
     fun unlink(id: String) {
         val live = liveDevice(id)
-        forget(id)
+        if (!forget(id)) return
         if (live != null && !live.kind.isTv) {
             scope.launch(Dispatchers.IO) {
                 runCatching { LinkWire.postJson("${LinkWire.baseUrl(live.host, live.port)}/unlink", credentials(live.key), "{}").close() }
@@ -307,11 +311,12 @@ class PhoneLinkHost @Inject constructor(
     }
 
     // drops a device on this side only, when it unlinked this phone or the person unlinked it here
-    internal fun forget(id: String) {
+    internal fun forget(id: String): Boolean {
+        if (!change(removedId = id) { list -> list.filterNot { it.id == id } }) return false
         _live.update { it - id }
-        change { list -> list.filterNot { it.id == id } }
         refresh()
         if (_devices.value.isEmpty()) PhoneLinkService.stop(context)
+        return true
     }
 
     fun update(id: String, transform: (PairedDevice) -> PairedDevice) = change { list -> list.map { if (it.id == id) transform(it) else it } }
@@ -330,15 +335,15 @@ class PhoneLinkHost @Inject constructor(
     // a phone that just paired with this one hears back at once instead of on the next heartbeat
     fun checkPeersNow() = peers.poke()
 
-    private fun change(transform: (List<PairedDevice>) -> List<PairedDevice>) {
+    private fun change(removedId: String? = null, transform: (List<PairedDevice>) -> List<PairedDevice>): Boolean =
         synchronized(lock) {
             val before = _devices.value
             val after = transform(before)
-            if (after == before) return
+            if (after == before && removedId == null) return@synchronized true
+            if (!PairedDeviceStore.write(prefs, before, after, removedId)) return@synchronized false
             _devices.value = after
-            PairedDeviceStore.write(prefs, after)
+            true
         }
-    }
 
     private fun route(request: LinkRequest): LinkResponse {
         // a device still on the old protocol sends its key in a header; told to update rather than turned away as unpaired, which made it forget this phone
@@ -375,7 +380,7 @@ class PhoneLinkHost @Inject constructor(
                 LinkResponse.json("{}")
             }
             request.path == "/unlink" && request.method == "POST" -> {
-                forget(device.id)
+                if (!forget(device.id)) return LinkResponse.status(503, "Could not save pairing change")
                 LinkResponse.json("{}")
             }
             else -> controlled(request, device)

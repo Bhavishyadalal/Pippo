@@ -206,7 +206,13 @@ private fun TvRoot(
             }
             is TvStage.Name -> {
                 BackHandler { stage = TvStage.Pair(shown.firstRun) }
-                TvNameEntry(onDone = { name -> open(TvProfiles.create(context, name, avatarPath = null, phone = null)) })
+                TvNameEntry(onDone = { name ->
+                    val profile = TvProfiles.create(context, name, avatarPath = null, phone = null)
+                    if (profile != null) open(profile)
+                    else android.widget.Toast.makeText(
+                        context, com.mochyy.mochymusic.R.string.tv_profile_save_failed, android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                })
             }
             TvStage.Picker -> TvProfilePicker(onPick = ::open, onAdd = { stage = TvStage.Pair(firstRun = false) })
             is TvStage.Main -> {

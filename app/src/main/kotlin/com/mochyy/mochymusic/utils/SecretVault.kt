@@ -46,9 +46,10 @@ object SecretVault {
         }.getOrNull()
     }
 
-    // Compatibility for the separate phone/TV pairing store. Its callers need their own
-    // transactional error handling before this API can be made strict.
-    fun seal(plain: String): String = if (isSealed(plain)) plain else sealOrNull(plain) ?: plain
+    internal fun sealForLink(plain: String, stored: String): String? {
+        if (isSealed(stored) && open(stored) == plain) return stored
+        return sealOrNull(plain) ?: stored.takeIf { !isSealed(it) && it == plain }
+    }
 
     // the value back, a plain one as it is; null when it was sealed by a key this phone no longer has (a restore onto another phone)
     fun open(stored: String): String? {

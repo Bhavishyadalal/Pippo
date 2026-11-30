@@ -18,13 +18,28 @@ import com.mochyy.mochymusic.constants.OpenRouterApiKey
 import com.mochyy.mochymusic.constants.ProxyPasswordKey
 import com.mochyy.mochymusic.constants.TurnstileBypassTokenKey
 import com.mochyy.mochymusic.constants.VisitorDataKey
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformLatest
 
 // the settings store with its secrets sealed on disk and plain in memory, so every reader and writer in the app sees them as before
 class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Preferences> {
-    override val data: Flow<Preferences> = raw.data.map(::unseal)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override val data: Flow<Preferences> = raw.data.transformLatest { stored ->
+        var decoded = unseal(stored)
+        emit(decoded)
+        repeat(3) {
+            if (SecretKeys.none { key -> stored[key]?.let(SecretVault::isSealed) == true && decoded[key] == null }) {
+                return@transformLatest
+            }
+            delay(30_000L)
+            val recovered = unseal(stored)
+            if (recovered != decoded) emit(recovered)
+            decoded = recovered
+        }
+    }
 
     override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
         updateRemovingSecrets(emptySet(), transform)

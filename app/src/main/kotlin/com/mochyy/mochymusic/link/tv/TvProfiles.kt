@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import com.mochyy.mochymusic.db.InternalDatabase
+import com.mochyy.mochymusic.utils.SecretVault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,7 +80,19 @@ object TvProfiles {
 
     fun byId(id: String): TvProfile? = _profiles.value.firstOrNull { it.id == id }
 
-    fun byPhone(phoneId: String): TvProfile? = _profiles.value.firstOrNull { it.phone?.id == phoneId }
+    fun byPhone(context: Context, phoneId: String): TvProfile? {
+        load(context)
+        return _profiles.value.firstOrNull { it.phone?.id == phoneId } ?: run {
+            val prefs = context.getSharedPreferences(Prefs, Context.MODE_PRIVATE)
+            val records = runCatching { JSONArray(prefs.getString(ListKey, null) ?: "[]") }.getOrNull() ?: return null
+            (0 until records.length()).firstNotNullOfOrNull { index ->
+                val profile = records.optJSONObject(index)
+                if (profile?.optJSONObject("phone")?.optString("id") == phoneId) {
+                    profile?.optString("id")?.let(::byId)
+                } else null
+            }
+        }
+    }
 
     // picking a profile whose library isn't the one open means the app starts over into it
     fun needsRestartFor(id: String): Boolean {
@@ -88,7 +101,8 @@ object TvProfiles {
     }
 
     // the first profile takes the database the tv already had, so nothing played before is lost
-    fun create(context: Context, name: String, avatarPath: String?, phone: LinkedPhone?): TvProfile {
+    @Synchronized
+    fun create(context: Context, name: String, avatarPath: String?, phone: LinkedPhone?): TvProfile? {
         load(context)
         val id = UUID.randomUUID().toString().take(8)
         val dbTaken = _profiles.value.any { it.dbName == InternalDatabase.DB_NAME }
@@ -100,13 +114,24 @@ object TvProfiles {
             phone = phone,
             createdAt = System.currentTimeMillis(),
         )
-        save(context, _profiles.value + profile)
-        return profile
+        return profile.takeIf { save(context, _profiles.value + it) }
     }
 
-    fun update(context: Context, id: String, change: (TvProfile) -> TvProfile) {
+    @Synchronized
+    fun update(
+        context: Context,
+        id: String,
+        unlinkPhone: Boolean = false,
+        expectedPhone: LinkedPhone? = null,
+        change: (TvProfile) -> TvProfile,
+    ): Boolean {
         load(context)
-        save(context, _profiles.value.map { if (it.id == id) change(it) else it })
+        val profile = byId(id) ?: return false
+        if (expectedPhone != null && (profile.phone?.id != expectedPhone.id || profile.phone.key != expectedPhone.key)) {
+            return false
+        }
+        val updated = change(profile)
+        return save(context, _profiles.value.map { if (it.id == id) updated else it }, id.takeIf { unlinkPhone })
     }
 
     fun setActive(context: Context, id: String) {
@@ -128,11 +153,12 @@ object TvProfiles {
     }
 
     // removes a profile that isn't open, with its library and everything its phone sent over
+    @Synchronized
     fun remove(context: Context, id: String) {
         load(context)
         val profile = byId(id) ?: return
         if (profile.id == _activeId.value) return
-        save(context, _profiles.value.filterNot { it.id == id })
+        if (!save(context, _profiles.value.filterNot { it.id == id })) return
         listOf("", "-wal", "-shm", "-journal").forEach { context.getDatabasePath(profile.dbName + it).delete() }
         folder(context, id).deleteRecursively()
     }
@@ -140,11 +166,27 @@ object TvProfiles {
     // where a profile keeps its avatar, its phone's file list and the songs copied from the phone
     fun folder(context: Context, id: String): File = File(context.filesDir, "tv_profiles/$id").apply { mkdirs() }
 
-    private fun save(context: Context, list: List<TvProfile>) {
-        _profiles.value = list
-        context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit(commit = true) {
-            putString(ListKey, JSONArray(list.map(::toJson)).toString())
+    private fun save(context: Context, list: List<TvProfile>, unlinkedId: String? = null): Boolean {
+        val prefs = context.getSharedPreferences(Prefs, Context.MODE_PRIVATE)
+        val saved = runCatching { JSONArray(prefs.getString(ListKey, null) ?: "[]") }.getOrNull() ?: return false
+        val phones = (0 until saved.length()).mapNotNull { index ->
+            val record = saved.optJSONObject(index) ?: return@mapNotNull null
+            record.optJSONObject("phone")?.let { record.optString("id") to it }
+        }.toMap()
+        val next = JSONArray()
+        list.forEach { profile ->
+            val previous = phones[profile.id]
+            val phone = profile.phone
+            val linked = when {
+                profile.id == unlinkedId -> null
+                phone == null -> previous
+                else -> phoneJson(phone, previous?.optString("key").orEmpty()) ?: return false
+            }
+            next.put(toJson(profile).put("phone", linked))
         }
+        if (!prefs.edit().putString(ListKey, next.toString()).commit()) return false
+        _profiles.value = list
+        return true
     }
 
     private fun parse(text: String?): List<TvProfile> {
@@ -153,7 +195,7 @@ object TvProfiles {
             val json = array.optJSONObject(index) ?: return@mapNotNull null
             val phone = json.optJSONObject("phone")?.let { p ->
                 // sealed by this tv's vault; a key from another tv's backup can't be opened, so the phone pairs again
-                val key = com.mochyy.mochymusic.utils.SecretVault.open(p.optString("key"))?.ifBlank { null } ?: return@let null
+                val key = SecretVault.open(p.optString("key"))?.ifBlank { null } ?: return@let null
                 LinkedPhone(
                     id = p.optString("id"),
                     name = p.optString("name"),
@@ -183,19 +225,16 @@ object TvProfiles {
         .put("db", profile.dbName)
         .put("createdAt", profile.createdAt)
         .put("phoneAvatar", profile.phoneAvatar)
-        .apply {
-            profile.phone?.let { phone ->
-                put(
-                    "phone",
-                    JSONObject()
-                        .put("id", phone.id)
-                        .put("name", phone.name)
-                        .put("host", phone.host)
-                        .put("port", phone.port)
-                        .put("key", com.mochyy.mochymusic.utils.SecretVault.seal(phone.key))
-                        .put("pairedAt", phone.pairedAt)
-                        .put("lastSyncAt", phone.lastSyncAt),
-                )
-            }
-        }
+
+    private fun phoneJson(phone: LinkedPhone, stored: String): JSONObject? {
+        val key = SecretVault.sealForLink(phone.key, stored) ?: return null
+        return JSONObject()
+            .put("id", phone.id)
+            .put("name", phone.name)
+            .put("host", phone.host)
+            .put("port", phone.port)
+            .put("key", key)
+            .put("pairedAt", phone.pairedAt)
+            .put("lastSyncAt", phone.lastSyncAt)
+    }
 }

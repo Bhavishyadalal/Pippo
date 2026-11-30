@@ -93,7 +93,8 @@ class DownloadExporter @Inject constructor(
         if (downloadUtil.downloads.value[mediaId]?.state != Download.STATE_COMPLETED) throw IOException("The download is not complete")
         if (downloadUtil.isFolderDownload(mediaId)) {
             // Already saved directly to a folder; do not silently report a copy of missing bytes.
-            if (downloadUtil.folderDownload(mediaId) == null) throw IOException("The downloaded file is unavailable")
+            val file = downloadUtil.folderDownload(mediaId) ?: throw IOException("The downloaded file is unavailable")
+            if (file.tree != tree) throw IOException("The download is already saved in a different folder")
             return
         }
         val song = database.song(mediaId).first() ?: throw IOException("Downloaded song metadata is unavailable")
