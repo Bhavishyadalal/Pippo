@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +55,7 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import kotlin.math.roundToInt
 
-private val ArrowGap = 26.dp
+private val RowGap = 6.dp
 
 private fun List<String>.moveProvider(from: Int, to: Int): List<String> =
     toMutableList().apply { add(to, removeAt(from)) }
@@ -73,7 +75,7 @@ fun ProviderOrder(
     val density = LocalDensity.current
     // rows sit on fixed slots so they can slide; a big system font makes the slots taller
     val rowHeight = 68.dp + 26.dp * (density.fontScale - 1f).coerceAtLeast(0f)
-    val slotPx = with(density) { (rowHeight + ArrowGap).toPx() }
+    val slotPx = with(density) { (rowHeight + RowGap).toPx() }
     var dragOrder by remember(order, slotPx) { mutableStateOf<List<String>?>(null) }
     var dragging by remember(order, slotPx) { mutableStateOf<String?>(null) }
     var dragPosition by remember(order, slotPx) { mutableFloatStateOf(0f) }
@@ -85,28 +87,11 @@ fun ProviderOrder(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(30.dp))
-            .background(Color(0xFF1A1A1C))
-            .padding(12.dp),
+            .background(Color(0xFF121214))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(30.dp))
+            .padding(8.dp),
     ) {
-        Box(Modifier.fillMaxWidth().height(rowHeight * items.size + ArrowGap * (items.size - 1).coerceAtLeast(0))) {
-            // the arrows stay put between the slots; the rows move over them
-            for (i in 0 until items.size - 1) {
-                Canvas(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(y = rowHeight * (i + 1) + ArrowGap * i)
-                        .size(width = 24.dp, height = ArrowGap),
-                ) {
-                    // the mock's chevron: this one hands on to the next
-                    val c = Color.White.copy(alpha = 0.3f)
-                    val stroke = 2.dp.toPx()
-                    val cx = size.width / 2
-                    val cy = size.height / 2
-                    val half = 7.dp.toPx()
-                    drawLine(c, Offset(cx - half, cy - half / 2), Offset(cx, cy + half / 2), stroke, StrokeCap.Round)
-                    drawLine(c, Offset(cx + half, cy - half / 2), Offset(cx, cy + half / 2), stroke, StrokeCap.Round)
-                }
-            }
+        Box(Modifier.fillMaxWidth().height(rowHeight * items.size + RowGap * (items.size - 1).coerceAtLeast(0))) {
             items.forEachIndexed { index, id ->
                 key(id) {
                     val isDragged = dragging == id
@@ -123,6 +108,7 @@ fun ProviderOrder(
                     }
                     val lift by animateFloatAsState(if (isDragged) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 600f), label = "lift")
                     val on = usable(id)
+                    val rowShape = RoundedCornerShape(22.dp)
                     Row(
                         modifier = Modifier
                             .zIndex(if (isDragged) 1f else 0f)
@@ -135,24 +121,39 @@ fun ProviderOrder(
                             }
                             .fillMaxWidth()
                             .height(rowHeight)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(if (isDragged) Color(0xFF242428) else Color(0xFF111113))
+                            .clip(rowShape)
+                            .background(if (isDragged) Color(0xFF29292E) else Color(0xFF1B1B1E))
+                            .border(1.dp, Color.White.copy(alpha = 0.06f + lift * 0.16f), rowShape)
                             .clickable { onTap(id) }
-                            .padding(start = 16.dp, end = 6.dp),
+                            .padding(start = 10.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.graphicsLayer { alpha = if (on) 1f else 0.45f }) {
-                            ProviderLogo(logo(id), size = 38, name = name(id))
+                        Text(
+                            text = (index + 1).toString(),
+                            color = if (index == 0 && on) Color.White else LabColors.Secondary,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                        val providerName = name(id)
+                        Box(Modifier.graphicsLayer { alpha = if (on) 1f else 0.55f }) {
+                            ProviderLogo(logo(id), size = 34, name = providerName)
                         }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f).graphicsLayer { alpha = if (on) 1f else 0.5f }) {
-                            Text(name(id), fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White, maxLines = 1)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                providerName, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp, color = Color.White.copy(alpha = if (on) 1f else 0.68f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
                             status(id)?.let {
-                                Text(it, fontFamily = InterFontFamily, fontSize = 11.sp, color = LabColors.Secondary, maxLines = 1)
+                                Text(it, fontFamily = InterFontFamily, fontSize = 11.sp, color = LabColors.Secondary,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (items.size > 1) {
-                            val reorderLabel = stringResource(R.string.quality_reorder_provider, name(id))
+                            val reorderLabel = stringResource(R.string.quality_reorder_provider, providerName)
                             Box {
                                 Canvas(
                                     Modifier

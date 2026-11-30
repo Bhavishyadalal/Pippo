@@ -10,7 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,8 +34,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,6 +110,19 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
     // a module that's switched off isn't part of this page at all, only youtube and the modules that are on show up
     val shownModules = entries.filter { it.enabled && it.adds(ModuleFeature.AudioSource) }
     val shownOrder = order.filter { id -> id == SourceModules.YouTubeId || shownModules.any { it.id == id } }
+    val orderedModules = shownOrder.mapNotNull { id -> shownModules.firstOrNull { it.id == id } }
+    val moduleQualityChoices = orderedModules.associate { entry ->
+        entry.id to (entry.module as? SourceModule)?.let(modules::qualityChoice)
+    }
+    val selectedModuleOptions = orderedModules.associate { entry ->
+        entry.id to moduleQualityChoices[entry.id]?.let { choice ->
+            choice.options.firstOrNull { it.id == entry.picks[choice.id] } ?: choice.options.firstOrNull()
+        }
+    }
+    val losslessLabel = stringResource(R.string.aq_quality_lossless)
+    val youTubeQualityLabel = stringResource(YouTubeOptions.first { it.quality == quality }.title)
+    val context = LocalContext.current
+    val qualityStatus = { label: String -> context.getString(R.string.aq_provider_selected_quality, label) }
     val shownDownloadOrder = downloadOrder.filter { id ->
         id == SourceModules.YouTubeId ||
             (SourceModules.supportsDownloadQuality(id, downloadQuality) &&
@@ -115,10 +130,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
     }
     val subtitle = when {
         shownModules.any { usable(it.id) } -> stringResource(R.string.aq_automatic_provider)
-        youTubeOn -> {
-            val option = YouTubeOptions.first { it.quality == quality }
-            stringResource(R.string.aq_youtube_tier, stringResource(option.title))
-        }
+        youTubeOn -> stringResource(R.string.aq_youtube_tier, youTubeQualityLabel)
         else -> stringResource(R.string.aq_turn_provider_on)
     }
 
@@ -127,7 +139,43 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
         onBack = { navController.navigateUp() },
         subtitle = subtitle,
     ) {
-        LabSheetTitle(stringResource(R.string.aq_section_streaming))
+        LabSheetTitle(stringResource(R.string.quality_streaming_order))
+        if (shownOrder.size > 1) {
+            Footnote(stringResource(R.string.quality_reorder_hint), Modifier.padding(bottom = 10.dp))
+        }
+        ProviderOrder(
+            order = shownOrder,
+            name = modules::nameOf,
+            logo = ::providerLogo,
+            usable = usable,
+            status = { id ->
+                if (id == SourceModules.YouTubeId) {
+                    if (youTubeOn) qualityStatus(youTubeQualityLabel) else statusOffTap
+                } else {
+                    val entry = shownModules.firstOrNull { it.id == id }
+                    val label = selectedModuleOptions[id]?.label
+                        ?: losslessLabel.takeIf { id == MonochromeModule.Id }
+                    when {
+                        entry == null -> statusNotInstalled
+                        usable(id) && label != null -> qualityStatus(label)
+                        else -> moduleStatus(entry)
+                    }
+                }
+            },
+            onTap = { id ->
+                // youtube switches right here; a module's switch is on its own page, switching it off here would make it vanish under the finger
+                if (id == SourceModules.YouTubeId) {
+                    modules.setEnabled(id, !youTubeOn)
+                } else {
+                    navController.navigate(com.mochyy.mochymusic.ui.screens.settings.modules.moduleRoute(id))
+                }
+            },
+            onReorder = modules::setVisibleOrder,
+        )
+        Footnote(stringResource(R.string.quality_provider_automatic_footnote))
+
+        Spacer(Modifier.height(24.dp))
+        LabSheetTitle(stringResource(R.string.aq_streaming_quality))
         LabGroup {
             ProviderCaption(
                 logo = R.drawable.provider_youtube_music,
@@ -142,24 +190,24 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
             YouTubeOptions.forEach { option ->
                 QualityRow(stringResource(option.title), stringResource(option.description), selected = quality == option.quality, enabled = youTubeOn) { onQuality(option.quality) }
             }
+        }
 
-            // each module's own qualities, under its name
-            shownModules.forEach { entry ->
-                val id = entry.module.info.id
-                val active = usable(id)
-                Spacer(Modifier.height(6.dp))
+        orderedModules.forEach { entry ->
+            val id = entry.id
+            val active = usable(id)
+            Spacer(Modifier.height(10.dp))
+            LabGroup {
                 ProviderCaption(logo = providerLogo(id), name = entry.module.info.name, status = moduleStatus(entry), on = active)
-                val qualityChoice = (entry.module as? SourceModule)?.let(modules::qualityChoice)
+                val qualityChoice = moduleQualityChoices[id]
                 if (qualityChoice != null) {
-                    val picked = entry.picks[qualityChoice.id]?.takeIf { p -> qualityChoice.options.any { it.id == p } }
-                        ?: qualityChoice.options.firstOrNull()?.id
+                    val picked = selectedModuleOptions[id]?.id
                     qualityChoice.options.forEach { option ->
                         QualityRow(option.label, option.description, selected = picked == option.id, enabled = active) {
                             modules.setPick(id, qualityChoice.id, option.id)
                         }
                     }
                 } else if (id == MonochromeModule.Id) {
-                    QualityRow(stringResource(R.string.aq_quality_lossless), stringResource(R.string.aq_desc_monochrome_lossless), selected = true, enabled = active) {}
+                    QualityRow(losslessLabel, stringResource(R.string.aq_desc_monochrome_lossless), selected = true, enabled = active)
                 }
                 LabTextAction(stringResource(R.string.aq_module_settings, entry.module.info.name), R.drawable.navigate_next) {
                     navController.navigate(com.mochyy.mochymusic.ui.screens.settings.modules.moduleRoute(id))
@@ -176,35 +224,10 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
         }
 
         Spacer(Modifier.height(24.dp))
-        LabSheetTitle(stringResource(R.string.quality_streaming_order))
-        if (shownOrder.size > 1) Footnote(stringResource(R.string.quality_reorder_hint))
-        ProviderOrder(
-            order = shownOrder,
-            name = modules::nameOf,
-            logo = ::providerLogo,
-            usable = usable,
-            status = { id ->
-                if (id == SourceModules.YouTubeId) {
-                    if (youTubeOn) statusOn else statusOffTap
-                } else {
-                    entries.firstOrNull { it.module.info.id == id }?.let(moduleStatus) ?: statusNotInstalled
-                }
-            },
-            onTap = { id ->
-                // youtube switches right here; a module's switch is on its own page, switching it off here would make it vanish under the finger
-                if (id == SourceModules.YouTubeId) {
-                    modules.setEnabled(id, !youTubeOn)
-                } else {
-                    navController.navigate(com.mochyy.mochymusic.ui.screens.settings.modules.moduleRoute(id))
-                }
-            },
-            onReorder = modules::setVisibleOrder,
-        )
-        Footnote(stringResource(R.string.quality_provider_automatic_footnote))
-
-        Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.quality_download_order))
-        if (shownDownloadOrder.size > 1) Footnote(stringResource(R.string.quality_reorder_hint))
+        if (shownDownloadOrder.size > 1) {
+            Footnote(stringResource(R.string.quality_reorder_hint), Modifier.padding(bottom = 10.dp))
+        }
         val youTubeForDownloads = stringResource(
             if (losslessDownloads) R.string.quality_download_order_youtube_skipped else R.string.quality_download_order_youtube,
         )
@@ -266,11 +289,11 @@ internal val DownloadQuality.downloadDetailRes: Int
     }
 
 @Composable
-private fun Footnote(text: String) {
+private fun Footnote(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         fontFamily = InterFontFamily, fontSize = 12.sp, lineHeight = 16.sp, color = LabColors.Secondary,
-        modifier = Modifier.padding(top = 10.dp, start = 6.dp, end = 6.dp),
+        modifier = modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp),
     )
 }
 
@@ -317,9 +340,17 @@ internal fun ProviderLogo(logo: Int?, size: Int, name: String? = null) {
 }
 
 @Composable
-internal fun QualityRow(title: String, description: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun QualityRow(
+    title: String,
+    description: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: (() -> Unit)? = null,
+) {
     val bg by animateColorAsState(if (selected) Color(0xFF2A2A2E) else Color(0xFF111113), tween(200), label = "row")
     val alpha by animateFloatAsState(if (enabled) 1f else 0.35f, tween(250), label = "enabled")
+    val interaction = if (onClick == null) Modifier
+    else Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
     val check by animateFloatAsState(if (selected) 1f else 0f, spring(dampingRatio = 0.5f, stiffness = 500f), label = "check")
     Row(
         modifier = Modifier
@@ -328,7 +359,7 @@ internal fun QualityRow(title: String, description: String, selected: Boolean, e
             .clip(RoundedCornerShape(18.dp))
             .background(bg)
             .border(1.dp, if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(18.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .then(interaction)
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

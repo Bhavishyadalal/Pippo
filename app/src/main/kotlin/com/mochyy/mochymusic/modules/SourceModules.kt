@@ -160,8 +160,13 @@ class SourceModules @Inject constructor(
         val answers = Channel<Pair<Int, Pair<ResolveResult, String?>?>>(sources.size)
         val requested = sources.map { provider ->
             val module = checkNotNull(provider.module)
-            if (module.info.id == MonochromeModule.Id) 2
-            else qualityRank(streamQuality(module, checkNotNull(provider.config).picks))
+            val picks = checkNotNull(provider.config).picks
+            when {
+                module.info.id == MonochromeModule.Id -> LosslessRank
+                module is WebModule && picks[WebModule.ChoiceMix] == WebModule.OptionAtmos &&
+                    DeviceDecoders.canPlay(WebModule.AtmosCodec) -> null
+                else -> qualityRank(streamQuality(module, picks))
+            }
         }
         val lookups = sources.mapIndexed { index, provider ->
             val module = checkNotNull(provider.module)
@@ -172,34 +177,48 @@ class SourceModules @Inject constructor(
         }
         val pending = sources.indices.toMutableSet()
         val ready = mutableMapOf<Int, Route.Module>()
-        var graceUntil = Long.MAX_VALUE
+        var firstReadyAt: Long? = null
         var temporaryFailure = false
         var undecodable: Pair<String, SourceStream>? = null
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val best = ready.entries.minWithOrNull(
-                    compareBy<Map.Entry<Int, Route.Module>> { (index, route) ->
-                        qualityShortfall(requested[index], route.stream)
-                    }.thenBy { it.key }
-                )
                 val now = SystemClock.elapsedRealtime()
-                if (best != null) {
-                    val (index, route) = best
-                    val delivered = streamRank(route.stream)
-                    val shortfall = qualityShortfall(requested[index], route.stream)
-                    val canStillImprove = pending.any { it < index || shortfall > 0 }
-                    if (!canStillImprove) return route
-                    // A ready stream can only jump the order after the preferred providers' head
-                    // start, and only if it meets both its own and their known quality targets.
-                    val canUseGrace = fastFallback && shortfall == 0 &&
-                        pending.none { it < index && requested[it] > delivered }
-                    if (canUseGrace) {
-                        if (graceUntil == Long.MAX_VALUE) graceUntil = now + ReadyProviderGraceMs
-                    } else graceUntil = Long.MAX_VALUE
-                } else graceUntil = Long.MAX_VALUE
+                val first = ready.entries.minByOrNull { it.key }
+                var waitUntil = deadline
+                val best = if (first == null) null else {
+                    val target = requested[first.key]
+                    val delivered = streamRank(first.value.stream)
+                    val downgraded = target != null && delivered != null && delivered < target &&
+                        (delivered != UnspecifiedLossyRank || target >= LosslessRank)
+                    val preferred = if (downgraded && target != null && delivered != null) {
+                        // Only step past a ready provider for an actual improvement. A lower
+                        // provider can meet its own pick and still sound worse than this fallback.
+                        ready.entries
+                            .minWithOrNull(
+                                compareByDescending<Map.Entry<Int, Route.Module>> { candidate ->
+                                    val rank = streamRank(candidate.value.stream) ?: delivered
+                                    if (delivered == UnspecifiedLossyRank && rank < LosslessRank) delivered
+                                    else minOf(rank, target)
+                                }.thenBy { it.key },
+                            ) ?: first
+                    } else first
 
-                val left = minOf(deadline, graceUntil) - now
+                    val bestRank = streamRank(preferred.value.stream)
+                    val canImprove = downgraded && bestRank != null && target != null && bestRank < target
+                    val earlierPending = pending.filter { it < preferred.key }
+                    if (earlierPending.isEmpty() && (!canImprove || pending.isEmpty())) return preferred.value
+                    if (fastFallback) {
+                        val needsQualityTime = canImprove || earlierPending.any { index ->
+                            requested[index]?.let { bestRank == null || bestRank < it } == true
+                        }
+                        val grace = if (needsQualityTime) QualityProviderGraceMs else ReadyProviderGraceMs
+                        waitUntil = minOf(deadline, (firstReadyAt ?: now) + grace)
+                    }
+                    preferred
+                }
+
+                val left = waitUntil - now
                 val answer = answers.tryReceive().getOrNull()
                     ?: if (left > 0 && pending.isNotEmpty()) withTimeoutOrNull(left) { answers.receive() } else null
                 if (answer == null) {
@@ -224,6 +243,7 @@ class SourceModules @Inject constructor(
                             continue
                         }
                         ready[index] = Route.Module(checkNotNull(provider.module), stream, quality)
+                        if (firstReadyAt == null) firstReadyAt = SystemClock.elapsedRealtime()
                     }
                     is ResolveResult.Unavailable -> temporaryFailure = true
                     is ResolveResult.NotFound -> Unit
@@ -237,25 +257,34 @@ class SourceModules @Inject constructor(
         }
     }
 
-    private fun qualityRank(option: String?): Int = when (option?.lowercase()) {
-        "hires", "hi-res", "max" -> 3
-        "lossless", "flac", "alac" -> 2
-        else -> 0
+    private fun qualityRank(option: String?): Int? {
+        val tier = option?.trim()?.lowercase() ?: return null
+        return when (tier) {
+            "hires", "hi-res", "hi_res", "hi-res lossless", "hi_res_lossless", "max" -> HiResRank
+            "lossless", "flac", "alac" -> LosslessRank
+            "high" -> HighRank
+            "medium" -> MediumRank
+            "low" -> LowRank
+            else -> BitrateTier.matchEntire(tier)?.groupValues?.get(1)?.toIntOrNull()?.let { kbps ->
+                when {
+                    kbps >= 192 -> HighRank
+                    kbps >= 112 -> MediumRank
+                    else -> LowRank
+                }
+            }
+        }
     }
 
-    // Some providers omit codec metadata. Keep their established order and don't use an
-    // unlabelled result to cut short a known lossless preference.
-    private fun streamRank(stream: SourceStream): Int {
-        val label = stream.qualityLabel.lowercase()
-        if ("hi-res" in label || "hires" in label ||
-            (stream.isLosslessDownload && (stream.sampleRateHz ?: 0) > 48_000)) return 3
-        if (stream.isLosslessDownload || ("lossless" in label && "lossy" !in label)) return 2
-        return 0
-    }
-
-    private fun qualityShortfall(requested: Int, stream: SourceStream): Int {
-        if (stream.codec.isNullOrBlank() && streamRank(stream) == 0) return 0
-        return (requested - streamRank(stream)).coerceAtLeast(0)
+    private fun streamRank(stream: SourceStream): Int? {
+        val codec = stream.codec?.trim()?.uppercase().orEmpty()
+        val knownLossy = codec in LossyCodecs
+        val labelRank = qualityRank(stream.qualityLabel)
+        if (!knownLossy) {
+            if (labelRank == HiResRank ||
+                (stream.isLosslessDownload && (stream.sampleRateHz ?: 0) > 48_000)) return HiResRank
+            if (stream.isLosslessDownload || labelRank == LosslessRank) return LosslessRank
+        }
+        return labelRank?.takeIf { it < LosslessRank } ?: UnspecifiedLossyRank.takeIf { knownLossy }
     }
 
     private suspend fun resolve(
@@ -448,10 +477,11 @@ class SourceModules @Inject constructor(
 
     fun playbackPicks(id: String, module: SourceModule, requestedOption: Pair<String, String>? = null): Map<String, String> {
         val saved = picks(id)
-        val picks = if (requestedOption == null) saved else saved + requestedOption
-        if (!DataSaver.isActive(context)) return picks
-        val choice = qualityChoice(module) ?: return picks
+        val requested = if (requestedOption == null) saved else saved + requestedOption
+        val choice = qualityChoice(module) ?: return requested
         val quality = choice.options
+        val picks = if (quality.any { it.id == requested[choice.id] }) requested else requested - choice.id
+        if (!DataSaver.isActive(context)) return picks
         val cap = quality.indexOfFirst { it.id == SaverOption }.takeIf { it >= 0 } ?: 1
         val picked = quality.indexOfFirst { it.id == picks[choice.id] }.takeIf { it >= 0 } ?: 0
         if (picked >= cap || cap >= quality.size) return picks
@@ -491,6 +521,15 @@ class SourceModules @Inject constructor(
         // how long a module may take to find a song before the next provider in the order plays it
         private const val ModuleTimeoutMs = 12_000L
         private const val ReadyProviderGraceMs = 900L
+        private const val QualityProviderGraceMs = 3_000L
+        private const val UnspecifiedLossyRank = 0
+        private const val LowRank = 1
+        private const val MediumRank = 2
+        private const val HighRank = 3
+        private const val LosslessRank = 4
+        private const val HiResRank = 5
+        private val BitrateTier = Regex("""(?:(?:he[- ]?aac|aac|he|mp3|opus)\s*)?(\d{2,3})(?:\s*kbps)?""")
+        private val LossyCodecs = setOf("AAC", "HE-AAC", "OPUS", "MP3", "VORBIS", "E-AC-3", "AC-3", "E-AC-3 JOC", "DOLBY ATMOS")
         // the choice every module names its stream quality with, and the option data saver steps down to
         const val QualityChoice = "quality"
         private const val SaverOption = "high"
