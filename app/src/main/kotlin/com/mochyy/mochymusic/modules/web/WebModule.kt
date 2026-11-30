@@ -8,6 +8,7 @@ import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.CatalogTrack
 import com.mochyy.mochymusic.module.DiagnosticStep
 import com.mochyy.mochymusic.module.HttpRequest
+import com.mochyy.mochymusic.module.HttpResponse
 import com.mochyy.mochymusic.module.LookModule
 import com.mochyy.mochymusic.module.LyricsModule
 import com.mochyy.mochymusic.module.MatchedTrack
@@ -29,11 +30,13 @@ import com.mochyy.mochymusic.module.TrackMatcher
 import com.mochyy.mochymusic.module.TrackMetadata
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.modules.DeviceDecoders
+import com.mochyy.mochymusic.modules.WebModuleHost
 import com.mochyy.mochymusic.modules.skin.ModuleSkin
 import com.mochyy.mochymusic.modules.skin.SkinGlass
 import com.mochyy.mochymusic.modules.skin.SkinParser
 import com.mochyy.mochymusic.modules.skin.SkinSource
 import com.mochyy.mochymusic.modules.skin.appliedLook
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -179,6 +182,16 @@ internal class WebModule(
     internal fun wantsPlayableAtmos(picks: Map<String, String>): Boolean =
         picks[ChoiceMix] == OptionAtmos && DeviceDecoders.canPlay(AtmosCodec)
 
+    private suspend fun request(path: String): HttpResponse? = try {
+        val request = HttpRequest("$base/$path", headers = headers)
+        val webHost = host as? WebModuleHost
+        if (webHost != null) webHost.request(request) else host.http(request)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     override suspend fun resolve(track: TrackQuery, picks: Map<String, String>): ResolveResult = diagnose(track, picks) {}
 
     override suspend fun diagnose(track: TrackQuery, picks: Map<String, String>, report: (DiagnosticStep) -> Unit): ResolveResult {
@@ -197,7 +210,7 @@ internal class WebModule(
         report(DiagnosticStep("Find the song", null, "Searching ${info.name}…"))
         val found = matches[key] ?: run {
             val query = "${track.artists.firstOrNull().orEmpty()} ${TrackMatcher.core(track.title)}".trim()
-            val response = runCatching { host.http(HttpRequest("$base/search?q=${enc(query)}&${paramsFor(tier, atmos)}", headers = headers)) }.getOrElse {
+            val response = request("search?q=${enc(query)}&${paramsFor(tier, atmos)}") ?: run {
                 report(DiagnosticStep("Find the song", false, "$siteName didn't answer"))
                 markUnreachable("$siteName didn't answer")
                 return ResolveResult.Unavailable("$siteName didn't answer")
@@ -326,7 +339,7 @@ internal class WebModule(
         }
     }
 
-    private fun streamFor(track: CatalogTrack, tier: String, atmos: Boolean): SourceStream? {
+    private suspend fun streamFor(track: CatalogTrack, tier: String, atmos: Boolean): SourceStream? {
         val rowIsAtmos = track.id in atmosRows
         val key = "$tier|$atmos|${track.id}"
         directStreams[key]?.let { direct ->
@@ -335,7 +348,7 @@ internal class WebModule(
             }
             directStreams.remove(key, direct)
         }
-        val response = runCatching { host.http(HttpRequest("$base/stream/${enc(track.id)}?${paramsFor(tier, atmos)}", headers = headers)) }.getOrNull()
+        val response = request("stream/${enc(track.id)}?${paramsFor(tier, atmos)}")
         if (response == null || !response.ok) return null
         val answer = runCatching { json.parseToJsonElement(response.text) as? JsonObject }.getOrNull() ?: return null
         // a locked stream would need keys mochy doesn't have
