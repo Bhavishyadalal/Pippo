@@ -2811,6 +2811,9 @@ class MusicService :
                     return@launch
                 }
                 if (generation != queueGeneration || player.mediaItemCount == 0) return@launch
+                // A playlist page already advanced its continuation. Keep that page, but discard
+                // speculative Autoplay recommendations if the user went offline during the lookup.
+                if (fromInfinite && dataStore.get(OfflineModeKey, false)) return@launch
                 if (fromInfinite && (autoplayRequest != autoplayGeneration ||
                         !isInfiniteQueueEnabled() || player.repeatMode != REPEAT_MODE_OFF)
                 ) {

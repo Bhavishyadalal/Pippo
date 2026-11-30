@@ -167,8 +167,15 @@ class LibraryImportViewModel @Inject constructor(
     /** Stops every download that hasn't finished. The ones already done stay in the library. */
     fun cancelAllDownloads() {
         val running = downloads.value.items.filter { it.state == TransferState.Waiting || it.state == TransferState.Running }
-        running.forEach { item ->
-            DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, item.key, false)
+        if (running.isEmpty()) return
+        try {
+            running.forEach { item ->
+                DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, item.key, false)
+            }
+        } catch (error: IllegalStateException) {
+            Timber.w(error, "Couldn't send download cancellation")
+            TopToaster.show(context.getString(R.string.lib_action_failed), iconRes = R.drawable.library_music)
+            return
         }
         TopToaster.show(
             if (running.size == 1) "Cancelled 1 download" else "Cancelled ${running.size} downloads",
@@ -214,7 +221,14 @@ class LibraryImportViewModel @Inject constructor(
 
     private fun report(action: suspend () -> String) {
         viewModelScope.launch {
-            val message = action()
+            val message = try {
+                action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Timber.w(error, "Library action failed")
+                context.getString(R.string.lib_action_failed)
+            }
             TopToaster.show(message, iconRes = R.drawable.library_music)
         }
     }
