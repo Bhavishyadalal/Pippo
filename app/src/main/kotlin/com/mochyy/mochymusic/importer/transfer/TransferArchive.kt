@@ -36,6 +36,7 @@ import com.mochyy.mochymusic.constants.LibreFmUsernameKey
 import com.mochyy.mochymusic.constants.MonochromePlaybackApiTokenKey
 import com.mochyy.mochymusic.constants.TurnstileBypassTokenKey
 import com.mochyy.mochymusic.constants.VisitorDataKey
+import com.mochyy.mochymusic.utils.SecretPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -76,7 +77,7 @@ internal object TransferArchive {
         LastFMSessionKey, LastFMUsernameKey, EnableLastFMScrobblingKey,
         LibreFmSessionKey, LibreFmUsernameKey, EnableLibreFmScrobblingKey,
         MonochromePlaybackApiTokenKey, TurnstileBypassTokenKey,
-    ).map { it.name }.toSet()
+    ).map { it.name }.toSet() + SecretPreferences.SecretKeys.map { it.name }
 
     // top-level things in the files folder that stay behind: the streaming cache, settings (sent as json),
     // caches, crash notes, the saved queue (java objects tied to class names) and folder picks android won't hand over
