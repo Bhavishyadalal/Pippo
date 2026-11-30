@@ -12,7 +12,9 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.utils.NotRecommended
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class YouTubeQueue(
@@ -26,6 +28,7 @@ class YouTubeQueue(
 
     private var continuation: String? = null
     private var failedPageLoads = 0
+    private val consumedContinuations = mutableSetOf<String>()
 
     override suspend fun getInitialStatus(): Queue.Status {
         return withContext(IO) {
@@ -46,11 +49,13 @@ class YouTubeQueue(
                         }
                     }
 
+                    val items = nextResult.items.map { it.toMediaItem() }
+                    currentCoroutineContext().ensureActive()
+                    val requestedId = preloadItem?.id ?: endpoint.videoId
                     endpoint = nextResult.endpoint
+                    consumedContinuations.clear()
                     continuation = nextResult.continuation
                     failedPageLoads = 0
-                    val items = nextResult.items.map { it.toMediaItem() }
-                    val requestedId = preloadItem?.id ?: endpoint.videoId
                     var index = nextResult.currentIndexFor(requestedId)
                     if (isMix && preloadItem != null && items.getOrNull(index)?.mediaId != preloadItem.id) {
                         val preloadIndex = items.indexOfFirst { it.mediaId == preloadItem.id }
@@ -68,7 +73,10 @@ class YouTubeQueue(
                     )
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: OfflineModeException) {
+                    throw e
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastException = e
                     radioEndpoint()?.let { endpoint = it }
                     if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
@@ -88,10 +96,12 @@ class YouTubeQueue(
             for (attempt in 0..MAX_RETRIES) {
                 try {
                     val nextResult = YouTube.next(endpoint, currentContinuation).getOrThrow()
-                    endpoint = nextResult.endpoint
-                    continuation = nextResult.continuation?.takeUnless { it == currentContinuation }
-                    failedPageLoads = 0
                     val items = nextResult.items.map { it.toMediaItem() }
+                    currentCoroutineContext().ensureActive()
+                    endpoint = nextResult.endpoint
+                    consumedContinuations.add(currentContinuation)
+                    continuation = nextResult.continuation?.takeUnless { it in consumedContinuations }
+                    failedPageLoads = 0
                     return@withContext if (isMix) items.filter { it.mediaId !in NotRecommended } else items
                 } catch (e: CancellationException) {
                     throw e
@@ -99,6 +109,7 @@ class YouTubeQueue(
                     // Leave the continuation and its failure budget intact when the user goes offline.
                     throw e
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastException = e
                     if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
                 }

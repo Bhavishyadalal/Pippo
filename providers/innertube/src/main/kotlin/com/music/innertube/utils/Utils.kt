@@ -3,10 +3,12 @@ package com.music.innertube.utils
 import com.music.innertube.YouTube
 import com.music.innertube.pages.LibraryPage
 import com.music.innertube.pages.PlaylistPage
+import java.io.IOException
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 
 @JvmName("completedLibrary")
-suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> = runCatching {
+suspend fun Result<PlaylistPage>.completed(requireComplete: Boolean = false): Result<PlaylistPage> = runCatching {
     val page = getOrThrow()
     val songs = page.songs.toMutableList()
     var continuation = page.songsContinuation
@@ -22,7 +24,11 @@ suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> = runCatching
         seenContinuations.add(continuation)
         requestCount++
 
-        val continuationPage = YouTube.playlistContinuation(continuation).getOrNull() ?: break
+        val response = YouTube.playlistContinuation(continuation)
+        val failure = response.exceptionOrNull()
+        if (failure != null && (failure is CancellationException || requireComplete)) throw failure
+        val continuationPage = response.getOrNull() ?: break
+        continuation = continuationPage.continuation
 
         if (continuationPage.songs.isEmpty()) {
             consecutiveEmptyResponses++
@@ -31,9 +37,8 @@ suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> = runCatching
             consecutiveEmptyResponses = 0
             songs += continuationPage.songs
         }
-
-        continuation = continuationPage.continuation
     }
+    if (requireComplete && continuation != null) throw IOException("The playlist returned an incomplete list")
     PlaylistPage(
         playlist = page.playlist,
         songs = songs,
@@ -43,7 +48,7 @@ suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> = runCatching
 }
 
 @JvmName("completedPlaylist")
-suspend fun Result<LibraryPage>.completed(): Result<LibraryPage> = runCatching {
+suspend fun Result<LibraryPage>.completed(requireComplete: Boolean = false): Result<LibraryPage> = runCatching {
     val page = getOrThrow()
     val items = page.items.toMutableList()
     var continuation = page.continuation
@@ -59,7 +64,11 @@ suspend fun Result<LibraryPage>.completed(): Result<LibraryPage> = runCatching {
         seenContinuations.add(continuation)
         requestCount++
 
-        val continuationPage = YouTube.libraryContinuation(continuation).getOrNull() ?: break
+        val response = YouTube.libraryContinuation(continuation)
+        val failure = response.exceptionOrNull()
+        if (failure != null && (failure is CancellationException || requireComplete)) throw failure
+        val continuationPage = response.getOrNull() ?: break
+        continuation = continuationPage.continuation
 
         if (continuationPage.items.isEmpty()) {
             consecutiveEmptyResponses++
@@ -68,9 +77,8 @@ suspend fun Result<LibraryPage>.completed(): Result<LibraryPage> = runCatching {
             consecutiveEmptyResponses = 0
             items += continuationPage.items
         }
-
-        continuation = continuationPage.continuation
     }
+    if (requireComplete && continuation != null) throw IOException("The library returned an incomplete list")
     LibraryPage(
         items = items,
         continuation = null

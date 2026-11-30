@@ -10,7 +10,9 @@ import com.mochyy.mochymusic.extensions.toMediaItem
 import com.mochyy.mochymusic.models.MediaMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class YouTubePlaylistQueue(
@@ -23,10 +25,14 @@ class YouTubePlaylistQueue(
 ) : Queue {
     private var continuation: String? = initialContinuation
     private var failedPageLoads = 0
+    private val consumedContinuations = mutableSetOf<String>()
 
     override suspend fun getInitialStatus(): Queue.Status {
         return withContext(IO) {
             if (initialSongs.isNotEmpty()) {
+                consumedContinuations.clear()
+                failedPageLoads = 0
+                continuation = initialContinuation
                 Queue.Status(
                     title = playlistTitle,
                     items = initialSongs.map { it.toMediaItem() },
@@ -34,10 +40,14 @@ class YouTubePlaylistQueue(
                 )
             } else {
                 val playlistPage = YouTube.playlist(playlistId).getOrThrow()
+                val items = playlistPage.songs.map { it.toMediaItem() }
+                currentCoroutineContext().ensureActive()
+                consumedContinuations.clear()
+                failedPageLoads = 0
                 continuation = playlistPage.songsContinuation
                 Queue.Status(
                     title = playlistPage.playlist.title,
-                    items = playlistPage.songs.map { it.toMediaItem() },
+                    items = items,
                     mediaItemIndex = startIndex,
                 )
             }
@@ -54,15 +64,19 @@ class YouTubePlaylistQueue(
             for (attempt in 0..MAX_RETRIES) {
                 try {
                     val continuationPage = YouTube.playlistContinuation(currentContinuation).getOrThrow()
-                    continuation = continuationPage.continuation?.takeUnless { it == currentContinuation }
+                    val items = continuationPage.songs.map { it.toMediaItem() }
+                    currentCoroutineContext().ensureActive()
+                    consumedContinuations.add(currentContinuation)
+                    continuation = continuationPage.continuation?.takeUnless { it in consumedContinuations }
                     failedPageLoads = 0
-                    return@withContext continuationPage.songs.map { it.toMediaItem() }
+                    return@withContext items
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: OfflineModeException) {
                     // Leave the continuation and its failure budget intact when the user goes offline.
                     throw e
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastException = e
                     if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
                 }

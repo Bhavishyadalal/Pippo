@@ -663,25 +663,11 @@ object YouTube {
             .mapNotNull { content: MusicShelfRenderer.Content -> content.musicResponsiveListItemRenderer }
             .mapNotNull { renderer -> PlaylistPage.fromMusicResponsiveListItemRenderer(renderer) }
 
-        val nextContinuation = if (songs.isEmpty()) null else {
-            response.continuationContents
-                ?.sectionListContinuation
-                ?.continuations
-                ?.getContinuation()
-                ?: response.continuationContents
-                    ?.musicPlaylistShelfContinuation
-                    ?.continuations
-                    ?.getContinuation()
-                ?: response.continuationContents
-                    ?.musicShelfContinuation
-                    ?.continuations
-                    ?.getContinuation()
-                ?: response.onResponseReceivedActions
-                    ?.firstOrNull()
-                    ?.appendContinuationItemsAction
-                    ?.continuationItems
-                    ?.getContinuation()
-        }
+        val nextContinuation = response.continuationContents
+            ?.sectionListContinuation?.continuations?.getContinuation()
+            ?: response.continuationContents?.musicPlaylistShelfContinuation?.continuations?.getContinuation()
+            ?: response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
+            ?: allContents.getContinuation()
 
         PlaylistContinuationPage(
             songs = songs,
