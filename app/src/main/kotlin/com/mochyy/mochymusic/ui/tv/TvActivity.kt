@@ -103,7 +103,13 @@ class TvActivity : ComponentActivity() {
 
     // a profile on another library than the one open means starting over into it; otherwise it opens right away
     private fun openProfile(profile: TvProfile): Boolean {
-        TvProfiles.setActive(this, profile.id)
+        if (!TvProfiles.setActive(this, profile.id)) {
+            android.widget.Toast.makeText(
+                this, com.mochyy.mochymusic.R.string.tv_profile_save_failed, android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return false
+        }
+        phoneSync.pause()
         if (TvProfiles.needsRestartFor(profile.id)) {
             TvProfiles.markPickedBeforeRestart(this)
             restartInto(this)

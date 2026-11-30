@@ -5418,6 +5418,8 @@ class MusicService :
                     1L shl attempt,
                     TimeUnit.SECONDS,
                 )
+            } else {
+                Timber.tag(TAG).w("Queue dismissal is still pending after storage retries")
             }
         }
     }
@@ -5482,6 +5484,9 @@ class MusicService :
     override fun onBind(intent: Intent?) = super.onBind(intent) ?: binder
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (dismissalPending && playerInitialized.value && dataStore.get(PersistentQueueKey, true)) {
+            saveQueueToDisk()
+        }
         if (dataStore.get(StopPlaybackOnTaskRemovedKey, false)) {
             player.stop()
             stopSelf()

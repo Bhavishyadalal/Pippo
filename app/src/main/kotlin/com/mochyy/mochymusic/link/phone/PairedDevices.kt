@@ -108,6 +108,13 @@ internal object PairedDeviceStore {
         return prefs.edit().putString(ListKey, array.toString()).commit()
     }
 
+    fun deviceIds(prefs: SharedPreferences): Set<String>? {
+        val records = runCatching { JSONArray(prefs.getString(ListKey, null) ?: "[]") }.getOrNull() ?: return null
+        return (0 until records.length()).mapNotNull { index ->
+            records.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }
+        }.toSet()
+    }
+
     fun hasAny(prefs: SharedPreferences): Boolean {
         val saved = prefs.getString(ListKey, null)
         return !saved.isNullOrBlank() && saved != "[]"
