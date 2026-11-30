@@ -28,16 +28,20 @@
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
 - **Published APKs** are listed in [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases).
-- **0.1.6 source** is on [stable-0.1.6](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.6). The development branch displays version `0.1.6-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.6)
+- **0.1.7 source** is on [stable-0.1.7](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.7). The beta branch displays version `0.1.7-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.7)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
-## What changed in 0.1.6
+## What changed in 0.1.7
 
-- Audio Lab puts streaming priority first and shows each provider's preferred tier. Hold and drag a handle to reorder providers. Streaming and downloads have separate orders.
-- Playback checks eligible providers in parallel. It gives preferred sources time to respond, considers the reported audio quality, and uses a ready fallback when a preferred source is slow. Web modules can try standard lossless when Hi-Res is unavailable or unsupported.
-- About App uses full-screen animated credits with Skip, Replay, and in-app access to the license. [Download the offline preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.6/docs/previews/Pippo-About-App.html)
+- Large player covers prefer 1200 px and can fall back to 768 px on supported hosts. Artwork prefetch waits for five seconds of buffered audio and covers just the next song.
+- Playback cancels unused web-module requests and can start a ready fallback sooner when a higher-quality stream is unlikely.
+- Queue restoration uses a single snapshot. Dismissed queues retry failed saves, and playback checkpoints apply only to their matching snapshot.
+- Phone and TV pairing recover from temporary credential storage failures, and delayed sync responses are checked against the current pairing.
+- Downloads verify their target folder, and WebM export reads cache spans one at a time.
 
 Earlier releases are listed in the [source archive index](source%20code/README.md).
+
+[Download the offline About App preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.7/docs/previews/Pippo-About-App.html).
 
 ## Project
 
