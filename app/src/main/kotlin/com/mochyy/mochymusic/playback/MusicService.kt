@@ -1621,17 +1621,29 @@ class MusicService :
             scope.launch {
                 val (restoredQueue, restoredAutomix, restoredVolume) = withContext(Dispatchers.IO) {
                     synchronized(queueFileLock) {
-                        val state = readQueueFile<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
-                        val queue = readQueueFile<PersistQueue>(PERSISTENT_QUEUE_FILE)
-                            ?.takeIf { it.items.isNotEmpty() }?.let { saved ->
-                                val index = saved.mediaItemIndex.coerceIn(saved.items.indices)
-                                val resume = state?.takeIf { it.currentMediaItemIndex == index && it.currentPosition >= 0L }
-                                runCatching {
-                                    saved.copy(mediaItemIndex = index, position = resume?.currentPosition ?: saved.position)
-                                        .toQueue().withRestoredManualSongs()
-                                }.onFailure { Timber.tag(TAG).w(it, "Failed to restore persisted queue") }.getOrNull()
-                            }
-                        val automix = readQueueFile<PersistQueue>(PERSISTENT_AUTOMIX_FILE)?.let { saved ->
+                        val snapshot = readQueueFile<QueueDiskSnapshot>(QueueSnapshotFile)
+                        val readLegacy = snapshot == null && !filesDir.resolve(QueueSnapshotFile).exists()
+                        val checkpoint = snapshot?.let {
+                            readQueueFile<QueuePositionCheckpoint>(QueueCheckpointFile)
+                                ?.takeIf { checkpoint -> checkpoint.snapshotId == it.id }
+                        }
+                        val state = if (readLegacy) readQueueFile<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
+                        else checkpoint?.state ?: snapshot?.state
+                        val manual = if (readLegacy) readQueueFile<IntArray>(PERSISTENT_MANUAL_QUEUE_FILE)
+                        else snapshot?.manualIndices
+                        val savedQueue = if (readLegacy) readQueueFile<PersistQueue>(PERSISTENT_QUEUE_FILE)
+                        else snapshot?.queue
+                        val queue = savedQueue?.takeIf { it.items.isNotEmpty() }?.let { saved ->
+                            val index = saved.mediaItemIndex.coerceIn(saved.items.indices)
+                            val resume = state?.takeIf { it.currentMediaItemIndex == index && it.currentPosition >= 0L }
+                            runCatching {
+                                saved.copy(mediaItemIndex = index, position = resume?.currentPosition ?: saved.position)
+                                    .toQueue().withRestoredManualSongs(manual)
+                            }.onFailure { Timber.tag(TAG).w(it, "Failed to restore persisted queue") }.getOrNull()
+                        }
+                        val savedAutomix = if (readLegacy) readQueueFile<PersistQueue>(PERSISTENT_AUTOMIX_FILE)
+                        else snapshot?.automix
+                        val automix = savedAutomix?.let { saved ->
                             runCatching { saved.items.map { it.toMediaItem() } }
                                 .onFailure { Timber.tag(TAG).w(it, "Failed to restore automix queue") }.getOrNull()
                         }
@@ -2018,9 +2030,9 @@ class MusicService :
     }
 
     /** Marks the songs the user had queued by hand when the queue was saved, so a restart doesn't turn them into ordinary ones. */
-    private fun Queue.withRestoredManualSongs(): Queue {
+    private fun Queue.withRestoredManualSongs(indices: IntArray?): Queue {
         if (this !is ListQueue) return this
-        val manual = readQueueFile<IntArray>(PERSISTENT_MANUAL_QUEUE_FILE)?.toSet().orEmpty()
+        val manual = indices?.toSet().orEmpty()
         if (manual.isEmpty()) return this
         return ListQueue(
             title = title,
@@ -2042,18 +2054,20 @@ class MusicService :
     }
 
     private fun writeQueueFile(name: String, value: Serializable): Boolean {
-        val file = androidx.core.util.AtomicFile(filesDir.resolve(name))
         return runCatching {
-            val stream = file.startWrite()
+            val target = filesDir.resolve(name)
+            val staged = filesDir.resolve("$name.tmp")
             try {
-                ObjectOutputStream(stream).apply {
-                    writeObject(value)
-                    flush()
+                java.io.FileOutputStream(staged).use { stream ->
+                    ObjectOutputStream(stream).use { output ->
+                        output.writeObject(value)
+                        output.flush()
+                        stream.fd.sync()
+                    }
                 }
-                file.finishWrite(stream)
-            } catch (e: Exception) {
-                file.failWrite(stream)
-                throw e
+                android.system.Os.rename(staged.path, target.path)
+            } finally {
+                staged.delete()
             }
         }.onFailure { Timber.tag(TAG).e(it, "Failed to save %s", name) }.isSuccess
     }
@@ -5229,8 +5243,26 @@ class MusicService :
 
     private val queueSavePlaying = MutableStateFlow(false)
     private var queueEditSaveJob: Job? = null
+    @androidx.annotation.Keep
+    private data class QueueDiskSnapshot(
+        val id: String,
+        val queue: PersistQueue,
+        val manualIndices: IntArray,
+        val automix: PersistQueue,
+        val state: PersistPlayerState,
+    ) : Serializable {
+        private companion object { const val serialVersionUID = 1L }
+    }
+
+    @androidx.annotation.Keep
+    private data class QueuePositionCheckpoint(val snapshotId: String, val state: PersistPlayerState) : Serializable {
+        private companion object { const val serialVersionUID = 1L }
+    }
+
+    private data class CommittedQueueSave(val key: Int, val position: Long, val snapshotId: String)
+
     // Only the serialized disk writer may acknowledge a persisted snapshot.
-    @Volatile private var committedQueueSave: Pair<Int, Long>? = null
+    @Volatile private var committedQueueSave: CommittedQueueSave? = null
     private var savedQueueIndex = 0
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -5252,8 +5284,7 @@ class MusicService :
         for (i in 0 until player.mediaItemCount) {
             val item = player.getMediaItemAt(i)
             key = 31 * key + item.mediaId.hashCode()
-            if (item.isManualQueued) key = 31 * key + 1
-            if (item.isAutoplay) key = 31 * key + 2
+            key = 31 * key + (if (item.isManualQueued) 1 else 0) + (if (item.isAutoplay) 2 else 0)
         }
         automixItems.value.forEach { key = 31 * key + it.mediaId.hashCode() }
         return key
@@ -5274,9 +5305,9 @@ class MusicService :
         val key = queueKey()
         val position = if (player.mediaItemCount == 0) 0L else player.currentPosition
         val committed = committedQueueSave
-        val queueChanged = key != committed?.first
+        val queueChanged = key != committed?.key
         if (onlyChanges && committed != null && !queueChanged &&
-            kotlin.math.abs(position - committed.second) < PositionSaveStepMs
+            kotlin.math.abs(position - committed.position) < PositionSaveStepMs
         ) return
         // A timed save with only the place moved writes the small player state, not the whole queue again.
         val writeQueue = !onlyChanges || queueChanged
@@ -5305,8 +5336,7 @@ class MusicService :
                 )
             }
 
-            // which of those songs the user queued by hand: they keep their place ahead of the rest after a restart
-            // (a separate file, so the saved queue's own format stays readable by older saves)
+            // Keep manual markers tied to the filtered queue that they index.
             val manualIndices = savedItems
                 ?.mapIndexedNotNull { i, item -> if (item.isManualQueued) i else null }
                 ?.toIntArray()
@@ -5333,17 +5363,20 @@ class MusicService :
                 playbackState = player.playbackState
             )
 
-            // Serialize snapshots in production order. Atomic writes preserve the last complete
-            // file if Android kills the process mid-save, including during service destruction.
             queueFileWriter.execute {
                 synchronized(queueFileLock) {
-                    // A position-only save must not acknowledge a failed/different full snapshot.
-                    if (!writeQueue && committedQueueSave?.first != key) return@synchronized
-                    val queueOk = persistQueue?.let { writeQueueFile(PERSISTENT_QUEUE_FILE, it) } ?: true
-                    val manualOk = manualIndices?.let { writeQueueFile(PERSISTENT_MANUAL_QUEUE_FILE, it) } ?: true
-                    val automixOk = persistAutomix?.let { writeQueueFile(PERSISTENT_AUTOMIX_FILE, it) } ?: true
-                    val stateOk = writeQueueFile(PERSISTENT_PLAYER_STATE_FILE, persistPlayerState)
-                    committedQueueSave = if (queueOk && manualOk && automixOk && stateOk) key to position else null
+                    if (persistQueue != null && manualIndices != null && persistAutomix != null) {
+                        val snapshotId = java.util.UUID.randomUUID().toString()
+                        val snapshot = QueueDiskSnapshot(snapshotId, persistQueue, manualIndices, persistAutomix, persistPlayerState)
+                        committedQueueSave = if (writeQueueFile(QueueSnapshotFile, snapshot)) {
+                            CommittedQueueSave(key, position, snapshotId)
+                        } else null
+                    } else {
+                        val saved = committedQueueSave?.takeIf { it.key == key } ?: return@synchronized
+                        if (writeQueueFile(QueueCheckpointFile, QueuePositionCheckpoint(saved.snapshotId, persistPlayerState))) {
+                            committedQueueSave = saved.copy(position = position)
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -6969,10 +7002,22 @@ class MusicService :
         private const val BufferProgressSampleMs = 1_000L
         private const val ModuleNoBufferProgressMs = 5_000L
         private const val ModuleBufferWaitMs = 12_000L
+        private const val QueueSnapshotFile = "queue_snapshot_v1.data"
+        private const val QueueCheckpointFile = "queue_position_v1.data"
         const val PERSISTENT_QUEUE_FILE = "persistent_queue.data"
         const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
         const val PERSISTENT_MANUAL_QUEUE_FILE = "persistent_manual_queue.data"
         const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
+        internal val QueuePersistenceFiles = setOf(
+            PERSISTENT_QUEUE_FILE,
+            PERSISTENT_AUTOMIX_FILE,
+            PERSISTENT_MANUAL_QUEUE_FILE,
+            PERSISTENT_PLAYER_STATE_FILE,
+            QueueSnapshotFile,
+            QueueCheckpointFile,
+            "$QueueSnapshotFile.tmp",
+            "$QueueCheckpointFile.tmp",
+        )
         const val MAX_CONSECUTIVE_ERR = 5
         // Keep at least this many songs queued after the current one.
         private const val QUEUE_RUNWAY_SIZE = 5
