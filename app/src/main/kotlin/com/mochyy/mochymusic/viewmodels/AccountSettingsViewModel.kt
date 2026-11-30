@@ -15,6 +15,7 @@ import com.mochyy.mochymusic.constants.InnerTubeCookieKey
 import com.mochyy.mochymusic.constants.VisitorDataKey
 import com.mochyy.mochymusic.utils.SyncUtils
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.SecretStorageException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,13 +58,20 @@ class AccountSettingsViewModel @Inject constructor(
         accountChannelHandle: String,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            context.dataStore.edit { settings ->
-                settings[InnerTubeCookieKey] = cookie
-                settings[VisitorDataKey] = visitorData
-                settings[DataSyncIdKey] = dataSyncId
-                settings[AccountNameKey] = accountName
-                settings[AccountEmailKey] = accountEmail
-                settings[AccountChannelHandleKey] = accountChannelHandle
+            try {
+                context.dataStore.edit { settings ->
+                    settings[InnerTubeCookieKey] = cookie
+                    settings[VisitorDataKey] = visitorData
+                    settings[DataSyncIdKey] = dataSyncId
+                    settings[AccountNameKey] = accountName
+                    settings[AccountEmailKey] = accountEmail
+                    settings[AccountChannelHandleKey] = accountChannelHandle
+                }
+            } catch (_: SecretStorageException) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, "Couldn't securely save your login. Please try again.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                return@launch
             }
             withContext(Dispatchers.Main) {
                 val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
