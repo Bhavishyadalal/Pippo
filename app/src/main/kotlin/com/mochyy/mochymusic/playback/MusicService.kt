@@ -2929,7 +2929,7 @@ class MusicService :
                 Timber.tag(TAG).w(e, "Failed to load next infinite queue page")
                 emptyList()
             }.fresh()
-            if (request != autoplayGeneration) return emptyList()
+            if (request != autoplayGeneration || com.mochyy.mochymusic.utils.OfflineMode.isOn) return emptyList()
             if (page.isNotEmpty()) return page
         }
 
@@ -2941,7 +2941,6 @@ class MusicService :
             .firstOrNull { !it.mediaId.startsWith("LOCAL_") && it.mediaId !in usedInfiniteSeeds && it.mediaId !in hidden }
             ?: return emptyList()
         val seed = seedItem.mediaId
-        usedInfiniteSeeds += seed
 
         val radio = YouTubeQueue(WatchEndpoint(videoId = seed, playlistId = "RDAMVM$seed"))
         val radioItems = runCatching { withContext(Dispatchers.IO) { radio.getInitialStatus().items } }
@@ -2949,9 +2948,12 @@ class MusicService :
             .getOrDefault(emptyList())
             .fresh()
         currentCoroutineContext().ensureActive()
-        if (request != autoplayGeneration) return emptyList()
+        if (request != autoplayGeneration || com.mochyy.mochymusic.utils.OfflineMode.isOn) return emptyList()
         infiniteSource = radio
-        if (radioItems.isNotEmpty()) return radioItems
+        if (radioItems.isNotEmpty()) {
+            usedInfiniteSeeds += seed
+            return radioItems
+        }
 
         val relatedItems = runCatching {
             withContext(Dispatchers.IO) {
@@ -2961,8 +2963,11 @@ class MusicService :
             }
         }.getOrDefault(emptyList()).fresh()
         currentCoroutineContext().ensureActive()
-        if (request != autoplayGeneration) return emptyList()
-        if (relatedItems.isNotEmpty()) return relatedItems
+        if (request != autoplayGeneration || com.mochyy.mochymusic.utils.OfflineMode.isOn) return emptyList()
+        if (relatedItems.isNotEmpty()) {
+            usedInfiniteSeeds += seed
+            return relatedItems
+        }
 
         // Last resort, for when YouTube gives a signed-out session neither a radio nor related
         // songs: the seed's artist's own songs.
@@ -2977,7 +2982,8 @@ class MusicService :
             }
         }.getOrDefault(emptyList()).fresh()
         currentCoroutineContext().ensureActive()
-        if (request != autoplayGeneration) return emptyList()
+        if (request != autoplayGeneration || com.mochyy.mochymusic.utils.OfflineMode.isOn) return emptyList()
+        usedInfiniteSeeds += seed
         if (artistItems.isNotEmpty()) return artistItems
 
         // Nothing came back for this seed: keep it out of this round, but let a retry use it again
