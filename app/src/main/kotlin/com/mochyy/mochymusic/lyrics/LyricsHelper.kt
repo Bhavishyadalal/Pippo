@@ -511,27 +511,34 @@ constructor(
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn || !connected) return
 
             val allResult = mutableListOf<LyricsResult>()
+            var complete = true
             for (provider in providers) {
                 currentCoroutineContext().ensureActive()
                 try {
-                    provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
-                        synchronized(searchLock) {
-                            if (currentLyricsJob === owner && owner?.isActive != false) {
-                                val result = LyricsResult(provider.name, lyrics)
-                                allResult += result
-                                callback(result)
+                    val finished = withTimeoutOrNull(ProviderTimeoutMs) {
+                        val providerJob = currentCoroutineContext()[Job]
+                        provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
+                            synchronized(searchLock) {
+                                if (currentLyricsJob === owner && owner?.isActive != false && providerJob?.isActive == true) {
+                                    val result = LyricsResult(provider.name, lyrics)
+                                    allResult += result
+                                    callback(result)
+                                }
                             }
                         }
+                        true
                     }
+                    if (finished != true) complete = false
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
+                    complete = false
                     reportException(error)
                 }
             }
             currentCoroutineContext().ensureActive()
             synchronized(searchLock) {
-                if (currentLyricsJob === owner && allResult.isNotEmpty()) cache.put(cacheKey, allResult.toList())
+                if (complete && currentLyricsJob === owner && allResult.isNotEmpty()) cache.put(cacheKey, allResult.toList())
             }
         } finally {
             synchronized(searchLock) {

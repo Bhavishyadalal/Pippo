@@ -48,6 +48,7 @@ class UpdateDownloadWorker(context: Context, workerParams: WorkerParameters) :
                 throw IOException(context.getString(R.string.server_error, http.responseCode))
             }
             val expected = http.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+            if (expected > MaxUpdateBytes) throw IOException("Update exceeds download limit")
             val root = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: throw IOException("Update storage is unavailable")
             val dir = File(root, "mochy_updates")
@@ -66,6 +67,7 @@ class UpdateDownloadWorker(context: Context, workerParams: WorkerParameters) :
                         if (count < 0) break
                         if (count == 0) continue
                         bytes += count
+                        if (bytes > MaxUpdateBytes) throw IOException("Update exceeds download limit")
                         if (expected >= 0 && bytes > expected) throw IOException("Update exceeded declared length")
                         output.write(buffer, 0, count)
                         if (expected > 0) {
@@ -86,24 +88,28 @@ class UpdateDownloadWorker(context: Context, workerParams: WorkerParameters) :
                 extracted = apk
                 var found = false
                 ZipInputStream(temp.inputStream().buffered()).use { zip ->
+                    val buffer = ByteArray(64 * 1024)
+                    var expanded = 0L
+                    var entries = 0
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         if (isStopped) throw CancellationException("Update stopped")
                         val entry = zip.nextEntry ?: break
-                        if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
-                            apk.outputStream().buffered().use { output ->
-                                val buffer = ByteArray(64 * 1024)
-                                var total = 0L
-                                while (true) {
-                                    currentCoroutineContext().ensureActive()
-                                    if (isStopped) throw CancellationException("Update stopped")
-                                    val count = zip.read(buffer)
-                                    if (count < 0) break
-                                    total += count
-                                    if (total > 1024L * 1024 * 1024) throw IOException("APK exceeds extraction limit")
-                                    output.write(buffer, 0, count)
-                                }
+                        if (++entries > MaxArchiveEntries) throw IOException("Too many update archive entries")
+                        val isApk = !entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)
+                        val output = if (isApk) apk.outputStream().buffered() else null
+                        output.use { file ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                if (isStopped) throw CancellationException("Update stopped")
+                                val count = zip.read(buffer)
+                                if (count < 0) break
+                                expanded += count
+                                if (expanded > MaxUpdateBytes) throw IOException("Update archive exceeds extraction limit")
+                                file?.write(buffer, 0, count)
                             }
+                        }
+                        if (isApk) {
                             found = true
                             break
                         }
@@ -144,5 +150,9 @@ class UpdateDownloadWorker(context: Context, workerParams: WorkerParameters) :
             extracted?.delete()
             if (!success) published?.delete()
         }
+    }
+    private companion object {
+        const val MaxUpdateBytes = 1024L * 1024 * 1024
+        const val MaxArchiveEntries = 4096
     }
 }

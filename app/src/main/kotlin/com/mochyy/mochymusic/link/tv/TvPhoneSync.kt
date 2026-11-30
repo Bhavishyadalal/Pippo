@@ -116,11 +116,13 @@ class TvPhoneSync @Inject constructor(
     // says goodbye to the phone when it's around, then keeps the library on the tv as the profile's own
     fun unlink() {
         val profile = TvProfiles.active() ?: return
-        val phone = profile.phone ?: return
+        if (!TvProfiles.update(context, profile.id, unlinkPhone = true) { it.copy(phone = null) }) return
+        val phone = profile.phone
         pause()
         scope.launch {
-            runCatching { LinkWire.postJson("${LinkWire.baseUrl(phone.host, phone.port)}/unlink", credentials(phone), "{}").close() }
-            TvProfiles.update(context, profile.id) { it.copy(phone = null) }
+            if (phone != null) {
+                runCatching { LinkWire.postJson("${LinkWire.baseUrl(phone.host, phone.port)}/unlink", credentials(phone), "{}").close() }
+            }
             PhoneFiles.clear()
             _state.value = PhoneSyncState()
         }
@@ -161,15 +163,16 @@ class TvPhoneSync @Inject constructor(
 
     // the phone at its last address, or wherever nsd says it went; null when it's away
     private suspend fun reach(profileId: String, phone: LinkedPhone): JSONObject? {
-        hello(phone)?.let { return it }
+        hello(profileId, phone)?.let { return it }
+        if (TvProfiles.active()?.id != profileId || TvProfiles.byId(profileId)?.phone == null) return null
         val found = withTimeoutOrNull(LookForMs) {
             discoverPeers(context, LinkWire.PhoneServiceType).first { peers -> peers.any { it.id == phone.id } }
                 .first { it.id == phone.id }
         }
         if (found != null) {
             val moved = phone.copy(host = found.host, port = found.port)
-            TvProfiles.update(context, profileId) { it.copy(phone = moved) }
-            hello(moved)?.let { return it }
+            if (!TvProfiles.update(context, profileId, expectedPhone = phone) { it.copy(phone = moved) }) return null
+            hello(profileId, moved)?.let { return it }
         }
         if (_state.value.phase != PhoneSyncState.Phase.Unlinked) {
             PhoneFiles.lost()
@@ -178,16 +181,21 @@ class TvPhoneSync @Inject constructor(
         return null
     }
 
-    private fun hello(phone: LinkedPhone): JSONObject? {
+    private fun hello(profileId: String, phone: LinkedPhone): JSONObject? {
         val base = LinkWire.baseUrl(phone.host, phone.port)
         return try {
             // the tv says where its remote control listens, so the phone can play things here
             LinkWire.get("$base/hello?tvPort=${TvControl.port}", credentials(phone)).use { response ->
+                if (TvProfiles.active()?.id != profileId) return null
+                val current = TvProfiles.byId(profileId)?.phone ?: return null
+                if (current.id != phone.id || current.key != phone.key) return null
                 when (response.code) {
                     200 -> JSONObject(response.body.string()).also { PhoneFiles.reachedAt(base, credentials(phone)) }
                     401 -> {
                         // the phone unlinked this tv on its side; the library stays here as the profile's own
-                        TvProfiles.active()?.let { profile -> TvProfiles.update(context, profile.id) { it.copy(phone = null) } }
+                        if (!TvProfiles.update(context, profileId, unlinkPhone = true, expectedPhone = phone) { it.copy(phone = null) }) {
+                            return null
+                        }
                         PhoneFiles.clear()
                         _state.update { it.copy(phase = PhoneSyncState.Phase.Unlinked) }
                         pause()

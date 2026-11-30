@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import com.mochyy.mochymusic.utils.reportException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,7 +101,7 @@ constructor(
 
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
-        @Suppress("UNUSED_PARAMETER") lyricsEntity: LyricsEntity?,
+        lyricsEntity: LyricsEntity?,
     ) {
         // Off the main thread. This used to runBlocking a full provider lookup inside a database
         // transaction, and kept the old row deleted - no lyrics on screen - until it finished.
@@ -109,9 +110,13 @@ constructor(
             // replaced and the refetch becomes a no-op.
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata, forceRefresh = true)
             // offline, a refetch would replace the lyrics there are with "not found"
-            if (lyricsWithProvider.provider == com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider) return@launch
-            database.query {
-                upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+            if (lyricsWithProvider.provider == LyricsHelper.NoConnectionProvider ||
+                (lyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND && lyricsEntity != null)
+            ) return@launch
+            database.withTransaction {
+                if (lyrics(mediaMetadata.id).first() == lyricsEntity) {
+                    upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+                }
             }
         }
     }

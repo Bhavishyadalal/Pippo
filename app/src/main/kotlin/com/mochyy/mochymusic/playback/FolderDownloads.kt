@@ -24,7 +24,7 @@ internal class FolderDownloads(private val context: Context) {
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences("folder_download_documents", Context.MODE_PRIVATE)
 
-    data class Saved(val uri: Uri, val length: Long, val extension: String)
+    data class Saved(val uri: Uri, val length: Long, val extension: String, val tree: Uri)
 
     // A storage failure needs user action. Media3 only automatically retries IOExceptions.
     class StorageFailure(cause: Exception) : Exception(cause.message, cause)
@@ -74,7 +74,7 @@ internal class FolderDownloads(private val context: Context) {
         val size = runCatching {
             resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
         }.getOrNull() ?: return null
-        return Saved(uri, doc.length, doc.extension).takeIf { size < 0 || size == doc.length }
+        return Saved(uri, doc.length, doc.extension, doc.tree).takeIf { size < 0 || size == doc.length }
     }
 
     fun hasDocument(id: String): Boolean = prefs.contains(id)
