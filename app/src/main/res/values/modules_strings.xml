@@ -20,7 +20,7 @@
     <string name="modules_looks">Look modules</string>
     <string name="modules_looks_empty">Nothing here yet, add one</string>
     <string name="modules_sources">JS &amp; source modules</string>
-    <string name="modules_swipe_to_delete">Swipe to delete, drag the lines to reorder</string>
+    <string name="modules_swipe_to_delete">Hold a handle to drag, tap to move, or swipe a removable module to delete it.</string>
     <string name="modules_add_more">Add a module</string>
     <string name="module_version">v%1$s</string>
     <string name="module_remove_short">Remove</string>
@@ -118,7 +118,7 @@
     <string name="web_mix_atmos">Atmos</string>
     <string name="web_mix_atmos_detail">The Dolby Atmos mix when the service has one. It isn\'t lossless, and a phone that can\'t decode it gets stereo.</string>
     <string name="quality_provider_footnote">Tap YouTube Music to turn it on or off, or a module to open its page. Drag a handle to change the order: each song plays from the first one that\'s on and has it. Modules you\'ve switched off aren\'t listed here.</string>
-    <string name="quality_provider_automatic_footnote">Pippo gives higher providers first chance and can switch to a ready stream when a provider is slow or returns a lower quality. Data Saver can lower streaming quality.</string>
+    <string name="quality_provider_automatic_footnote">This order is shared with Settings → Modules. Pippo gives higher providers first chance and can switch to a ready stream when a provider is slow or returns a lower quality. Data Saver can lower streaming quality.</string>
     <string name="quality_download_footnote">How songs downloaded from YouTube are saved, from now on. Downloads already made stay as they are.</string>
     <string name="quality_streaming_order">Streaming order</string>
     <string name="quality_reorder_hint">Hold and drag a handle, or tap it to move a provider up or down.</string>
