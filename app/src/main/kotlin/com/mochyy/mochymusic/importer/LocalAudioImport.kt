@@ -25,6 +25,8 @@ import com.mochyy.mochymusic.db.entities.SongAlbumMap
 import com.mochyy.mochymusic.db.entities.SongArtistMap
 import com.mochyy.mochymusic.db.entities.SongEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -208,7 +210,23 @@ suspend fun importSharedAudio(
             if (!directory.mkdirs()) throw IOException("Could not create the imported audio directory")
             File(directory, name).also { file ->
                 val input = resolver.openInputStream(shared) ?: throw IOException("Could not open the shared audio file")
-                input.use { source -> file.outputStream().use { source.copyTo(it) } }
+                input.use { source ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        val budget = (directory.usableSpace - 32L * 1024 * 1024).coerceAtLeast(0L)
+                        var copied = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            if (count.toLong() > budget - copied) throw IOException("Not enough storage to import audio")
+                            output.write(buffer, 0, count)
+                            copied += count
+                        }
+                        if (copied == 0L) throw IOException("The shared audio file is empty")
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
             }
         }
         importLocalAudio(context, database, Uri.fromFile(copy))

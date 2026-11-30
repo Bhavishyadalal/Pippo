@@ -91,8 +91,12 @@ class DownloadExporter @Inject constructor(
     }
 
     internal suspend fun copyCompletedDownload(tree: Uri, mediaId: String) {
-        if (downloadUtil.downloads.value[mediaId]?.state != Download.STATE_COMPLETED) return
-        if (downloadUtil.isFolderDownload(mediaId)) return
+        if (downloadUtil.downloads.value[mediaId]?.state != Download.STATE_COMPLETED) throw IOException("The download is not complete")
+        if (downloadUtil.isFolderDownload(mediaId)) {
+            // Already saved directly to a folder; do not silently report a copy of missing bytes.
+            if (downloadUtil.folderDownload(mediaId) == null) throw IOException("The downloaded file is unavailable")
+            return
+        }
         val song = database.song(mediaId).first() ?: throw IOException("Downloaded song metadata is unavailable")
         val audio = audioOf(mediaId) ?: throw IOException("The download is incomplete")
         val documents = DocumentTree(context.contentResolver, tree)
@@ -304,11 +308,11 @@ class DownloadExporter @Inject constructor(
             if (file.length() != span.length) return null
             file
         }
-        return CachedAudio(files, extensionOf(files.first()))
+        return CachedAudio(files, extensionOf(files.first()) ?: return null)
     }
 
     // read off the file's first bytes rather than the saved format, since a module download can carry any container
-    private fun extensionOf(first: File): String {
+    private fun extensionOf(first: File): String? {
         val head = ByteArray(64)
         val read = runCatching { first.inputStream().use { it.read(head) } }.getOrDefault(0)
         return downloadAudioExtension(head, read)

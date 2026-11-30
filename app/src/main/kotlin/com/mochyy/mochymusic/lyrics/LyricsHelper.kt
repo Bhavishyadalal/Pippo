@@ -15,17 +15,16 @@ import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.reportException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
 
 class LyricsHelper
@@ -51,8 +50,10 @@ constructor(
         return migratedOrder.mapNotNull { LyricsProviderRegistry.getProviderByName(it) }
     }
 
-    private val cache = LruCache<String, List<LyricsResult>>(MAX_CACHE_SIZE)
+    private data class LyricsSearchKey(val mediaId: String, val title: String, val artist: String, val duration: Int, val album: String?, val providers: List<String>)
+    private val cache = LruCache<LyricsSearchKey, List<LyricsResult>>(MAX_CACHE_SIZE)
     private val bestCache = LruCache<String, LyricsWithProvider>(MAX_CACHE_SIZE)
+    private val searchLock = Any()
     private var currentLyricsJob: Job? = null
 
     /**
@@ -482,55 +483,60 @@ constructor(
         album: String? = null,
         callback: (LyricsResult) -> Unit,
     ) {
-        currentLyricsJob?.cancel()
-
-        val cacheKey = "$songArtists-$songTitle".replace(" ", "")
-        cache.get(cacheKey)?.let { results ->
-            results.forEach {
-                callback(it)
-            }
-            return
+        val owner = currentCoroutineContext()[Job]
+        synchronized(searchLock) {
+            if (currentLyricsJob !== owner) currentLyricsJob?.cancel()
+            currentLyricsJob = owner
         }
-
-        // offline mode counts as no network: lyrics already saved for the song still show
-        val isNetworkAvailable = !com.mochyy.mochymusic.utils.OfflineMode.isOn && try {
-            networkConnectivity.isCurrentlyConnected()
-        } catch (e: Exception) {
-
-            true
-        }
-
-        if (!isNetworkAvailable) {
-
-            return
-        }
-
-        val allResult = mutableListOf<LyricsResult>()
-        val providers = resolveLyricsProviders()
-        currentLyricsJob = CoroutineScope(SupervisorJob()).launch {
-            providers.forEach { provider ->
-                if (provider.isEnabled(context)) {
-                    try {
-                        provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
-                            val result = LyricsResult(provider.name, lyrics)
-                            allResult += result
-                            callback(result)
-                        }
-                    } catch (e: Exception) {
-
-                        reportException(e)
-                    }
+        try {
+            val providers = resolveLyricsProviders().filter { it.isEnabled(context) }
+            val cacheKey = LyricsSearchKey(mediaId, songTitle, songArtists, duration, album, providers.map { it.name })
+            fun publish(result: LyricsResult) {
+                synchronized(searchLock) {
+                    if (currentLyricsJob === owner && owner?.isActive != false) callback(result)
                 }
             }
-            cache.put(cacheKey, allResult)
-        }
+            cache.get(cacheKey)?.let { results ->
+                results.forEach(::publish)
+                return
+            }
+            if (com.mochyy.mochymusic.utils.OfflineMode.isOn || !networkConnectivity.isCurrentlyConnected()) return
 
-        currentLyricsJob?.join()
+            val allResult = mutableListOf<LyricsResult>()
+            for (provider in providers) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
+                        synchronized(searchLock) {
+                            if (currentLyricsJob === owner && owner?.isActive != false) {
+                                val result = LyricsResult(provider.name, lyrics)
+                                allResult += result
+                                callback(result)
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    reportException(error)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            synchronized(searchLock) {
+                if (currentLyricsJob === owner && allResult.isNotEmpty()) cache.put(cacheKey, allResult.toList())
+            }
+        } finally {
+            synchronized(searchLock) {
+                if (currentLyricsJob === owner) currentLyricsJob = null
+            }
+        }
     }
 
     fun cancelCurrentLyricsJob() {
-        currentLyricsJob?.cancel()
-        currentLyricsJob = null
+        synchronized(searchLock) {
+            currentLyricsJob?.cancel()
+            currentLyricsJob = null
+        }
     }
 
     companion object {
