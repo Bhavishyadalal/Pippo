@@ -1972,7 +1972,11 @@ class MusicService :
             player.volume = if (isMuted.value) 0f else playerVolume.value
         }
         lastAudioFocusState = AudioManager.AUDIOFOCUS_NONE
-        callWatcher.start()
+        if (!callWatcher.start()) {
+            // If call observation is unavailable, fall back to Android's normal audio focus.
+            mixWithOtherApps = false
+            if (player.playWhenReady) requestAudioFocus()
+        }
     }
 
     private fun stopMixingWithOtherApps() {
@@ -5258,8 +5262,8 @@ class MusicService :
     /** Persist a deliberate dismissal, not a transient empty player during startup/handoff. */
     fun persistDismissedQueue() {
         if (player.mediaItemCount != 0) return
-        // Invalidate a startup restore already reading the old queue.
-        queueGeneration++
+        // Invalidate a startup restore and stop in-flight queue loading before persisting empty.
+        resetQueueRunway()
         queueEditSaveJob?.cancel()
         if (!dataStore.get(PersistentQueueKey, true)) return
         saveQueueToDisk(allowEmpty = true)
