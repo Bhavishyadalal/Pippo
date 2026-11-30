@@ -126,8 +126,8 @@
     <string name="quality_move_provider_up">Move up</string>
     <string name="quality_move_provider_down">Move down</string>
     <string name="quality_download_order">Download order</string>
-    <string name="quality_download_order_youtube">Downloads what the others can\'t</string>
-    <string name="quality_download_order_footnote">Each download comes from the first provider here that has the song as one whole file. Streams that come in pieces, or that need a license, are skipped. YouTube is always here for downloads, even when it\'s off for playing.</string>
+    <string name="quality_download_order_youtube">Available for compatible downloads</string>
+    <string name="quality_download_order_footnote">Automatic downloads use the first provider here that has the song as one whole file. Streams that come in pieces, or that need a license, are skipped. YouTube can download compatible audio even when it\'s off for streaming.</string>
     <string name="module_check_items">Check %1$s</string>
     <string name="module_items_add">Add from a file or a link</string>
     <string name="module_items_add_to">Add to %1$s</string>
