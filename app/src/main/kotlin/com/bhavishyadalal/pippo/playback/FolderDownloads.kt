@@ -143,7 +143,7 @@ internal class FolderDownloads(private val context: Context) {
                 val progress = Downloader.ProgressListener { length, bytes, percent ->
                     // Media3 resets retries when bytes advance. A retry starts at zero, so report
                     // only new progress until it passes the point the previous attempt reached.
-                    if (bytes >= furthestByte || percent == 100f) {
+                    if (bytes > furthestByte || percent == 100f) {
                         furthestByte = bytes
                         progressListener?.onProgress(length, bytes, percent)
                     }
