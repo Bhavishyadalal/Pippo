@@ -76,6 +76,7 @@ import com.bhavishyadalal.pippo.ui.player.PlayerProgressSlider
 import com.bhavishyadalal.pippo.ui.player.PressScaleActionButton
 import com.bhavishyadalal.pippo.ui.player.QueueScreen
 import com.bhavishyadalal.pippo.ui.player.carouselText
+import com.bhavishyadalal.pippo.ui.player.letTouchesThroughWhenHidden
 import com.bhavishyadalal.pippo.ui.player.likeButtonTarget
 import com.bhavishyadalal.pippo.ui.player.rememberTextSlots
 import com.bhavishyadalal.pippo.ui.player.styles.styleSongSwipe
@@ -365,6 +366,7 @@ internal fun FlagshipLandscape(
                                 val p = lyricsProgress()
                                 alpha = p
                                 translationY = (1f - p) * 40.dp.toPx()
+                                letTouchesThroughWhenHidden()
                             },
                     )
                 }
@@ -382,6 +384,7 @@ internal fun FlagshipLandscape(
                                 val p = queueProgress()
                                 alpha = p
                                 translationY = (1f - p) * 40.dp.toPx()
+                                letTouchesThroughWhenHidden()
                             },
                     )
                 }
