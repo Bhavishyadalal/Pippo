@@ -63,7 +63,6 @@ import com.bhavishyadalal.pippo.R
 import com.bhavishyadalal.pippo.constants.DownloadFolderKey
 import com.bhavishyadalal.pippo.constants.DownloadProviderKey
 import com.bhavishyadalal.pippo.constants.DownloadQuality
-import com.bhavishyadalal.pippo.constants.DownloadQualityKey
 import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.ModuleFeature
 import com.bhavishyadalal.pippo.modules.SourceModules
@@ -80,7 +79,6 @@ import com.bhavishyadalal.pippo.ui.screens.audiolab.downloadDetailRes
 import com.bhavishyadalal.pippo.ui.screens.audiolab.downloadTitleRes
 import com.bhavishyadalal.pippo.ui.theme.InterFontFamily
 import com.bhavishyadalal.pippo.ui.theme.PippoColors
-import com.bhavishyadalal.pippo.utils.rememberEnumPreference
 import com.bhavishyadalal.pippo.utils.rememberPreference
 import com.bhavishyadalal.pippo.viewmodels.ModulesViewModel
 import com.bhavishyadalal.pippo.viewmodels.StorageViewModel
@@ -99,7 +97,7 @@ fun DownloadSettingsScreen(
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val (quality, setQuality) = rememberEnumPreference(DownloadQualityKey, DownloadQuality.HIGH)
+    val quality by modules.downloadQuality.collectAsState()
     val (provider, setProvider) = rememberPreference(DownloadProviderKey, "")
     val (folder, setFolder) = rememberPreference(DownloadFolderKey, "")
     val entries by modules.entries.collectAsState()
@@ -196,7 +194,7 @@ fun DownloadSettingsScreen(
         LabCard(padding = 16.dp) {
             DownloadCardHeader(R.drawable.equalizer, stringResource(R.string.download_settings_quality))
             Spacer(Modifier.height(14.dp))
-            DownloadQualityChoices(quality, setQuality)
+            DownloadQualityChoices(quality, modules::setDownloadQuality)
             Spacer(Modifier.height(10.dp))
             DownloadSettingNote(stringResource(R.string.download_settings_quality_note))
         }

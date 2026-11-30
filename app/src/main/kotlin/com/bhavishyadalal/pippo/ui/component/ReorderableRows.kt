@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -45,6 +47,7 @@ internal fun ReorderableRows(
     rowGap: Dp,
     name: (String) -> String,
     onReorder: (List<String>) -> Unit,
+    dragFromHandle: Boolean = false,
     row: @Composable (id: String, index: Int, lifted: Boolean, modifier: Modifier, handle: @Composable () -> Unit) -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -87,45 +90,54 @@ internal fun ReorderableRows(
                         val savedIndex = order.indexOf(id)
                         RowReorderHandle(
                             name = name(id),
-                            drag = Modifier.pointerInput(id, order, slotPx) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        if (dragging == null && latestOrder == order) {
-                                            dragPosition = savedIndex * slotPx
-                                            preview = order
-                                            dragging = id
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        }
-                                    },
-                                    onDrag = { change, amount ->
-                                        if (dragging != id) return@detectDragGesturesAfterLongPress
-                                        change.consume()
-                                        val list = preview ?: return@detectDragGesturesAfterLongPress
-                                        val from = list.indexOf(id)
-                                        dragPosition = (dragPosition + amount.y).coerceIn(0f, list.lastIndex * slotPx)
-                                        val to = (dragPosition / slotPx).roundToInt()
-                                        if (from != to) {
-                                            preview = list.moveRow(from, to)
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        if (dragging == id) {
-                                            val updated = preview
-                                            releasedPosition = dragPosition
-                                            dragging = null
-                                            preview = null
-                                            if (updated != null && updated != order && latestOrder == order) onSave(updated)
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        if (dragging == id) {
-                                            releasedPosition = dragPosition
-                                            dragging = null
-                                            preview = null
-                                        }
-                                    },
-                                )
+                            drag = Modifier.pointerInput(id, order, slotPx, dragFromHandle) {
+                                fun start() {
+                                    if (dragging != null || latestOrder != order) return
+                                    dragPosition = savedIndex * slotPx
+                                    preview = order
+                                    dragging = id
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+
+                                fun drag(change: PointerInputChange, dy: Float) {
+                                    if (dragging != id) return
+                                    change.consume()
+                                    val list = preview ?: return
+                                    val from = list.indexOf(id)
+                                    dragPosition = (dragPosition + dy).coerceIn(0f, list.lastIndex * slotPx)
+                                    val to = (dragPosition / slotPx).roundToInt()
+                                    if (from != to) {
+                                        preview = list.moveRow(from, to)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+
+                                fun finish(save: Boolean) {
+                                    if (dragging != id) return
+                                    val updated = preview
+                                    releasedPosition = dragPosition
+                                    dragging = null
+                                    preview = null
+                                    if (save && updated != null && updated != order && latestOrder == order) {
+                                        onSave(updated)
+                                    }
+                                }
+
+                                if (dragFromHandle) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { start() },
+                                        onDragEnd = { finish(save = true) },
+                                        onDragCancel = { finish(save = false) },
+                                        onVerticalDrag = ::drag,
+                                    )
+                                } else {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { start() },
+                                        onDragEnd = { finish(save = true) },
+                                        onDragCancel = { finish(save = false) },
+                                        onDrag = { change, amount -> drag(change, amount.y) },
+                                    )
+                                }
                             },
                         )
                     }
