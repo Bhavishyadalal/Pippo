@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import timber.log.Timber
 
 /** where a song is playing from right now, for stream info's provider row */
@@ -98,6 +100,8 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
     private val _state = MutableStateFlow<ProviderSwitchState>(ProviderSwitchState.Idle)
     val state: StateFlow<ProviderSwitchState> = _state.asStateFlow()
 
+    // Keep a permit until the provider actually returns, even if it ignores cancellation.
+    private val resolveSlots = Semaphore(2)
     private var job: Job? = null
     private var target: Target? = null
 
@@ -120,7 +124,7 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
                     // the latest tap and the deadline can still take effect.
                     val fetch = serviceScope.async(Dispatchers.IO) {
                         try {
-                            host.resolve(target, providerId, option)
+                            resolveSlots.withPermit { host.resolve(target, providerId, option) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
