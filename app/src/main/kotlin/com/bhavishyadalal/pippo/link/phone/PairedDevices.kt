@@ -4,7 +4,6 @@ package com.bhavishyadalal.pippo.link.phone
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
-import androidx.core.content.edit
 import com.bhavishyadalal.pippo.link.DeviceKind
 import com.bhavishyadalal.pippo.utils.SecretVault
 import org.json.JSONArray
@@ -75,26 +74,45 @@ internal object PairedDeviceStore {
         }
     }
 
-    fun write(prefs: SharedPreferences, list: List<PairedDevice>) {
-        val array = JSONArray(
-            list.map {
-                JSONObject()
-                    .put("id", it.id)
-                    .put("name", it.name)
-                    .put("key", SecretVault.seal(it.key))
-                    .put("kind", it.kind.wire)
-                    .put("pairedAt", it.pairedAt)
-                    .put("lastSeenAt", it.lastSeenAt)
-                    .put("lastSyncAt", it.lastSyncAt)
-                    .put("host", it.host.orEmpty())
-                    .put("port", it.port)
-                    .put("remoteControl", it.remoteControl)
-                    .put("autoControl", it.autoControl)
-                    .put("streamLocal", it.streamLocal)
-                    .put("mirrorLibrary", it.mirrorLibrary)
-            },
-        )
-        prefs.edit { putString(ListKey, array.toString()) }
+    fun write(prefs: SharedPreferences, before: List<PairedDevice>, after: List<PairedDevice>, removedId: String?): Boolean {
+        val records = runCatching { JSONArray(prefs.getString(ListKey, null) ?: "[]") }.getOrNull() ?: return false
+        val removed = before.map { it.id }.toSet() - after.map { it.id }.toSet()
+        val updated = after.map { it.id }.toSet()
+        val existing = (0 until records.length()).mapNotNull { records.optJSONObject(it) }
+        val byId = existing.associateBy { it.optString("id") }
+        val array = JSONArray()
+        // A record missing from the decoded list may still be valid when the vault recovers.
+        existing.filter { record ->
+            val id = record.optString("id")
+            id != removedId && id !in removed && id !in updated
+        }.forEach { array.put(it) }
+
+        for (device in after) {
+            val stored = byId[device.id]?.optString("key").orEmpty()
+            val sealed = SecretVault.sealForLink(device.key, stored) ?: return false
+            array.put(JSONObject()
+                .put("id", device.id)
+                .put("name", device.name)
+                .put("key", sealed)
+                .put("kind", device.kind.wire)
+                .put("pairedAt", device.pairedAt)
+                .put("lastSeenAt", device.lastSeenAt)
+                .put("lastSyncAt", device.lastSyncAt)
+                .put("host", device.host.orEmpty())
+                .put("port", device.port)
+                .put("remoteControl", device.remoteControl)
+                .put("autoControl", device.autoControl)
+                .put("streamLocal", device.streamLocal)
+                .put("mirrorLibrary", device.mirrorLibrary))
+        }
+        return prefs.edit().putString(ListKey, array.toString()).commit()
+    }
+
+    fun deviceIds(prefs: SharedPreferences): Set<String>? {
+        val records = runCatching { JSONArray(prefs.getString(ListKey, null) ?: "[]") }.getOrNull() ?: return null
+        return (0 until records.length()).mapNotNull { index ->
+            records.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }
+        }.toSet()
     }
 
     fun hasAny(prefs: SharedPreferences): Boolean {

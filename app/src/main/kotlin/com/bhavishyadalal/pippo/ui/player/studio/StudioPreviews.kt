@@ -24,13 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.bhavishyadalal.pippo.LocalPlayerConnection
 import com.bhavishyadalal.pippo.constants.DefaultPlayerCoverStyle
 import com.bhavishyadalal.pippo.constants.PlayerBackgroundStyle
@@ -45,6 +40,7 @@ import com.bhavishyadalal.pippo.constants.FlagshipBackgroundStyleKey
 import com.bhavishyadalal.pippo.constants.FlagshipBottomBarStyleKey
 import com.bhavishyadalal.pippo.constants.FlagshipTransportLayout
 import com.bhavishyadalal.pippo.constants.FlagshipTransportLayoutKey
+import com.bhavishyadalal.pippo.ui.player.AdaptiveArtwork
 import com.bhavishyadalal.pippo.ui.player.flagship.AmbientBackdrop
 import com.bhavishyadalal.pippo.ui.player.flagship.FlagshipBottomBar
 import com.bhavishyadalal.pippo.ui.player.flagship.FlagshipTransportRow
@@ -70,7 +66,6 @@ import com.bhavishyadalal.pippo.ui.player.customize.PlayerBackgroundPreview
 import com.bhavishyadalal.pippo.ui.player.customize.coverArtBox
 import com.bhavishyadalal.pippo.ui.player.customize.isDisc
 import com.bhavishyadalal.pippo.ui.player.models.TrackInfo
-import com.bhavishyadalal.pippo.ui.utils.resize
 import com.bhavishyadalal.pippo.utils.rememberEnumPreference
 import com.bhavishyadalal.pippo.ui.utils.stableStatusBars
 import androidx.compose.runtime.remember
@@ -125,13 +120,9 @@ internal fun CoverArt(
         return
     }
     val url = trackInfo.thumbnailUrl ?: return
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
-            .data(url.resize(1200, 1200))
-            .crossfade(200)
-            .build(),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
+    AdaptiveArtwork(
+        url = url,
+        initialFadeMs = 200,
         modifier = modifier
             .fillMaxSize()
             .then(if (style == PlayerCoverStyle.SQUARED) Modifier.clip(RoundedCornerShape(22.dp)) else Modifier)

@@ -73,7 +73,7 @@ import com.bhavishyadalal.pippo.playback.ProviderSwitchState
 import com.bhavishyadalal.pippo.ui.player.menu.LocalMenuSheetClose
 import com.bhavishyadalal.pippo.ui.player.menu.MenuRowSurface
 import com.bhavishyadalal.pippo.ui.player.menu.MenuSheetSurface
-import com.bhavishyadalal.pippo.utils.rememberPreference
+import com.bhavishyadalal.pippo.utils.rememberEnumPreference
 import com.bhavishyadalal.pippo.ui.component.AppSwitch
 import com.bhavishyadalal.pippo.ui.component.RemoteFocus
 import com.bhavishyadalal.pippo.ui.component.pressBounce
@@ -101,7 +101,8 @@ fun ForceProviderSheet(currentProviderId: String?, currentOption: String? = null
     val entries by modules.entries.collectAsState()
     val state by service.providerSwitch.state.collectAsState()
     val attempts by service.providerSwitch.attempts.collectAsState()
-    val (youTubeQuality) = rememberPreference(AudioQualityKey, AudioQuality.AUTO.name)
+    val (savedYouTubeQuality) = rememberEnumPreference(AudioQualityKey, AudioQuality.AUTO)
+    val youTubeQuality = if (savedYouTubeQuality.usesMonochrome) AudioQuality.HIGH else savedYouTubeQuality
     val audioEntries = entries.filter { ModuleFeature.AudioSource in it.module.adds }
         .associateBy { it.id }
     val providers = order.filter { it == SourceModules.YouTubeId || it in audioEntries }
@@ -136,7 +137,7 @@ fun ForceProviderSheet(currentProviderId: String?, currentOption: String? = null
                     val enabled = if (id == SourceModules.YouTubeId) youTubeOn else audioEntries[id]?.enabled == true
                     val available = enabled && modules.isUsable(id)
                     val choice = module?.let(modules::qualityChoice)
-                    val picked = choice?.let { c -> modules.picks(id)[c.id] ?: c.options.firstOrNull()?.id }
+                    val picked = module?.let { modules.streamQuality(it, audioEntries[id]?.picks.orEmpty()) }
                     key(id) {
                         ProviderChoiceRow(
                             providerId = id,
@@ -154,7 +155,7 @@ fun ForceProviderSheet(currentProviderId: String?, currentOption: String? = null
                                 else -> emptyList()
                             },
                             selectedOption = currentOption?.takeIf { id == currentProviderId }
-                                ?: if (id == SourceModules.YouTubeId) youTubeQuality else picked,
+                                ?: if (id == SourceModules.YouTubeId) youTubeQuality.name else picked,
                             onPick = { option ->
                                 val requested = option?.let { (choice?.id ?: SourceModules.QualityChoice) to it }
                                 service.providerSwitch.force(id, requested)

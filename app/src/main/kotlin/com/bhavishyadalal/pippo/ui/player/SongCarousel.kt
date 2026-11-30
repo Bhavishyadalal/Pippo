@@ -530,12 +530,17 @@ fun CarouselPictures(
                             clip = true
                         }
                 ) {
-                    picture(
-                        slot.artworkUrl,
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { translationX = -carousel.offsetOf(slot) * size.width * parallax },
-                    )
+                    val visible by remember(carousel, slot) {
+                        derivedStateOf { abs(carousel.offsetOf(slot)) < 1f }
+                    }
+                    CompositionLocalProvider(LocalArtworkNetworkAllowed provides visible) {
+                        picture(
+                            slot.artworkUrl,
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { translationX = -carousel.offsetOf(slot) * size.width * parallax },
+                        )
+                    }
                 }
             }
         }

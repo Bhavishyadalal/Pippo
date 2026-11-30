@@ -1,6 +1,10 @@
 # Numbered Pippo mascot concepts
 
-Eight AI-generated character options for artwork review, using the original illustration as a reference for simple lines, relaxed clothing and expressive faces. These are previews, not app assets or implemented random switching.
+[Design and artwork index](../../README.md#design-and-artwork)
+
+> **Artwork archive.** These sheets document design exploration. See the [branding guide](../../PIPPO-INTEGRATION.md) for the current app.
+
+Eight AI-generated character options for artwork review, using the original illustration as a reference for simple lines, relaxed clothing and expressive faces. Options 02 and 06 led to the [refined character sets](../refined-cozy/README.md).
 
 ## Female characters 01–04
 
@@ -10,4 +14,4 @@ Eight AI-generated character options for artwork review, using the original illu
 
 ![Male character options 05–08](male-05-08.png)
 
-Choose by the number stamped in each panel, for example: female 02 and male 08. Selected concepts can be refined into separate transparent assets before app integration.
+The stamped numbers identify characters across the concept galleries.

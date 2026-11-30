@@ -1,22 +1,52 @@
-# Pippo
+<div align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Pippo Purple Neon Liquid Glass icon" width="88">
+  <h1>Pippo</h1>
+  <p>Music for your space. An Android player for local files and the sources you choose.</p>
+  <p>
+    <a href="https://github.com/Bhavishyadalal/Pippo/releases">APK releases</a> ·
+    <a href="docs/OPTIMIZED-APK.md">Build an APK</a> ·
+    <a href="modules/README.md">Modules</a> ·
+    <a href="docs/README.md">Documentation</a>
+  </p>
+</div>
 
-An Android music player with cozy original character artwork, customisable launcher icons, phone/tablet and Android TV interfaces, local music, downloads, lyrics, and optional music integrations.
+<p align="center">
+  <img src="docs/home-artwork/pippo-late-night-record-shop.png" alt="Pippo's late-night record shop illustration" width="760">
+</p>
 
-Pippo's characters are selected randomly once per app process. They stay consistent while navigating and recomposing screens. **Purple Neon Liquid Glass** is the default launcher icon. Find the new metallic and cozy designs, Black Ribbon P, and earlier choices in **Customisation → Icons**.
+## Listen your way
 
-## APK builds
+| | What you can do |
+| --- | --- |
+| **Play and discover** | Play local songs, search online, manage your queue and follow synced lyrics where available. Choose an artwork-led player layout, switch output devices and use your home-screen widgets. |
+| **Choose a source** | Enable the providers you want under **Settings → Modules**. Tap the provider and quality label in the player to open **Play from** for the current song. |
+| **Save music offline** | Set your download provider and quality under **Settings → Downloads**. With a folder selected, new downloads go straight into that folder and play offline from the same file. |
+| **Make it yours** | Pick a launcher icon, profile image, font or player style. True AMOLED and artwork background controls let you tune how much color the player uses. |
+| **Tune playback** | Use Audio Lab for EQ and transitions. Playback also supports compatible Bluetooth, wired and USB audio devices. |
 
-All GitHub Actions workflows are manual. Open **Actions → CI & Debug Build → Run workflow** for a debug APK without release signing secrets. Download the APK artifact when your run completes.
+## Get Pippo
 
-**Android Release APK** and **Optimized Release APK** use a shared optimized release builder. Select ARM64 for a smaller build or Universal for broader device support. Auto signing needs no secrets for a temporary preview; a complete private signing configuration enables stable release signing. See [optimized APK and signing instructions](docs/OPTIMIZED-APK.md).
+- **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
+- **Published APKs** are listed in [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases).
+- **0.1.7 source** is on [stable-0.1.7](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.7). The beta branch displays version `0.1.7-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.7)
+- **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
-The separate **Fast Signed APK (ARM64)** workflow still requires release signing secrets. All workflows remain manual; none was launched while adding these build options.
+## What changed in 0.1.7
 
-The release application ID is `com.bhavishyadalal.pippo`, with separate `.debug`, `.fast`, and `.profileable` variants. Pippo installs separately from older Mochy APKs; use the existing export/import features to transfer supported library data. Updates are installed manually. The app does not fetch upstream app updates, developer profiles, donation prompts, or the upstream module catalogue. Modules supplied by the user and configured music integrations remain supported.
+- Large player covers prefer 1200 px and can fall back to 768 px on supported hosts. Artwork prefetch waits for five seconds of buffered audio and covers just the next song.
+- Playback cancels unused web-module requests and can start a ready fallback sooner when a higher-quality stream is unlikely.
+- Queue restoration uses a single snapshot. Dismissed queues retry failed saves, and playback checkpoints apply only to their matching snapshot.
+- Phone and TV pairing recover from temporary credential storage failures, and delayed sync responses are checked against the current pairing.
+- Downloads verify their target folder, and WebM export reads cache spans one at a time.
 
-## Source and artwork
+Earlier releases are listed in the [source archive index](source%20code/README.md).
 
 The app uses the Pippo namespace. The module API, saved queue types, launcher aliases, widget IDs, and storage and device-link identifiers retain their established names for compatibility. Visible app branding and production artwork use Pippo. Approved character masters are in `docs/mascot-concepts/refined-cozy`, with icon concept sheets in `docs/icon-concepts/anime-20`.
 
-See [NOTICE.md](NOTICE.md) for upstream attribution and [LICENSE](LICENSE) for the retained GNU GPL v3 license. Copyright notices and upstream history are preserved.
+[Download the offline About App preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.7/docs/previews/Pippo-About-App.html).
 
+## Project
+
+Pippo is maintained by [Bhavishyadalal](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
+
+Pippo is distributed under the [GNU GPL v3 license](LICENSE). See [NOTICE.md](NOTICE.md) for upstream and third-party credits.

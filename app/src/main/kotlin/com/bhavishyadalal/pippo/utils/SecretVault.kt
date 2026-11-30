@@ -2,11 +2,14 @@
 
 package com.bhavishyadalal.pippo.utils
 
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import timber.log.Timber
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.Collections
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -22,7 +25,7 @@ object SecretVault {
     private const val Transformation = "AES/GCM/NoPadding"
 
     @Volatile private var key: SecretKey? = null
-    @Volatile private var broken = false
+    @Volatile private var retryKeyAfterMs = 0L
 
     // what each sealed value opened to, so a settings read doesn't go to the keystore for every secret every time
     private val opened = Collections.synchronizedMap(
@@ -33,17 +36,21 @@ object SecretVault {
 
     fun isSealed(text: String) = text.startsWith(Prefix)
 
-    // the sealed form of a value, or the value itself when the keystore can't be used on this phone
-    fun seal(plain: String): String {
-        if (isSealed(plain)) return plain
-        val key = keyOrNull() ?: return plain
+    /** Strict encryption for the settings transaction. A failed seal is never a new plaintext write. */
+    internal fun sealOrNull(plain: String): String? {
+        val key = keyOrNull() ?: return null
         return runCatching {
             val cipher = Cipher.getInstance(Transformation)
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val sealed = Prefix + Base64.encodeToString(cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
             opened[sealed] = plain
             sealed
-        }.getOrElse { plain }
+        }.onFailure { invalidateHandle(key, it) }.getOrNull()
+    }
+
+    internal fun sealForLink(plain: String, stored: String): String? {
+        if (isSealed(stored) && open(stored) == plain) return stored
+        return sealOrNull(plain) ?: stored.takeIf { !isSealed(it) && it == plain }
     }
 
     // the value back, a plain one as it is; null when it was sealed by a key this phone no longer has (a restore onto another phone)
@@ -56,20 +63,29 @@ object SecretVault {
             val cipher = Cipher.getInstance(Transformation)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TagBits, bytes, 0, IvBytes))
             String(cipher.doFinal(bytes, IvBytes, bytes.size - IvBytes), Charsets.UTF_8)
-        }.getOrNull()?.also { opened[stored] = it }
+        }.onFailure { invalidateHandle(key, it) }.getOrNull()?.also { opened[stored] = it }
+    }
+
+    private fun invalidateHandle(failed: SecretKey, error: Throwable) {
+        if (error !is InvalidKeyException && error !is ProviderException) return
+        synchronized(this) {
+            if (key !== failed) return
+            key = null
+            retryKeyAfterMs = SystemClock.elapsedRealtime() + 30_000L
+        }
     }
 
     private fun keyOrNull(): SecretKey? {
         key?.let { return it }
-        if (broken) return null
+        if (SystemClock.elapsedRealtime() < retryKeyAfterMs) return null
         synchronized(this) {
             key?.let { return it }
-            if (broken) return null
+            if (SystemClock.elapsedRealtime() < retryKeyAfterMs) return null
             return runCatching { loadOrMake() }
                 .onFailure {
-                    // a phone whose keystore is broken keeps working, its secrets just stay as they were
-                    broken = true
-                    Timber.tag("Vault").w(it, "keystore unusable, secrets stay plain")
+                    // A temporarily unavailable keystore is retried, not latched for the whole process.
+                    retryKeyAfterMs = SystemClock.elapsedRealtime() + 30_000L
+                    Timber.tag("Vault").w("Credential encryption temporarily unavailable")
                 }
                 .getOrNull()
                 ?.also { key = it }

@@ -1,5 +1,6 @@
 package com.bhavishyadalal.pippo.utils
 
+import coil3.Extras
 import coil3.intercept.Interceptor
 import coil3.network.HttpException
 import coil3.request.ErrorResult
@@ -13,7 +14,10 @@ private val RetryWaitsMs = longArrayOf(1_000L, 3_000L)
 
 // a cover from the web that fails on a dropped connection, a timeout or a busy server is asked for again, instead of leaving its tile blank until the row scrolls away
 object ImageRetry : Interceptor {
+    internal val Skip = Extras.Key(false)
+
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        if (chain.request.extras[Skip] == true) return chain.proceed()
         var result = chain.proceed()
         if (!chain.request.networkCachePolicy.readEnabled || !isFromWeb(chain.request.data)) return result
         var tries = 0

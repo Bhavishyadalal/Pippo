@@ -1,17 +1,11 @@
 package com.bhavishyadalal.pippo.playback
 
-import android.content.Context
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.SimpleCache
-import coil3.SingletonImageLoader
-import coil3.decode.BlackholeDecoder
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
-import com.bhavishyadalal.pippo.ui.utils.resize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -105,25 +99,5 @@ internal class PlaybackReadAhead(
 
     companion object {
         const val UpcomingBytes = 512L * 1024
-        const val ArtworkPixels = 1200
-
-        fun artworkUrl(url: String): String {
-            // Many videos have an HQ thumbnail without the optional maxres image.
-            val size = if (Uri.parse(url).host == "i.ytimg.com" && !url.contains("maxresdefault.jpg")) 480 else ArtworkPixels
-            return url.resize(size, size)
-        }
-
-        suspend fun warmArtwork(context: Context, url: String) {
-            val loader = SingletonImageLoader.get(context)
-            val disk = loader.diskCache ?: return
-            disk.openSnapshot(url)?.use { return }
-            loader.execute(
-                ImageRequest.Builder(context)
-                    .data(url)
-                    .memoryCachePolicy(CachePolicy.DISABLED)
-                    .decoderFactory(BlackholeDecoder.Factory())
-                    .build(),
-            )
-        }
     }
 }

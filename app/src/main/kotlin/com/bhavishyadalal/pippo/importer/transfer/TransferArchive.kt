@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.bhavishyadalal.pippo.playback.MusicService
 import com.bhavishyadalal.pippo.constants.AccountChannelHandleKey
 import com.bhavishyadalal.pippo.constants.AccountEmailKey
 import com.bhavishyadalal.pippo.constants.AccountNameKey
@@ -36,6 +37,7 @@ import com.bhavishyadalal.pippo.constants.LibreFmUsernameKey
 import com.bhavishyadalal.pippo.constants.MonochromePlaybackApiTokenKey
 import com.bhavishyadalal.pippo.constants.TurnstileBypassTokenKey
 import com.bhavishyadalal.pippo.constants.VisitorDataKey
+import com.bhavishyadalal.pippo.utils.SecretPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -76,15 +78,13 @@ internal object TransferArchive {
         LastFMSessionKey, LastFMUsernameKey, EnableLastFMScrobblingKey,
         LibreFmSessionKey, LibreFmUsernameKey, EnableLibreFmScrobblingKey,
         MonochromePlaybackApiTokenKey, TurnstileBypassTokenKey,
-    ).map { it.name }.toSet()
+    ).map { it.name }.toSet() + SecretPreferences.SecretKeys.map { it.name }
 
     // top-level things in the files folder that stay behind: the streaming cache, settings (sent as json),
     // caches, crash notes, the saved queue (java objects tied to class names) and folder picks android won't hand over
     private val FilesLeftBehind = setOf(
         "exoplayer", "datastore", "cipher_cache", "local_music_folders.txt", "last_crash.txt",
-        "persistent_queue.data", "persistent_automix.data", "persistent_manual_queue.data",
-        "persistent_player_state.data",
-    )
+    ) + MusicService.QueuePersistenceFiles
 
     /** true for a top-level name in the files folder that goes into the zip */
     fun carriesFile(name: String): Boolean = name !in FilesLeftBehind &&

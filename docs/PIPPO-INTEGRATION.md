@@ -1,10 +1,12 @@
-# Pippo artwork and branding integration
+# Pippo branding and artwork
+
+[Documentation](README.md) · [Design system](PIPPO-DESIGN-SYSTEM.md)
+
+## What ships in 0.1.4
 
 - **Launcher** uses Purple Neon Liquid Glass by default. Customisation → Icons includes the new metallic ribbon and cozy artwork collections, Black Ribbon P, Silver Headphones and earlier choices. Launcher masks and themed icons depend on Android and the launcher.
-- Each new icon has legacy and adaptive launcher resources. Purple Neon Liquid Glass and the other metallic ribbon designs also support themed icons on compatible launchers.
-- Character 02 (female) and 06 (male) each have welcome, listening, thanks and additional waving illustrations. Production images are resized WebP resources, loaded through Coil.
-- A random character and welcome variation are selected once per process. Rotation and recomposition do not reroll them. Artwork is used in phone onboarding, Android TV onboarding and About.
-- Old launcher aliases, original onboarding sprite layers, owner portraits and unused large wrapped illustrations were removed. Icon changes enable the new launcher component before disabling the old ones; selection is saved only after success.
-- Pippo uses its own Android application ID and matching shortcut packages for each build variant. Internal Kotlin namespace, database/protocol names and module interfaces stay compatible with source integrations.
-- Upstream update fetching and downloads, repository statistics, donation prompts and owner social/profile links are disabled or removed. Legacy update/donation sheet entry points open the offline About sheet. Required GPL license text remains available there; attribution is in the root NOTICE.md.
-- No tests, builds, verification scripts or GitHub Actions were run. Review was limited to source, resource and diff inspection. Compilation, launcher switching and device rendering still require a manual APK build and device testing by the owner.
+- **Character artwork:** the refined 02 and 06 characters ship as resized WebP assets. A character and welcome variation are selected once per app process so the artwork stays consistent across screens.
+- **Profile and About:** users can choose a profile image from Pippo's presets or their own images. About shows Pippo's version, artwork, maintainer links and license.
+- **Compatibility:** release builds use `com.bhavishyadalal.pippo`. Internal Kotlin package and storage names preserve compatibility where needed.
+
+The [icon concept archive](icon-concepts/README.md) shows design explorations. The installed picker is the reference for which assets are available in a build. The [refined mascot gallery](mascot-concepts/refined-cozy/README.md) includes the source illustrations.

@@ -1,6 +1,14 @@
-# Pippo 0.1.2 stable source
+# Pippo source downloads
 
-[Download the latest source ZIP](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/main/source%20code/Pippo-0.1.2-stable-source-player-controls.zip).
+[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md)
+
+## Current 0.1.7 source
+
+[Download the renamed Pippo source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/renamed-pippo-0.1.5.zip) · [Download the stable 0.1.7 source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.7.zip)
+
+## Archived 0.1.2 source
+
+[Download the player-controls snapshot](Pippo-0.1.2-stable-source-player-controls.zip).
 
 This [stable snapshot](https://github.com/Bhavishyadalal/Pippo/tree/9a68abbc686d8d54b957a0118c937add5c625955) includes the redesigned volume slider, audio output, lyrics, and queue controls, along with all tracked code, assets, build instructions, documentation, and license notices.
 
@@ -8,7 +16,7 @@ This [stable snapshot](https://github.com/Bhavishyadalal/Pippo/tree/9a68abbc686d
 
 ## Playback read-ahead archive
 
-[Download the updated source ZIP](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/main/source%20code/Pippo-0.1.2-stable-source-read-ahead.zip).
+[Download the updated source ZIP](Pippo-0.1.2-stable-source-read-ahead.zip).
 
 This archive includes the [stable snapshot](https://github.com/Bhavishyadalal/Pippo/tree/2d4663957b2db48ec8e691b43021c22fd955748e) with player artwork improvements and experimental playback read-ahead. It includes all tracked code, assets, build instructions, documentation, and license notices.
 
@@ -24,12 +32,12 @@ The ZIP contains the complete tracked source from the [stable snapshot](https://
 
 ## JioSaavn integration reference
 
-[Download the JioSaavn integration ZIP](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/main/source%20code/Pippo-JioSaavn-integration.zip). It contains the resolver, module API, recording matcher, offline fixtures, and Pippo playback and download wiring from the [stable snapshot](https://github.com/Bhavishyadalal/Pippo/tree/9a68abbc686d8d54b957a0118c937add5c625955).
+[Download the JioSaavn integration ZIP](Pippo-JioSaavn-integration.zip). It contains the resolver, module API, recording matcher, offline fixtures, and Pippo playback and download wiring from the [stable snapshot](https://github.com/Bhavishyadalal/Pippo/tree/9a68abbc686d8d54b957a0118c937add5c625955).
 
 **SHA-256** `396782de684ec666e156ece32ec71a1d3c07d61ce0128981ff73c257adf6227f`
 
 ## Amber Classic and Studio for desktop
 
-[Download both updated Amber editions](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/main/source%20code/Amber_Both_UI_Versions_Music_Sources.zip) with music source settings, playback source and quality badges, and Home and queue recommendations. The ZIP contains both source packages and Windows rebuild instructions.
+[Download both updated Amber editions](Amber_Both_UI_Versions_Music_Sources.zip) with music source settings, playback source and quality badges, and Home and queue recommendations. The ZIP contains both source packages and Windows rebuild instructions.
 
 **SHA-256** `49442ccbd8c82eedf46c825f35dc5f4efdca79215a9ea0223a424e0dcbbc0d39`

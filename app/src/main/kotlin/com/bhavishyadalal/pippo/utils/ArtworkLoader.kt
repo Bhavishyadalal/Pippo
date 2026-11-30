@@ -1,0 +1,150 @@
+package com.bhavishyadalal.pippo.utils
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import android.util.LruCache
+import coil3.Image
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
+import coil3.network.HttpException
+import coil3.request.CachePolicy
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.size.Precision
+import coil3.size.Scale
+import com.bhavishyadalal.pippo.modules.SharedLookups
+import com.bhavishyadalal.pippo.ui.utils.resize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+
+internal object ArtworkLoader {
+    private data class Request(val url: String, val pixels: Int, val cachedOnly: Boolean)
+    private val requests = SharedLookups<Request, Attempt>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private val missing = LruCache<String, Long>(128)
+    private const val PreferredTimeoutMs = 4_000L
+    private const val RetryDelayMs = 5_000L
+    private const val MissingTtlMs = 5 * 60_000L
+
+    private data class Attempt(val image: Image?, val retryable: Boolean = false)
+
+    suspend fun display(context: Context, url: String, large: Boolean, allowNetwork: Boolean, show: (Image) -> Unit) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            val pixels = if (large) ArtworkResolution.Preferred else ArtworkResolution.Thumbnail
+            load(context, url, pixels, cachedOnly = !allowNetwork).image?.let(show)
+            return
+        }
+        val online = allowNetwork && !OfflineMode.isOn
+        val variants = ArtworkResolution.variants(url)
+        val preferred = variants.preferred
+        val fallback = variants.fallback
+        if (!large) {
+            val thumbnail = ArtworkResolution.atSize(url, ArtworkResolution.Thumbnail)
+            val pixels = ArtworkResolution.Thumbnail
+            val cached = listOf(thumbnail, fallback, url, preferred).distinct().firstNotNullOfOrNull {
+                load(context, it, pixels, cachedOnly = true).image
+            }
+            val image = cached ?: if (online) {
+                listOf(thumbnail, fallback, url).distinct().firstNotNullOfOrNull {
+                    load(context, it, pixels).image
+                }
+            } else null
+            image?.let(show)
+            return
+        }
+
+        val cachedPreferred = load(context, preferred, ArtworkResolution.Preferred, cachedOnly = true).image
+        if (cachedPreferred != null) {
+            show(cachedPreferred)
+            return
+        }
+        val legacy = url.resize(ArtworkResolution.Preferred, ArtworkResolution.Preferred)
+        if (legacy != preferred) {
+            val cachedLegacy = load(context, legacy, ArtworkResolution.Preferred, cachedOnly = true).image
+            if (cachedLegacy != null && maxOf(cachedLegacy.width, cachedLegacy.height) > ArtworkResolution.Fallback) {
+                show(cachedLegacy)
+                return
+            }
+        }
+
+        val alternatives = listOf(fallback, url).distinct().filter { it != preferred }
+        val previousFallback = url.resize(ArtworkResolution.Fallback, ArtworkResolution.Fallback)
+        val preview = (alternatives + previousFallback).distinct().filter { it != preferred }.firstNotNullOfOrNull {
+            load(context, it, ArtworkResolution.Fallback, cachedOnly = true).image
+        }
+        preview?.let(show)
+        if (!online) return
+
+        val first = load(context, preferred, ArtworkResolution.Preferred)
+        if (first.image != null) {
+            show(first.image)
+            return
+        }
+        val available = preview ?: alternatives.firstNotNullOfOrNull {
+            load(context, it, ArtworkResolution.Fallback).image
+        }?.also(show)
+        if (available != null && first.retryable) {
+            delay(RetryDelayMs)
+            if (canRetryUpgrade(context)) {
+                load(context, preferred, ArtworkResolution.Preferred).image?.let(show)
+            }
+        }
+    }
+
+    suspend fun prefetch(context: Context, url: String) {
+        val loader = SingletonImageLoader.get(context)
+        if (loader.diskCache == null || OfflineMode.isOn) return
+        val preferred = ArtworkResolution.variants(url).preferred
+        load(context, preferred, ArtworkResolution.Preferred)
+    }
+
+    private suspend fun load(context: Context, url: String, pixels: Int, cachedOnly: Boolean = false): Attempt =
+        requests.get(Request(url, pixels, cachedOnly)) {
+            val loader = SingletonImageLoader.get(context)
+            val memoryKey = if (pixels == ArtworkResolution.Thumbnail) "$url#pippo-thumbnail" else url
+            val memory = loader.memoryCache?.get(MemoryCache.Key(memoryKey))
+            // A sampled smaller entry is useful as a preview, but Coil must check disk or the
+            // network for the real large rendition.
+            if (cachedOnly && memory == null && loader.diskCache?.openSnapshot(url)?.use { true } != true) {
+                return@get Attempt(null)
+            }
+            val remote = url.startsWith("https://") || url.startsWith("http://")
+            if (!cachedOnly && remote && (OfflineMode.isOn || (missing.get(url) ?: 0L) > SystemClock.elapsedRealtime())) {
+                return@get Attempt(null)
+            }
+            val request = ImageRequest.Builder(context.applicationContext)
+                .data(url)
+                .memoryCacheKey(memoryKey)
+                .size(pixels)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .apply {
+                    extras[ImageRetry.Skip] = true
+                    if (cachedOnly) networkCachePolicy(CachePolicy.DISABLED)
+                }
+                .build()
+            val result = if (cachedOnly) loader.execute(request)
+            else withTimeoutOrNull(PreferredTimeoutMs) { loader.execute(request) }
+            if (result is SuccessResult) return@get Attempt(result.image)
+            val error = (result as? ErrorResult)?.throwable
+            val code = (error as? HttpException)?.response?.code
+            if (!cachedOnly && (code == 404 || code == 410)) {
+                missing.put(url, SystemClock.elapsedRealtime() + MissingTtlMs)
+            }
+            Attempt(null, result == null || error is IOException || code == 408 || (code != null && code >= 500))
+        }
+
+    private fun canRetryUpgrade(context: Context): Boolean {
+        if (OfflineMode.isOn || DataSaver.isActive(context)) return false
+        val network = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = network.getNetworkCapabilities(network.activeNetwork) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+}

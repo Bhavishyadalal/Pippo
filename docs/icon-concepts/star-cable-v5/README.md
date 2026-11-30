@@ -1,8 +1,12 @@
 # Pippo · Star & cable · 10 new concepts
 
+[Design and artwork index](../../README.md#design-and-artwork)
+
+> **Artwork archive.** These sheets document design exploration. See the [branding guide](../../PIPPO-INTEGRATION.md) for the current app.
+
 **Your selected earlier concepts: 04, 10 and 11.** This round develops their bold P/play silhouettes, headphone cables, stars and black/ivory/cherry-red palette. The new numbers are **13–22**, so earlier selections remain unambiguous.
 
-AI-generated artwork previews for choosing and refining the identity. Existing app icons and app code are unchanged. Each number appears below its icon, outside the artwork. Open a full-resolution sheet and zoom in on your phone.
+Each AI-generated design is numbered beneath its artwork. Open either PNG for the full-resolution sheet.
 
 ## 13–17
 
@@ -34,4 +38,4 @@ AI-generated artwork previews for choosing and refining the identity. Existing a
 
 [Compare with the original 01–12 gallery](../pinterest-inspired-v4/README.md).
 
-These two sheets are 1536 × 1024 PNGs. No launcher replacement, APK generation, tests or GitHub Actions were performed for this artwork-only update. Main and stable remain unchanged.
+Both original PNG sheets are 1536 × 1024.

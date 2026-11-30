@@ -140,12 +140,27 @@ object TransferRestore {
         var committed = false
         try {
             val note = JSONObject(ready.readText())
-            prepareFiles(app, staging, transaction, legacy = note.optBoolean("legacy"))
+            prepareFiles(app, staging, transaction)
             transaction.install()
             restorePrefs(app, File(staging, TransferArchive.PrefsPrefix))
             File(staging, TransferArchive.SettingsEntry).takeIf { it.exists() }?.let { settings ->
                 val json = JSONObject(settings.readText())
                 runBlocking { app.dataStore.edit { TransferArchive.jsonIntoPreferences(json, it) } }
+            }
+            if (note.optBoolean("legacy")) {
+                File(staging, LegacySettings).takeIf { it.isFile }?.let { settings ->
+                    runBlocking {
+                        val saved = settings.source().buffer().use { PreferencesSerializer.readFrom(it) }
+                        app.dataStore.edit { target ->
+                            saved.asMap().forEach { (key, value) ->
+                                if (key.name !in TransferArchive.LoginKeys) {
+                                    @Suppress("UNCHECKED_CAST")
+                                    target[key as androidx.datastore.preferences.core.Preferences.Key<Any>] = value
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (File(staging, TransferArchive.FilesPrefix + StoredKind.Downloads.folder).exists()) {
                 StoragePlaces.resetToPhone(app, StoredKind.Downloads)
@@ -206,7 +221,7 @@ object TransferRestore {
         }
     }
 
-    private fun prepareFiles(context: Context, staging: File, transaction: RestoreFileTransaction, legacy: Boolean) {
+    private fun prepareFiles(context: Context, staging: File, transaction: RestoreFileTransaction) {
         val library = File(staging, TransferArchive.LibraryEntry)
         check(library.isFile && library.length() > 0L) { "The staged library is missing" }
         for (item in File(staging, TransferArchive.FilesPrefix).listFiles().orEmpty()) {
@@ -225,18 +240,8 @@ object TransferRestore {
             database(TransferArchive.MediaDatabaseName, it)
         }
         transaction.preserve(File(context.dataDir, "shared_prefs"))
-        val legacySettings = File(staging, LegacySettings)
-        if (legacy && legacySettings.isFile) {
-            transaction.replace(File(context.filesDir, "datastore/settings.preferences_pb"), legacySettings)
-        } else {
-            transaction.preserve(File(context.filesDir, "datastore"))
-        }
-        listOf(
-            MusicService.PERSISTENT_QUEUE_FILE,
-            MusicService.PERSISTENT_AUTOMIX_FILE,
-            MusicService.PERSISTENT_MANUAL_QUEUE_FILE,
-            MusicService.PERSISTENT_PLAYER_STATE_FILE,
-        ).forEach {
+        transaction.preserve(File(context.filesDir, "datastore"))
+        MusicService.QueuePersistenceFiles.forEach {
             transaction.replace(File(context.filesDir, it), null)
         }
         transaction.preserve(context.noBackupFilesDir)

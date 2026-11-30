@@ -18,6 +18,7 @@ import com.bhavishyadalal.pippo.constants.LastFMUseNowPlaying
 import com.bhavishyadalal.pippo.constants.LastFMUseSendLikes
 import com.bhavishyadalal.pippo.utils.OfflineMode
 import com.bhavishyadalal.pippo.utils.dataStore
+import com.bhavishyadalal.pippo.utils.editRemovingSecrets
 import com.music.lastfm.Audioscrobbler
 import com.music.lastfm.AudioscrobblerException
 import com.music.lastfm.ScrobbleTrack
@@ -169,7 +170,7 @@ class Scrobbler @Inject constructor(
     }
 
     suspend fun signOut(site: ScrobbleSite) {
-        context.dataStore.edit {
+        context.dataStore.editRemovingSecrets(site.sessionKey) {
             it.remove(site.sessionKey)
             it.remove(site.usernameKey)
             it.remove(site.enabledKey)

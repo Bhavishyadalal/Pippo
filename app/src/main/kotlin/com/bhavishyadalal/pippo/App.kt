@@ -31,6 +31,8 @@ import com.bhavishyadalal.pippo.utils.CrashHandler
 import com.bhavishyadalal.pippo.utils.PreferencesCache
 import com.bhavishyadalal.pippo.utils.cipher.CipherDeobfuscator
 import com.bhavishyadalal.pippo.utils.dataStore
+import com.bhavishyadalal.pippo.utils.editRemovingSecrets
+import com.bhavishyadalal.pippo.utils.SecretStorageException
 import com.bhavishyadalal.pippo.utils.AppProxy
 import com.bhavishyadalal.pippo.utils.BotDetectionMitigator
 import com.bhavishyadalal.pippo.utils.reportException
@@ -257,8 +259,10 @@ class App : Application(), SingletonImageLoader.Factory {
                 .collect { visitorData ->
                     YouTube.visitorData = visitorData?.takeIf { it != "null" }
                         ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
-                            dataStore.edit { settings ->
-                                settings[VisitorDataKey] = newVisitorData
+                            try {
+                                dataStore.edit { settings -> settings[VisitorDataKey] = newVisitorData }
+                            } catch (_: SecretStorageException) {
+                                Timber.w("Couldn't securely persist the visitor session")
                             }
                         }
                 }
@@ -385,7 +389,7 @@ class App : Application(), SingletonImageLoader.Factory {
             Timber.d("forgetAccount: Starting logout process")
 
             Timber.d("forgetAccount: Clearing DataStore preferences")
-            context.dataStore.edit { settings ->
+            context.dataStore.editRemovingSecrets(InnerTubeCookieKey, VisitorDataKey, DataSyncIdKey) { settings ->
                 settings.remove(InnerTubeCookieKey)
                 settings.remove(VisitorDataKey)
                 settings.remove(DataSyncIdKey)
@@ -396,11 +400,11 @@ class App : Application(), SingletonImageLoader.Factory {
             Timber.d("forgetAccount: DataStore preferences cleared")
 
             Timber.d("forgetAccount: Clearing YouTube object auth state")
-            Timber.d("forgetAccount: Before - cookie=${YouTube.cookie?.take(50)}, visitorData=${YouTube.visitorData?.take(20)}, dataSyncId=${YouTube.dataSyncId?.take(20)}")
+            Timber.d("forgetAccount: Clearing cached authentication values")
             YouTube.cookie = null
             YouTube.visitorData = null
             YouTube.dataSyncId = null
-            Timber.d("forgetAccount: After - cookie=${YouTube.cookie}, visitorData=${YouTube.visitorData}, dataSyncId=${YouTube.dataSyncId}")
+            Timber.d("forgetAccount: Cached authentication values cleared")
 
             Timber.d("forgetAccount: Clearing WebView CookieManager")
             withContext(Dispatchers.Main) {

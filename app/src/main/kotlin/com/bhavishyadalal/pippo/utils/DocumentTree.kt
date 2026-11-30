@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.IOException
 import java.io.OutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 
 // characters most file systems refuse in a name, plus anything invisible
@@ -69,7 +71,30 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
     /** Publish a completed file once without replacing a document already in the chosen folder. */
     fun writeNew(parentId: String, name: String, block: (OutputStream) -> Unit) {
         val children = childrenOf(parentId)
-        if (name in children) return
+        children[name]?.let { existing ->
+            // A retry can reuse the existing document only if it contains the exact intended bytes.
+            // Never overwrite a user's file if the name collides.
+            val expected = MessageDigest.getInstance("SHA-256")
+            DigestOutputStream(object : OutputStream() {
+                override fun write(b: Int) = Unit
+                override fun write(b: ByteArray, off: Int, len: Int) = Unit
+            }, expected).use(block)
+            val actual = MessageDigest.getInstance("SHA-256")
+            val input = resolver.openInputStream(documentUri(existing))
+                ?: throw IOException("Couldn't read the existing export")
+            input.use {
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    val count = it.read(buffer)
+                    if (count < 0) break
+                    actual.update(buffer, 0, count)
+                }
+            }
+            if (!MessageDigest.isEqual(expected.digest(), actual.digest())) {
+                throw IOException("An existing export has different contents; choose another folder")
+            }
+            return
+        }
         val temporaryName = ".pippo-${UUID.nameUUIDFromBytes(name.toByteArray())}.partial"
         children[temporaryName]?.let { id ->
             if (!DocumentsContract.deleteDocument(resolver, documentUri(id))) {

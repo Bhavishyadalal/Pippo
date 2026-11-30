@@ -72,7 +72,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -85,13 +84,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.media3.common.Player
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.request.crossfade
-import coil3.request.transformations
-import coil3.size.Precision
-import coil3.size.Size as CoilSize
 import com.bhavishyadalal.pippo.R
 import com.bhavishyadalal.pippo.LocalPlayerConnection
 import com.bhavishyadalal.pippo.constants.ThumbnailCornerRadius
@@ -1063,6 +1055,9 @@ fun MorphingCover(
                         )
                 ) {
 
+                val preferLargeArtwork by remember(progressProvider) {
+                    derivedStateOf { progressProvider() > 0.10f }
+                }
                 CarouselPictures(
                     carousel = carousel,
                     fallbackUrl = trackInfo.thumbnailUrl,
@@ -1071,8 +1066,10 @@ fun MorphingCover(
                     cardShape = if (squaredCards) artShape else null,
                     cardGap = if (squaredCards) SquaredCardGap else 0.dp,
                 ) { url, pictureModifier ->
-                    CoverPicture(
-                        thumbnailUrl = url,
+                    AdaptiveArtwork(
+                        url = url,
+                        large = preferLargeArtwork,
+                        initialFadeMs = 0,
                         modifier = (if (squaredCards) pictureModifier.then(cardGreyFilter) else pictureModifier)
                             .graphicsLayer { if (pictureHidden(url)) alpha = 0f },
                     )
@@ -1414,26 +1411,6 @@ private fun MiniSongLines(title: String, artist: String, album: String, modifier
             )
         }
     }
-}
-
-@Composable
-private fun CoverPicture(thumbnailUrl: String?, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val imageRequest = remember(thumbnailUrl) {
-        ImageRequest.Builder(context)
-            .data(thumbnailUrl?.let { com.bhavishyadalal.pippo.playback.PlaybackReadAhead.artworkUrl(it) })
-            .allowHardware(true)
-            .size(CoilSize(1200, 1200))
-            .precision(Precision.INEXACT)
-            .crossfade(false)
-            .build()
-    }
-    AsyncImage(
-        model = imageRequest,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-    )
 }
 
 @Composable

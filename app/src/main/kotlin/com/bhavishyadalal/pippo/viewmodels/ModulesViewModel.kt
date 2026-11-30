@@ -33,7 +33,11 @@ import com.music.innertube.models.SongItem
 import org.json.JSONObject
 import com.bhavishyadalal.pippo.playback.custom.WidevineDrm
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -139,12 +143,18 @@ class ModulesViewModel @Inject constructor(
     /** one of the module's own settings; a look that's on changes with it */
     fun setField(id: String, fieldId: String, value: String) = registry.setField(id, fieldId, value)
 
-    /** a section of the modules page dragged into a new order; songs then play from the modules in that order too */
+    /** Audio rows share the streaming order. The registry still controls other module features. */
     fun reorder(ids: List<String>, looks: Boolean) {
-        val all = entries.value
-        val others = all.filter { it.id !in ids }.map { it.id }
-        registry.setOrder(if (looks) others + ids else ids + others)
-        modules.setVisibleOrder(ids.filter { id -> all.firstOrNull { it.id == id }?.adds(ModuleFeature.AudioSource) == true })
+        val all = entries.value.associateBy { it.id }
+        val shown = ids.distinct().filter { it in all }
+        if (shown.isEmpty()) return
+        if (!looks) {
+            val audio = shown.filter { all.getValue(it).adds(ModuleFeature.AudioSource) }
+            if (audio.size > 1) setVisibleOrder(audio)
+        }
+        val shownIds = shown.toSet()
+        val others = all.keys.filterNot { it in shownIds }
+        registry.setOrder(if (looks) others + shown else shown + others)
     }
 
     // ---- the test's song search ----
@@ -160,21 +170,20 @@ class ModulesViewModel @Inject constructor(
     /** looks songs up on youtube music to test the module with, the latest query wins */
     fun searchSongs(query: String) {
         searchJob?.cancel()
-        if (query.isBlank()) {
-            _found.value = emptyList()
-            _searching.value = false
-            return
-        }
+        _found.value = emptyList()
+        _searching.value = query.isNotBlank()
+        if (query.isBlank()) return
         searchJob = viewModelScope.launch {
-            _searching.value = true
             kotlinx.coroutines.delay(350)
             val items = searchModuleTestSongs(query)
+            currentCoroutineContext().ensureActive()
             _found.value = items
             _searching.value = false
         }
     }
 
     fun signOut(id: String) {
+        testJob?.cancel()
         registry.module(id)?.signOut()
         modules.setEnabled(id, false)
         _steps.value = emptyList()
@@ -184,9 +193,16 @@ class ModulesViewModel @Inject constructor(
         if (_checking.value) return
         _checking.value = true
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { runCatching { registry.module(id)?.verifyAccount() } }
-            modules.refresh()
-            _checking.value = false
+            try {
+                withContext(Dispatchers.IO) { registry.module(id)?.verifyAccount() }
+                modules.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ModulesViewModel", "Couldn't verify module account", error)
+            } finally {
+                _checking.value = false
+            }
         }
     }
 
@@ -258,9 +274,16 @@ class ModulesViewModel @Inject constructor(
         if (added is ItemsAdded.Added) return ItemsOutcome.Added(added.names)
         val problem = (added as ItemsAdded.Problem).problem
         if (problem !in fallBackOn) return ItemsOutcome.Problem(problem)
-        val check = runCatching { asWebModule() }.getOrNull()
-        if (check !is ModuleRegistry.LinkCheck.Ready || check.base == null) return ItemsOutcome.Problem(problem)
-        install(check)
+        val check = try {
+            asWebModule()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return ItemsOutcome.Problem(problem)
+        }
+        if (check !is ModuleRegistry.LinkCheck.Ready || check.base == null || install(check) == null) {
+            return ItemsOutcome.Problem(problem)
+        }
         return ItemsOutcome.AddedAsModule(check.name)
     }
 
@@ -333,51 +356,65 @@ class ModulesViewModel @Inject constructor(
         testJob?.cancel()
         _steps.value = emptyList()
         _testing.value = true
-        testJob = viewModelScope.launch {
-            if (ModuleFeature.Lyrics in any.adds && any is LyricsModule) testLyrics(any, track)
-            if (ModuleFeature.Metadata in any.adds && any is MetadataModule) testMetadata(any, track)
-            val module = modules.module(id)
-            if (module == null) {
-                _testing.value = false
-                return@launch
-            }
-            // the picks a song really plays with, so data saver's lighter stream is what gets tested
-            val result = withContext(Dispatchers.IO) {
-                runCatching { module.diagnose(track, modules.playbackPicks(id, module)) { report(it) } }
-                    .getOrElse { e ->
-                        report(DiagnosticStep("Error", false, e.message ?: e.javaClass.simpleName))
-                        null
+        testJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                if (ModuleFeature.Lyrics in any.adds && any is LyricsModule) testLyrics(any, track)
+                if (ModuleFeature.Metadata in any.adds && any is MetadataModule) testMetadata(any, track)
+                val module = modules.module(id)
+                if (module == null) return@launch
+                // the picks a song really plays with, so data saver's lighter stream is what gets tested
+                val diagnosticJob = currentCoroutineContext()[Job]
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        module.diagnose(track, modules.playbackPicks(id, module)) { step ->
+                            if (diagnosticJob?.isActive == true) report(step)
+                        }
                     }
-            }
-            val stream = (result as? ResolveResult.Found)?.stream
-            val drm = stream?.drm as? StreamDrm.Widevine
-            var licensed = stream != null && drm == null
-            if (drm != null) {
-                report(DiagnosticStep("License", null, "Asking for a license on this phone…"))
-                val outcome = withContext(Dispatchers.IO) { runCatching { checkWidevine(drm) } }
-                licensed = outcome.isSuccess
-                report(
-                    outcome.fold(
-                        onSuccess = { DiagnosticStep("License", true, it) },
-                        onFailure = { DiagnosticStep("License", false, it.message ?: it.javaClass.simpleName) },
+                        .getOrElse { e ->
+                            currentCoroutineContext().ensureActive()
+                            report(DiagnosticStep("Error", false, e.message ?: e.javaClass.simpleName))
+                            null
+                        }
+                }
+                val stream = (result as? ResolveResult.Found)?.stream
+                val drm = stream?.drm as? StreamDrm.Widevine
+                var licensed = stream != null && drm == null
+                if (drm != null) {
+                    report(DiagnosticStep("License", null, "Asking for a license on this phone…"))
+                    val outcome = withContext(Dispatchers.IO) { runCatching { checkWidevine(drm) } }
+                    licensed = outcome.isSuccess
+                    report(
+                        outcome.fold(
+                            onSuccess = { DiagnosticStep("License", true, it) },
+                            onFailure = { DiagnosticStep("License", false, it.message ?: it.javaClass.simpleName) },
+                        )
                     )
-                )
-            }
-            // a license alone isn't proof: Apple's enhanced streams licensed fine and then
-            // decrypted nothing, so the test ends by really decoding the start of the song
-            if (stream != null && licensed) {
-                report(DiagnosticStep("Play", null, "Decoding the start of the song, muted…"))
-                val outcome = runCatching { checkPlayback(stream) }
-                report(
-                    outcome.fold(
-                        onSuccess = { DiagnosticStep("Play", true, it) },
-                        onFailure = { DiagnosticStep("Play", false, it.message ?: it.javaClass.simpleName) },
+                }
+                // a license alone isn't proof: Apple's enhanced streams licensed fine and then
+                // decrypted nothing, so the test ends by really decoding the start of the song
+                if (stream != null && licensed) {
+                    report(DiagnosticStep("Play", null, "Decoding the start of the song, muted…"))
+                    val outcome = runCatching { checkPlayback(stream) }
+                    currentCoroutineContext().ensureActive()
+                    report(
+                        outcome.fold(
+                            onSuccess = { DiagnosticStep("Play", true, it) },
+                            onFailure = { DiagnosticStep("Play", false, it.message ?: it.javaClass.simpleName) },
+                        )
                     )
-                )
+                }
+                modules.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                report(DiagnosticStep("Error", false, error.message ?: error.javaClass.simpleName))
+            } finally {
+                // A cancelled test must not clear the busy indicator of its replacement.
+                if (testJob === currentCoroutineContext()[Job]) _testing.value = false
             }
-            modules.refresh()
-            _testing.value = false
         }
+        testJob?.start()
     }
 
     private suspend fun testLyrics(module: LyricsModule, track: TrackQuery) {

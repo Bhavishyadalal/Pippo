@@ -12,6 +12,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.Downloader
 import com.bhavishyadalal.pippo.utils.DocumentTree
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -23,7 +24,7 @@ internal class FolderDownloads(private val context: Context) {
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences("folder_download_documents", Context.MODE_PRIVATE)
 
-    data class Saved(val uri: Uri, val length: Long, val extension: String)
+    data class Saved(val uri: Uri, val length: Long, val extension: String, val tree: Uri)
 
     // A storage failure needs user action. Media3 only automatically retries IOExceptions.
     class StorageFailure(cause: Exception) : Exception(cause.message, cause)
@@ -38,13 +39,26 @@ internal class FolderDownloads(private val context: Context) {
         val length: Long = 0,
     )
 
-    private fun document(id: String): Document? = prefs.getString(id, null)?.let { raw ->
-        val record = JSONObject(raw)
-        Document(
-            record.getString("tree").toUri(), record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
-            record.getString("name"),
-            record.getString("extension"), record.getLong("length"),
-        )
+    private fun document(id: String): Document? {
+        val raw = try {
+            prefs.getString(id, null)
+        } catch (error: ClassCastException) {
+            Log.w(Tag, "Invalid download record", error)
+            null
+        } ?: return null
+        return try {
+            val record = JSONObject(raw)
+            Document(
+                record.getString("tree").toUri(),
+                record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
+                record.getString("name"),
+                record.getString("extension"),
+                record.getLong("length"),
+            )
+        } catch (error: JSONException) {
+            Log.w(Tag, "Invalid download record", error)
+            null
+        }
     }
 
     private fun save(id: String, doc: Document) {
@@ -60,7 +74,7 @@ internal class FolderDownloads(private val context: Context) {
         val size = runCatching {
             resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
         }.getOrNull() ?: return null
-        return Saved(uri, doc.length, doc.extension).takeIf { size < 0 || size == doc.length }
+        return Saved(uri, doc.length, doc.extension, doc.tree).takeIf { size < 0 || size == doc.length }
     }
 
     fun hasDocument(id: String): Boolean = prefs.contains(id)
@@ -91,7 +105,13 @@ internal class FolderDownloads(private val context: Context) {
     }
 
     private fun delete(id: String) {
-        val doc = document(id) ?: return
+        val doc = document(id)
+        if (doc == null) {
+            if (prefs.contains(id) && !prefs.edit().remove(id).commit()) {
+                throw IOException("Couldn't clear the invalid download record")
+            }
+            return
+        }
         // Querying explicitly distinguishes a deleted document from a folder we can no longer access.
         val tree = DocumentTree(resolver, doc.tree)
         val uri = doc.uri
@@ -127,6 +147,9 @@ internal class FolderDownloads(private val context: Context) {
             val previous = document(request.id)
             val tree = previous?.tree ?: storage { destinationFor(request.id, destination) }
             if (tree == null) {
+                if (hasDocument(request.id)) {
+                    throw StorageFailure(IOException("Choose a download folder to repair this file"))
+                }
                 cached.download(progressListener)
                 return
             }
@@ -152,7 +175,7 @@ internal class FolderDownloads(private val context: Context) {
             } catch (error: Exception) {
                 if (document(request.id)?.length == 0L) {
                     runCatching { delete(request.id) }
-                        .onFailure { Log.w("FolderDownloads", "Couldn't clean up an incomplete file", it) }
+                        .onFailure { Log.w(Tag, "Couldn't clean up an incomplete file", it) }
                 }
                 checkActive()
                 if (error is IOException) {
@@ -231,6 +254,7 @@ internal class FolderDownloads(private val context: Context) {
             input.reset()
             if (read == 0) throw IOException("The provider sent an empty audio file")
             val extension = downloadAudioExtension(header, read)
+                ?: throw IOException("The provider returned an unrecognized audio container")
             val title = DocumentTree.safeName(request.data.decodeToString(), "Song")
             val name = "$title [${UUID.randomUUID().toString().take(12)}].$extension"
             val planned = Document(tree, null, name, extension)
@@ -268,6 +292,7 @@ internal class FolderDownloads(private val context: Context) {
                 if (transferFailure == null) storage { stream.close() }
                 else runCatching { stream.close() }
             }
+            if (written == 0L) throw IOException("The provider sent an empty audio file")
             if (length >= 0 && written != length) throw IOException("The download ended before the entire file arrived")
             checkActive()
             storage {
@@ -282,21 +307,30 @@ internal class FolderDownloads(private val context: Context) {
     }
 
     private companion object {
+        const val Tag = "FolderDownloads"
         const val MaxAttempts = 4
     }
 }
 
-internal fun downloadAudioExtension(head: ByteArray, read: Int): String {
-    if (read < 4) return "m4a"
-    fun at(offset: Int, text: String) = text.indices.all { head[offset + it] == text[it].code.toByte() }
+internal fun downloadAudioExtension(head: ByteArray, read: Int): String? {
+    val size = read.coerceIn(0, head.size)
+    if (size < 4) return null
+    fun at(offset: Int, text: String) =
+        offset >= 0 && offset <= size - text.length &&
+            text.indices.all { head[offset + it] == text[it].code.toByte() }
     return when {
         at(0, "fLaC") -> "flac"
-        at(0, "OggS") -> if (read >= 36 && (28..read - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
+        at(0, "OggS") -> if (size >= 36 && (28..size - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
         at(0, "ADIF") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xF6) == 0xF0) -> "aac"
         at(0, "ID3") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3"
-        at(0, "RIFF") -> "wav"
+        (at(0, "RIFF") || at(0, "RF64")) && at(8, "WAVE") -> "wav"
+        at(0, "FORM") && (at(8, "AIFF") || at(8, "AIFC")) -> "aiff"
+        at(0, "caff") -> "caf"
+        at(0, "MAC ") -> "ape"
+        at(0, "wvpk") -> "wv"
+        at(4, "ftyp") || at(4, "moov") || at(4, "mdat") || at(4, "wide") -> "m4a"
         head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> "webm"
-        else -> "m4a"
+        else -> null
     }
 }
 

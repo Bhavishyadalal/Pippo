@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.bhavishyadalal.pippo.R
+import com.mochyy.mochymusic.module.ModuleFeature
 import com.bhavishyadalal.pippo.modules.ModuleEntry
 import com.bhavishyadalal.pippo.ui.component.ActionPromptDialog
 import com.bhavishyadalal.pippo.ui.component.LocalZoomOutOverlayState
@@ -82,6 +83,7 @@ private val CardShape = RoundedCornerShape(26.dp)
 @Composable
 fun ModulesScreen(navController: NavController, viewModel: ModulesViewModel = hiltViewModel()) {
     val entries by viewModel.entries.collectAsState()
+    val playbackOrder by viewModel.order.collectAsState()
     val overlay = LocalZoomOutOverlayState.current
     val testerSurface = if (LocalPureBlack.current) Color.Black else Color(0xFF161616)
     val context = LocalContext.current
@@ -91,7 +93,12 @@ fun ModulesScreen(navController: NavController, viewModel: ModulesViewModel = hi
         onDispose { tester?.dismiss() }
     }
     val looks = entries.filter { it.isLookOnly }
-    val sources = entries.filter { !it.isLookOnly }
+    val sourceEntries = entries.filterNot { it.isLookOnly }
+    val playbackRanks = playbackOrder.withIndex().associate { (rank, id) -> id to rank }
+    val audioEntries = sourceEntries.filter { it.adds(ModuleFeature.AudioSource) }
+        .sortedBy { playbackRanks[it.id] ?: Int.MAX_VALUE }.iterator()
+    // Project the shared playback order onto the audio slots without moving lyrics-only or metadata-only rows.
+    val sources = sourceEntries.map { if (it.adds(ModuleFeature.AudioSource)) audioEntries.next() else it }
     val open: (ModuleEntry) -> Unit = { navController.navigate(moduleRoute(it.id)) }
     val findMore = { overlay.showFindModulesSheet(viewModel) { id -> navController.navigate(moduleRoute(id)) } }
     val updating by viewModel.updating.collectAsState()

@@ -15,15 +15,27 @@ class CallWatcher(
     private var stopWatching: (() -> Unit)? = null
     private var inCall = false
 
-    fun start() {
-        if (stopWatching != null) return
-        stopWatching = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) watchAudioMode() else watchPhoneState()
+    fun start(): Boolean {
+        if (stopWatching != null) return true
+        stopWatching = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) watchAudioMode() else watchPhoneState()
+        } catch (_: SecurityException) {
+            android.util.Log.w("CallWatcher", "Call observation permission unavailable")
+            null
+        } catch (_: RuntimeException) {
+            android.util.Log.w("CallWatcher", "Call observation unavailable")
+            null
+        }
+        return stopWatching != null
     }
 
     fun stop() {
-        stopWatching?.invoke()
+        val cleanup = stopWatching
         stopWatching = null
         inCall = false
+        try { cleanup?.invoke() } catch (_: RuntimeException) {
+            android.util.Log.w("CallWatcher", "Call observation cleanup failed")
+        }
     }
 
     private fun report(nowInCall: Boolean) {
@@ -38,13 +50,20 @@ class CallWatcher(
         val audioManager = context.getSystemService(AudioManager::class.java)
         val listener = AudioManager.OnModeChangedListener { mode -> report(mode != AudioManager.MODE_NORMAL) }
         audioManager.addOnModeChangedListener(ContextCompat.getMainExecutor(context), listener)
+        // Also sample an interruption already active when mixing was enabled.
+        try {
+            report(audioManager.mode != AudioManager.MODE_NORMAL)
+        } catch (error: RuntimeException) {
+            runCatching { audioManager.removeOnModeChangedListener(listener) }
+            throw error
+        }
         return { audioManager.removeOnModeChangedListener(listener) }
     }
 
     // before android 12 the call state needs no permission, it just can't see voip calls
     @Suppress("DEPRECATION")
-    private fun watchPhoneState(): () -> Unit {
-        val telephony = context.getSystemService(TelephonyManager::class.java) ?: return {}
+    private fun watchPhoneState(): (() -> Unit)? {
+        val telephony = context.getSystemService(TelephonyManager::class.java) ?: return null
         val listener = object : android.telephony.PhoneStateListener() {
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onCallStateChanged(state: Int, phoneNumber: String?) {

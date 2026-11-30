@@ -2,14 +2,8 @@
 
 package com.bhavishyadalal.pippo.ui.screens.settings.modules
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,51 +11,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.bhavishyadalal.pippo.R
 import com.bhavishyadalal.pippo.modules.ModuleEntry
+import com.bhavishyadalal.pippo.ui.component.ReorderableRows
 import com.bhavishyadalal.pippo.ui.component.SwipeAction
 import com.bhavishyadalal.pippo.ui.component.SwipeActionsBox
 import com.bhavishyadalal.pippo.ui.component.SwipeRemoveColor
 import com.bhavishyadalal.pippo.ui.screens.audiolab.LabColors
 import com.bhavishyadalal.pippo.ui.theme.InterFontFamily
-import kotlin.math.roundToInt
 
 private val RowGap = 12.dp
-private val HandleWidth = 44.dp
 
 @Composable
 internal fun ModuleList(
@@ -73,101 +48,29 @@ internal fun ModuleList(
     updating: String? = null,
     onUpdate: (ModuleEntry) -> Unit = {},
 ) {
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    // rows sit on fixed slots so they can slide; a big system font makes the slots taller
-    val rowHeight = 104.dp + 28.dp * (density.fontScale - 1f).coerceAtLeast(0f)
-    val slotPx = with(density) { (rowHeight + RowGap).toPx() }
+    val rowHeight = 104.dp + 28.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
     val byId = entries.associateBy { it.id }
-    var order by remember { mutableStateOf(entries.map { it.id }) }
-    var dragging by remember { mutableStateOf<String?>(null) }
-    // a saved order or a new module coming in mustn't yank the list while a row is held
-    LaunchedEffect(entries.map { it.id }) { if (dragging == null) order = entries.map { it.id } }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    val currentOrder by rememberUpdatedState(order)
-    val currentOnReorder by rememberUpdatedState(onReorder)
-    val shown = order.filter { it in byId }
-
-    Box(Modifier.fillMaxWidth().height(rowHeight * shown.size + RowGap * (shown.size - 1).coerceAtLeast(0))) {
-        shown.forEachIndexed { index, id ->
-            val entry = byId.getValue(id)
-            key(id) {
-                val isDragged = dragging == id
-                // one position per row: follows the finger while held, springs to its slot after
-                val y = remember { Animatable(index * slotPx) }
-                val held = remember { floatArrayOf(index * slotPx) }
-                LaunchedEffect(isDragged, index) {
-                    if (!isDragged) {
-                        y.snapTo(held[0])
-                        y.animateTo(index * slotPx, spring(dampingRatio = 0.8f, stiffness = 500f))
-                    }
-                }
-                val lift by animateFloatAsState(if (isDragged) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 600f), label = "lift")
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .zIndex(if (isDragged) 1f else 0f)
-                        .offset {
-                            if (isDragged) held[0] = index * slotPx + dragOffset
-                            IntOffset(0, (if (isDragged) held[0] else y.value).roundToInt())
-                        }
-                        .graphicsLayer {
-                            scaleX = 1f + 0.025f * lift
-                            scaleY = 1f + 0.025f * lift
-                        }
-                        .fillMaxWidth()
-                        .height(rowHeight),
-                ) {
-                    val removeLabel = stringResource(R.string.module_remove_short)
-                    SwipeActionsBox(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        end = if (entry.removable) {
-                            { SwipeAction(R.drawable.delete, SwipeRemoveColor, removeLabel) { onRemove(entry) } }
-                        } else null,
-                        enabled = !isDragged,
-                        slab = false,
-                    ) {
-                        ModuleCard(entry, lifted = isDragged, updating = updating == id, onUpdate = { onUpdate(entry) }, onClick = { onOpen(entry) })
-                    }
-                    DragHandle(
-                        Modifier
-                            .width(HandleWidth)
-                            .fillMaxHeight()
-                            .pointerInput(Unit) { detectTapGestures {} }
-                            .pointerInput(id) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        dragging = id
-                                        dragOffset = 0f
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                    onDrag = { change, amount ->
-                                        change.consume()
-                                        dragOffset += amount.y
-                                        val list = currentOrder
-                                        val from = list.indexOf(id)
-                                        val to = (from + (dragOffset / slotPx).roundToInt()).coerceIn(0, list.size - 1)
-                                        if (to != from) {
-                                            order = list.toMutableList().apply { add(to, removeAt(from)) }
-                                            dragOffset -= (to - from) * slotPx
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        dragging = null
-                                        dragOffset = 0f
-                                        currentOnReorder(currentOrder)
-                                    },
-                                    onDragCancel = {
-                                        dragging = null
-                                        dragOffset = 0f
-                                        currentOnReorder(currentOrder)
-                                    },
-                                )
-                            },
-                    )
-                }
+    ReorderableRows(
+        order = entries.map { it.id },
+        rowHeight = rowHeight,
+        rowGap = RowGap,
+        name = { byId.getValue(it).module.info.name },
+        onReorder = onReorder,
+    ) { id, _, lifted, modifier, handle ->
+        val entry = byId.getValue(id)
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            val removeLabel = stringResource(R.string.module_remove_short)
+            SwipeActionsBox(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                end = if (entry.removable) {
+                    { SwipeAction(R.drawable.delete, SwipeRemoveColor, removeLabel) { onRemove(entry) } }
+                } else null,
+                enabled = !lifted,
+                slab = false,
+            ) {
+                ModuleCard(entry, lifted = lifted, updating = updating == id, onUpdate = { onUpdate(entry) }, onClick = { onOpen(entry) })
             }
+            handle()
         }
     }
 }
@@ -245,20 +148,5 @@ private fun UpdatePill(updating: Boolean, onClick: () -> Unit) {
             stringResource(if (updating) R.string.module_updating else R.string.module_update),
             fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Black, maxLines = 1,
         )
-    }
-}
-
-// the mock's three lines beside each card
-@Composable
-private fun DragHandle(modifier: Modifier) {
-    Canvas(modifier) {
-        val w = 22.dp.toPx()
-        val x0 = size.width - w - 2.dp.toPx()
-        val gap = 7.dp.toPx()
-        val c = Color.White.copy(alpha = 0.55f)
-        for (i in -1..1) {
-            val y = size.height / 2 + i * gap
-            drawLine(c, Offset(x0, y), Offset(x0 + w, y), 1.6.dp.toPx(), StrokeCap.Round)
-        }
     }
 }

@@ -29,8 +29,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,20 +36,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.em
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.request.crossfade
-import coil3.size.Precision
-import coil3.size.Size as CoilSize
 import com.bhavishyadalal.pippo.constants.PlayerCoverStyle
-import com.bhavishyadalal.pippo.ui.utils.resize
+import com.bhavishyadalal.pippo.ui.player.AdaptiveArtwork
 import kotlin.math.min
 
 @Immutable
@@ -207,7 +199,6 @@ fun DiscCover(
      */
     saturationProvider: () -> Float = { 1f },
 ) {
-    val context = LocalContext.current
     val density = LocalDensity.current
     val geometry = remember(style) { discGeometryFor(style) }
 
@@ -283,16 +274,8 @@ fun DiscCover(
                     .background(LabelFallback),
             ) {
                 if (artworkUrl != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(artworkUrl.resize(1200, 1200))
-                            .allowHardware(true)
-                            .crossfade(300)
-                            .size(CoilSize(1200, 1200))
-                            .precision(Precision.INEXACT)
-                            .build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    AdaptiveArtwork(
+                        url = artworkUrl,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { colorFilter = pausedFilter(saturationProvider()) },
@@ -344,16 +327,8 @@ fun DiscCover(
             val side = boxSide * card.side
             val cardLeftPx = with(density) { (maxWidth.value * card.centerX - side / 2f).dp.toPx() }
             val cardTopPx = with(density) { (maxHeight.value * card.centerY - side / 2f).dp.toPx() }
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(cardArt.resize(1200, 1200))
-                    .allowHardware(true)
-                    .crossfade(300)
-                    .size(CoilSize(1200, 1200))
-                    .precision(Precision.INEXACT)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            AdaptiveArtwork(
+                url = cardArt,
                 modifier = Modifier
                     .requiredSize(side.dp)
                     .offset { IntOffset(cardLeftPx.toInt(), cardTopPx.toInt()) }

@@ -1,16 +1,15 @@
-## 🚀 What does this PR do?
-- [ ] 🐛 Fixes a bug (Issue #___)
-- [ ] ✨ Adds a new feature
-- [ ] 🎨 UI/Design update
-- [ ] ⚡ Performance improvement
-- [ ] 🧹 Code refactoring
+## Summary
 
-## 📸 Screenshots / Recordings
-## 🛠️ Checklist
-- [ ] My code follows the project's style guidelines.
-- [ ] I have tested my changes on an Android device/emulator.
-- [ ] I have verified that no new warnings/errors are introduced.
-- [ ] I have updated the documentation (if necessary).
-- [ ] I use LLM's tool partially to make changes and i already reviewed them
+<!-- Describe the user-facing change and link the related issue, if there is one. -->
 
-## 📝 Additional Notes
+## Verification
+
+<!-- List the checks you ran, device details and any areas still to verify. -->
+
+## Screenshots or recordings
+
+<!-- Include before and after images for visible changes. -->
+
+## Compatibility
+
+<!-- Note any impact on older Android versions, saved settings or existing modules. -->

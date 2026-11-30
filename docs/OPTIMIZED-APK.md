@@ -1,29 +1,41 @@
 # Build an optimized Pippo APK
 
-## Open and run
+[Project README](../README.md) · [Documentation](README.md) · [Actions](https://github.com/Bhavishyadalal/Pippo/actions)
 
-The builder is on `design/pippo-design-system`. Main and the backup branch are preserved.
+## Build on GitHub
 
 1. Open [Android Release APK](https://github.com/Bhavishyadalal/Pippo/actions/workflows/android.yml).
-2. Press **Run workflow** and select **design/pippo-design-system** in the branch selector.
-3. Use **arm64** and **auto** for the simplest build. Press **Run workflow** yourself.
-4. When it completes, open the run and download the `pippo-arm64-gms-preview-optimized-…` or `pippo-arm64-gms-release-optimized-…` artifact. Extract the ZIP and install its APK. The run summary also links to the artifact.
+2. Choose **Run workflow** and select **stable-0.1.4** to build that source snapshot.
+3. Choose your architecture and signing mode, then run the workflow.
+4. Open the finished run and download the optimized APK artifact. Extract the ZIP to install the APK.
 
-The new **Optimized Release APK** workflow uses the same shared builder. GitHub normally discovers new workflow entries from the default branch; the existing Android Release APK entry lets you run the design branch now without merging the app changes into main. Use the design branch when running either entry to build the new design system.
+**Optimized Release APK** uses the same builder when available in the workflow list. These workflows run on demand and deliver artifacts through Actions. The published APKs are listed in [Releases](https://github.com/Bhavishyadalal/Pippo/releases).
 
-The workflow is manual only. Creating or pushing it does not run a build or publish an APK. It uploads build artifacts rather than creating GitHub releases.
+| Setting | When to use it |
+| --- | --- |
+| **ARM64** | Smaller build for ARM64 phones and tablets |
+| **Universal** | Broader ABI coverage, including x86 devices |
+| **Auto signing** | Uses private signing with a full secret set and preview signing when no signing secrets are configured |
+| **Preview signing** | Uses a temporary key for this run |
+| **Release signing** | Requires the private release key configuration |
 
-## Build choices
+Both signing modes here build the optimized, non-debuggable release APK with application ID `com.bhavishyadalal.pippo`. Android requires the same signing key for in-place updates. Preview keys change between runs. Debug builds use a separate application ID.
 
-- **arm64:** one ABI, smaller download and less native compilation; suitable for modern ARM64 phones.
-- **universal:** all ABIs supported by the app; larger and slower to build.
-- **auto signing:** all four secrets configured means private release signing; no secrets means temporary preview signing. Partial signing configuration fails early with the missing names.
-- **preview signing:** no signing secrets needed. A temporary key is generated for this run.
-- **release signing:** requires your private signing secrets and fails before compilation when they are missing or invalid.
+## Local development
 
-Both preview and private release modes use the real **release build type**: non-debuggable, R8 code optimization/minification and resource shrinking enabled. Preview refers to its signing key, not debug build behavior. All use the release application ID `com.bhavishyadalal.pippo`.
+Use JDK 21 and install the Android 37.0 SDK platform, Build Tools 36.0.0, NDK 27.0.12077973 and CMake 3.22.1. The optimized workflow uses this toolchain. [Shared build action](../.github/actions/build-optimized-apk/action.yml)
 
-A preview key changes on every run. For consistent updates, configure and keep the same private release key. Changing between signing keys can prevent installing over an existing APK. The older `.debug` application is a separate installation.
+Build a universal FOSS debug APK:
+
+```bash
+./gradlew assembleUniversalFossDebug -PpippoBuildAbi=universal
+```
+
+Run the matching lint and unit-test tasks:
+
+```bash
+./gradlew :app:lintUniversalFossDebug :app:testUniversalFossDebugUnitTest -PpippoBuildAbi=universal
+```
 
 ## Private release signing (recommended for ongoing use)
 
@@ -63,7 +75,7 @@ On Windows PowerShell:
 
 Create each repository secret separately using **New repository secret**. Paste the contents of `pippo-keystore-base64.txt` into `KEYSTORE_BASE64`, the alias `pippo` into `KEY_ALIAS`, and your chosen passwords into the two password secrets. Keep the keystore, its encoded file and passwords out of commits, issues and chat. GitHub does not let you read a stored secret back later.
 
-After all four are present, **auto** uses private release signing; you can also select **release** to require it explicitly.
+After all four are present, **auto** uses private release signing. Select **release** to require it explicitly.
 
 ## Optimization and diagnosis
 
@@ -71,4 +83,4 @@ The shared action builds a single selected release variant, caches Gradle depend
 
 The action verifies the APK signature, release application ID and non-debuggable manifest, and requires R8 mapping output. The mapping is uploaded as a separate diagnostic artifact. APKs are already compressed, so artifact upload skips redundant compression. Private keystores are removed after success or failure and are excluded from the explicit native cache.
 
-This workflow was prepared by source inspection only. It has not been dispatched or built as part of this change. Successful compilation and actual device performance still require running the workflow and testing its APK.
+The 0.1.4 [verification status](README.md#pippo-014) is documented separately from these build instructions.

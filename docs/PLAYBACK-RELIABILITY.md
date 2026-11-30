@@ -1,5 +1,9 @@
 # Playback reliability and module URL fixes
 
+[Documentation](README.md) · [Current 0.1.4 source notes](README.md#pippo-014)
+
+> **Historical note.** This page records work from the 0.1.2 development cycle. Build and branch details refer to that cycle.
+
 Work branch: `preview-beta-v0.1.2`, starting at the restored `18d83a58` tree (same files as `1e17d0b8`). Main, stable and backup are preserved. The owner explicitly authorized logic/function testing for this task; no APK generation, GitHub Actions or deployment is authorized or performed.
 
 ## Findings and changes
