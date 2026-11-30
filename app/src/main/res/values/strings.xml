@@ -227,6 +227,8 @@
     <string name="playlist_imported">Playlist imported</string>
     <string name="removed_song_from_playlist">Removed \"%s\" from playlist</string>
     <string name="playlist_synced">Playlist synced</string>
+    <string name="playlist_sync_failed">Couldn’t sync the playlist. Try again.</string>
+    <string name="playlist_move_failed">Couldn’t finish moving the song.</string>
     <string name="undo">Undo</string>
 
     <!-- Player -->

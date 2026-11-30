@@ -6,13 +6,14 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.innertube.YouTube
-import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.models.YTItem
 import com.music.innertube.models.filterExplicit
 import com.music.innertube.models.filterVideoSongs
+import com.music.innertube.models.filterYoutubeShorts
 import com.music.innertube.utils.YouTubeUrlParser
 import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
+import com.mochyy.mochymusic.constants.HideYoutubeShortsKey
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.db.entities.SearchHistory
 import com.mochyy.mochymusic.utils.OfflineMode
@@ -27,6 +28,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -74,6 +76,8 @@ constructor(
                         }
                     } else {
                         val parsedUrl = YouTubeUrlParser.parse(query)
+                        // Replace the previous query's tappable results while the network loads.
+                        _viewState.value = SearchSuggestionViewState()
                         // A new query cancels this delay; links and empty/offline queries stay immediate.
                         if (parsedUrl == null) delay(300L)
                         val parsedItem = if (parsedUrl != null) fetchParsedUrlItem(parsedUrl) else null
@@ -82,6 +86,7 @@ constructor(
                         currentCoroutineContext().ensureActive()
                         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                        val hideShorts = context.dataStore.get(HideYoutubeShortsKey, true)
 
                         database
                             .searchHistory(query)
@@ -105,21 +110,21 @@ constructor(
                                         ?.filter { it.id != parsedItem?.id }
                                         ?.filterExplicit(hideExplicit)
                                         ?.filterVideoSongs(hideVideoSongs)
+                                        ?.filterYoutubeShorts(hideShorts)
                                         .orEmpty(),
                                     isFromLink = parsedUrl != null
                                 )
                             }
                     }
-                }.collect {
+                }.buffer(0).collect {
                     _viewState.value = it
                 }
         }
     }
 
     private suspend fun fetchParsedUrlItem(parsedUrl: YouTubeUrlParser.ParsedUrl): YTItem? {
-        println("[LINK_PARSE_DEBUG] Fetching metadata for: $parsedUrl")
         return try {
-            val item = when (parsedUrl) {
+            when (parsedUrl) {
                 is YouTubeUrlParser.ParsedUrl.Video -> {
                     YouTube.queue(listOf(parsedUrl.id)).getOrNull()?.firstOrNull()
                 }
@@ -128,13 +133,11 @@ constructor(
                     YouTube.artist(parsedUrl.id).getOrNull()?.artist
                 }
             }
-            println("[LINK_PARSE_DEBUG] Fetch successful: ${item?.id} (${item?.javaClass?.simpleName})")
-            item
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            println("[LINK_PARSE_DEBUG] Fetch failed: ${e.message}")
-            e.printStackTrace()
+            currentCoroutineContext().ensureActive()
+            android.util.Log.w("SearchSuggestions", "Couldn't load the linked item", e)
             null
         }
     }

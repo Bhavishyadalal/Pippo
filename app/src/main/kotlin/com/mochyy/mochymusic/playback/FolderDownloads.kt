@@ -12,6 +12,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.Downloader
 import com.mochyy.mochymusic.utils.DocumentTree
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -38,13 +39,26 @@ internal class FolderDownloads(private val context: Context) {
         val length: Long = 0,
     )
 
-    private fun document(id: String): Document? = prefs.getString(id, null)?.let { raw ->
-        val record = JSONObject(raw)
-        Document(
-            record.getString("tree").toUri(), record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
-            record.getString("name"),
-            record.getString("extension"), record.getLong("length"),
-        )
+    private fun document(id: String): Document? {
+        val raw = try {
+            prefs.getString(id, null)
+        } catch (error: ClassCastException) {
+            Log.w(Tag, "Invalid download record", error)
+            null
+        } ?: return null
+        return try {
+            val record = JSONObject(raw)
+            Document(
+                record.getString("tree").toUri(),
+                record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
+                record.getString("name"),
+                record.getString("extension"),
+                record.getLong("length"),
+            )
+        } catch (error: JSONException) {
+            Log.w(Tag, "Invalid download record", error)
+            null
+        }
     }
 
     private fun save(id: String, doc: Document) {
@@ -91,7 +105,13 @@ internal class FolderDownloads(private val context: Context) {
     }
 
     private fun delete(id: String) {
-        val doc = document(id) ?: return
+        val doc = document(id)
+        if (doc == null) {
+            if (prefs.contains(id) && !prefs.edit().remove(id).commit()) {
+                throw IOException("Couldn't clear the invalid download record")
+            }
+            return
+        }
         // Querying explicitly distinguishes a deleted document from a folder we can no longer access.
         val tree = DocumentTree(resolver, doc.tree)
         val uri = doc.uri
@@ -127,6 +147,9 @@ internal class FolderDownloads(private val context: Context) {
             val previous = document(request.id)
             val tree = previous?.tree ?: storage { destinationFor(request.id, destination) }
             if (tree == null) {
+                if (hasDocument(request.id)) {
+                    throw StorageFailure(IOException("Choose a download folder to repair this file"))
+                }
                 cached.download(progressListener)
                 return
             }
@@ -152,7 +175,7 @@ internal class FolderDownloads(private val context: Context) {
             } catch (error: Exception) {
                 if (document(request.id)?.length == 0L) {
                     runCatching { delete(request.id) }
-                        .onFailure { Log.w("FolderDownloads", "Couldn't clean up an incomplete file", it) }
+                        .onFailure { Log.w(Tag, "Couldn't clean up an incomplete file", it) }
                 }
                 checkActive()
                 if (error is IOException) {
@@ -268,6 +291,7 @@ internal class FolderDownloads(private val context: Context) {
                 if (transferFailure == null) storage { stream.close() }
                 else runCatching { stream.close() }
             }
+            if (written == 0L) throw IOException("The provider sent an empty audio file")
             if (length >= 0 && written != length) throw IOException("The download ended before the entire file arrived")
             checkActive()
             storage {
@@ -282,6 +306,7 @@ internal class FolderDownloads(private val context: Context) {
     }
 
     private companion object {
+        const val Tag = "FolderDownloads"
         const val MaxAttempts = 4
     }
 }
