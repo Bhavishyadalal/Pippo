@@ -237,12 +237,12 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
             name = modules::nameOf,
             logo = ::providerLogo,
             usable = { id ->
-                SourceModules.supportsDownloadQuality(id, downloadQuality) &&
+                SourceModules.supportsDownloadQuality(id, downloadQuality ?: DownloadQuality.HIGH) &&
                     (id == SourceModules.YouTubeId || usable(id))
             },
             status = { id ->
                 when {
-                    !SourceModules.supportsDownloadQuality(id, downloadQuality) -> incompatibleQuality
+                    !SourceModules.supportsDownloadQuality(id, downloadQuality ?: DownloadQuality.HIGH) -> incompatibleQuality
                     id == SourceModules.YouTubeId -> youTubeForDownloads
                     else -> shownModules.firstOrNull { it.id == id }?.let(moduleStatus) ?: statusNotInstalled
                 }
@@ -260,7 +260,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
 
 @Composable
 internal fun DownloadQualityGroup(
-    quality: DownloadQuality,
+    quality: DownloadQuality?,
     onQuality: (DownloadQuality) -> Unit,
 ) {
     LabGroup {
@@ -269,7 +269,7 @@ internal fun DownloadQualityGroup(
                 stringResource(option.downloadTitleRes),
                 stringResource(option.downloadDetailRes),
                 selected = quality == option,
-                enabled = true,
+                enabled = quality != null,
             ) {
                 onQuality(option)
             }

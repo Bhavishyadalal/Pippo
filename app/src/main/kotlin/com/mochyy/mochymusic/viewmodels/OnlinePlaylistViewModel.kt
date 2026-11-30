@@ -14,6 +14,8 @@ import com.music.innertube.models.filterVideoSongs
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.DataSaver
+import com.mochyy.mochymusic.utils.OfflineMode
 import com.mochyy.mochymusic.utils.get
 import com.mochyy.mochymusic.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,7 +26,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -37,7 +43,10 @@ class OnlinePlaylistViewModel @Inject constructor(
     val playlistId = savedStateHandle.get<String>("playlistId")!!
 
     val playlist = MutableStateFlow<PlaylistItem?>(null)
-    val playlistSongs = MutableStateFlow<List<SongItem>>(emptyList())
+    private val rawSongs = MutableStateFlow<List<SongItem>>(emptyList())
+    val playlistSongs = combine(rawSongs, context.dataStore.data) { songs, settings ->
+        songs.filterVideoSongs(settings[HideVideoSongsKey] ?: false)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val relatedItems = MutableStateFlow<List<YTItem>>(emptyList())
 
     private val _isLoading = MutableStateFlow(true)
@@ -52,109 +61,130 @@ class OnlinePlaylistViewModel @Inject constructor(
     val dbPlaylist = database.playlistByBrowseId(playlistId)
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    var continuation: String? = null
-        private set
+    private val _nextPage = MutableStateFlow<String?>(null)
+    val nextPage = _nextPage.asStateFlow()
+    private val _pageError = MutableStateFlow(false)
+    val pageError = _pageError.asStateFlow()
 
-    private var proactiveLoadJob: Job? = null
+    private var generation = 0
+    private var loadJob: Job? = null
+    private val visited = mutableSetOf<String>()
+    private val songIds = mutableSetOf<String>()
+    private var incomplete = false
+    private var noProgress = 0
+    private var loadingAll = false
 
     init {
-        fetchInitialPlaylistData()
-    }
-
-    private fun fetchInitialPlaylistData() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _isLoading.value = true
-            _error.value = null
-            continuation = null
-            proactiveLoadJob?.cancel()
-
-            YouTube.playlist(playlistId)
-                .onSuccess { playlistPage ->
-                    playlist.value = playlistPage.playlist
-                    playlistSongs.value = applySongFilters(playlistPage.songs)
-                    relatedItems.value = playlistPage.related ?: emptyList()
-                    continuation = playlistPage.songsContinuation
-                    _isLoading.value = false
-                    if (continuation != null) {
-                        startProactiveBackgroundLoading()
-                    }
-                }.onFailure { throwable ->
-                    _error.value = throwable.message ?: "Failed to load playlist"
-                    _isLoading.value = false
-                    reportException(throwable)
-                }
-        }
-    }
-
-    private fun startProactiveBackgroundLoading() {
-        proactiveLoadJob?.cancel()
-        proactiveLoadJob = viewModelScope.launch(Dispatchers.IO) {
-            var currentProactiveToken = continuation
-            while (currentProactiveToken != null && isActive) {
-
-                if (_isLoadingMore.value) {
-
-                    break
-                }
-
-                YouTube.playlistContinuation(currentProactiveToken)
-                    .onSuccess { playlistContinuationPage ->
-                        val currentSongs = playlistSongs.value.toMutableList()
-                        currentSongs.addAll(playlistContinuationPage.songs)
-                        playlistSongs.value = applySongFilters(currentSongs)
-                        currentProactiveToken = playlistContinuationPage.continuation
-
-                        this@OnlinePlaylistViewModel.continuation = currentProactiveToken
-                    }.onFailure { throwable ->
-                        reportException(throwable)
-                        currentProactiveToken = null
-                    }
-            }
-
-        }
-    }
-
-    fun loadMoreSongs() {
-        if (_isLoadingMore.value) return
-
-        val tokenForManualLoad = continuation ?: return
-
-        proactiveLoadJob?.cancel()
-        _isLoadingMore.value = true
-
-        viewModelScope.launch(Dispatchers.IO) {
-            YouTube.playlistContinuation(tokenForManualLoad)
-                .onSuccess { playlistContinuationPage ->
-                    val currentSongs = playlistSongs.value.toMutableList()
-                    currentSongs.addAll(playlistContinuationPage.songs)
-                    playlistSongs.value = applySongFilters(currentSongs)
-                    continuation = playlistContinuationPage.continuation
-                }.onFailure { throwable ->
-                    reportException(throwable)
-                }.also {
-                    _isLoadingMore.value = false
-
-                    if (continuation != null && isActive) {
-                        startProactiveBackgroundLoading()
-                    }
-                }
-        }
+        retry()
     }
 
     fun retry() {
-        proactiveLoadJob?.cancel()
-        fetchInitialPlaylistData()
+        val owner = ++generation
+        loadJob?.cancel()
+        _isLoading.value = true
+        _isLoadingMore.value = false
+        _error.value = null
+        _pageError.value = false
+        _nextPage.value = null
+        visited.clear()
+        songIds.clear()
+        incomplete = false
+        noProgress = 0
+        loadingAll = false
+        rawSongs.value = emptyList()
+        playlist.value = null
+        relatedItems.value = emptyList()
+        loadJob = viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { YouTube.playlist(playlistId).getOrThrow() }
+                if (owner != generation) return@launch
+                playlist.value = page.playlist
+                rawSongs.value = page.songs.filter { songIds.add(it.id) }
+                relatedItems.value = page.related.orEmpty()
+                _nextPage.value = page.songsContinuation
+                _isLoading.value = false
+                if (!OfflineMode.isOn && !DataSaver.isActive(context)) loadPages(owner, 2)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (owner == generation) {
+                    _error.value = error.message ?: "Failed to load playlist"
+                    reportException(error)
+                }
+            } finally {
+                if (owner == generation) _isLoading.value = false
+            }
+        }
     }
 
-    private fun applySongFilters(songs: List<SongItem>): List<SongItem> {
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        return songs
-            .distinctBy { it.id }
-            .filterVideoSongs(hideVideoSongs)
+    fun playbackSongs(): List<SongItem> =
+        rawSongs.value.filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
+
+    fun loadMoreSongs() {
+        if (loadJob?.isActive == true || _nextPage.value == null) return
+        val owner = generation
+        loadJob = viewModelScope.launch { loadPages(owner, 1) }
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        proactiveLoadJob?.cancel()
+    fun withAllSongs(onReady: (List<SongItem>) -> Unit) {
+        if (loadingAll) return
+        loadingAll = true
+        val owner = generation
+        val previous = loadJob
+        loadJob = viewModelScope.launch {
+            try {
+                previous?.join()
+                if (owner != generation || playlist.value == null) return@launch
+                if (_nextPage.value != null) loadPages(owner, 100)
+                if (owner == generation && _nextPage.value == null && !incomplete) {
+                    onReady(rawSongs.value.filterVideoSongs(context.dataStore.data.first()[HideVideoSongsKey] ?: false))
+                } else if (owner == generation) {
+                    _pageError.value = true
+                }
+            } finally {
+                if (owner == generation) loadingAll = false
+            }
+        }
+    }
+
+    private suspend fun loadPages(owner: Int, limit: Int) {
+        if (_nextPage.value == null) return
+        _isLoadingMore.value = true
+        _pageError.value = false
+        try {
+            repeat(limit) {
+                val token = _nextPage.value ?: return
+                if (token in visited) {
+                    incomplete = true
+                    _nextPage.value = null
+                    _pageError.value = true
+                    return
+                }
+                val page = withContext(Dispatchers.IO) { YouTube.playlistContinuation(token).getOrThrow() }
+                currentCoroutineContext().ensureActive()
+                if (owner != generation) return
+                visited.add(token)
+                val added = page.songs.filter { songIds.add(it.id) }
+                if (added.isNotEmpty()) rawSongs.value += added
+                noProgress = if (added.isEmpty()) noProgress + 1 else 0
+                val next = page.continuation
+                if (next != null && (next in visited || noProgress >= 2)) {
+                    incomplete = true
+                    _nextPage.value = null
+                    _pageError.value = true
+                    return
+                }
+                _nextPage.value = next
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (owner == generation) {
+                _pageError.value = true
+                reportException(error)
+            }
+        } finally {
+            if (owner == generation) _isLoadingMore.value = false
+        }
     }
 }
