@@ -93,6 +93,5 @@
     <string name="channel_yes">Yes</string>
     <string name="channel_no">No</string>
     <string name="update_allow_unknown_apps">Let Pippo install unknown apps in Settings, then come back and press Install here again.</string>
-    <string name="pippo_manual_updates">Updates are installed manually</string>
     <string name="pippo_view_releases">View releases</string>
 </resources>
