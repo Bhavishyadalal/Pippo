@@ -524,7 +524,7 @@ class SourceModules @Inject constructor(
         private const val Tag = "SourceModules"
         // how long a module may take to find a song before the next provider in the order plays it
         private const val ModuleTimeoutMs = 12_000L
-        private const val ReadyProviderGraceMs = 900L
+        private const val ReadyProviderGraceMs = 500L
         private const val QualityProviderGraceMs = 3_000L
         private const val UnspecifiedLossyRank = 0
         private const val LowRank = 1

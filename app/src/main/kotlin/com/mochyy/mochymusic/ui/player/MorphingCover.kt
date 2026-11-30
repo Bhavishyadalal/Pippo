@@ -92,6 +92,7 @@ import coil3.request.crossfade
 import coil3.request.transformations
 import coil3.size.Precision
 import coil3.size.Size as CoilSize
+import com.mochyy.mochymusic.playback.PlaybackReadAhead
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.constants.ThumbnailCornerRadius
@@ -1421,9 +1422,9 @@ private fun CoverPicture(thumbnailUrl: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val imageRequest = remember(thumbnailUrl) {
         ImageRequest.Builder(context)
-            .data(thumbnailUrl?.let { com.mochyy.mochymusic.playback.PlaybackReadAhead.artworkUrl(it) })
+            .data(thumbnailUrl?.let { PlaybackReadAhead.artworkUrl(it) })
             .allowHardware(true)
-            .size(CoilSize(1200, 1200))
+            .size(CoilSize(PlaybackReadAhead.ArtworkPixels, PlaybackReadAhead.ArtworkPixels))
             .precision(Precision.INEXACT)
             .crossfade(false)
             .build()

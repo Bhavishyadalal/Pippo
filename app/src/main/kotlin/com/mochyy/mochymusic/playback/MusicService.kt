@@ -845,7 +845,7 @@ class MusicService :
     private var readAheadJob: Job? = null
     private var artworkAheadJob: Job? = null
     private var readAheadPlan: Pair<Long, List<String>>? = null
-    private var artworkAheadUrls = emptyList<String>()
+    private var artworkAheadUrl: String? = null
     private var lastReadAheadOccurrence = Long.MIN_VALUE
     private var playedSequence = 0L
     private val readAheadAge = LinkedHashMap<String, Long>()
@@ -1612,7 +1612,7 @@ class MusicService :
             .collect(scope) {
                 readAheadPlan = null
                 artworkAheadJob?.cancel()
-                artworkAheadUrls = emptyList()
+                artworkAheadUrl = null
                 prefetchJob?.cancel()
                 schedulePlaybackReadAhead()
             }
@@ -5797,20 +5797,27 @@ class MusicService :
         val enabled = dataStore.get(PlaybackReadAheadKey, true)
         val canWarm = enabled && readAheadCanUseNetwork()
         val online = canWarm && playing
-        val covers = if (online) upcoming.mapNotNull { item ->
+        val nextCover = if (online) upcoming.firstOrNull()?.let { item ->
             (item.metadata?.thumbnailUrl ?: item.mediaMetadata.artworkUri?.toString())
                 ?.let { PlaybackReadAhead.artworkUrl(it) }
                 ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-        }.distinct() else emptyList()
-        if (covers != artworkAheadUrls) {
-            artworkAheadUrls = covers
+        } else null
+        if (nextCover != artworkAheadUrl) {
+            artworkAheadUrl = nextCover
             artworkAheadJob?.cancel()
-            artworkAheadJob = if (covers.isEmpty()) null else scope.launch(Dispatchers.IO) {
+            artworkAheadJob = if (nextCover == null) null else scope.launch {
                 delay(ArtworkAheadDelayMs)
-                for (url in covers) {
-                    if (!readAheadCanUseNetwork()) break
-                    runCatching { PlaybackReadAhead.warmArtwork(applicationContext, url) }
-                    ensureActive()
+                if (!player.isPlaying || player.totalBufferedDuration < 5_000L || !readAheadCanUseNetwork()) {
+                    artworkAheadUrl = null
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    try {
+                        PlaybackReadAhead.warmArtwork(applicationContext, nextCover)
+                    } catch (error: Exception) {
+                        ensureActive()
+                        Timber.tag(TAG).d(error, "Couldn't prepare upcoming artwork")
+                    }
                 }
             }
         }
