@@ -36,6 +36,7 @@ fun ProviderOrder(
     logo: (String) -> Int?,
     usable: (String) -> Boolean,
     onReorder: (List<String>) -> Unit,
+    dragFromHandle: Boolean = false,
     /** the small line under a provider's name */
     status: (String) -> String? = { null },
     onTap: (String) -> Unit = {},
@@ -50,7 +51,7 @@ fun ProviderOrder(
             .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(30.dp))
             .padding(8.dp),
     ) {
-        ReorderableRows(order, rowHeight, RowGap, name, onReorder) { id, index, isDragged, rowModifier, handle ->
+        ReorderableRows(order, rowHeight, RowGap, name, onReorder, dragFromHandle = dragFromHandle) { id, index, isDragged, rowModifier, handle ->
             val on = usable(id)
             val rowShape = RoundedCornerShape(22.dp)
             Row(
