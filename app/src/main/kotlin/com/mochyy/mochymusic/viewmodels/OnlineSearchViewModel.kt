@@ -49,6 +49,9 @@ constructor(
     private val retryVersion = MutableStateFlow(0)
     private val firstPageErrors = mutableStateMapOf<String, Boolean>()
     private val nextPageErrors = mutableStateMapOf<String, Boolean>()
+    private data class DisplayFilters(val explicit: Boolean, val videos: Boolean, val shorts: Boolean)
+
+    private val displayFilters = mutableMapOf<String, DisplayFilters>()
     private val visitedContinuations = mutableMapOf<String, MutableSet<String>>()
 
     fun firstPageFailed(filter: YouTube.SearchFilter?) = firstPageErrors[filter?.value.orEmpty()] == true
@@ -82,6 +85,7 @@ constructor(
                         val result = YouTube.search(query, selected).getOrThrow()
                         currentCoroutineContext().ensureActive()
                         if (filter.value != selected) return@collectLatest
+                        displayFilters[key] = DisplayFilters(hideExplicit, hideVideoSongs, hideShorts)
                         viewStateMap[key] = ItemsPage(
                             result.items.distinctBy { it.id }
                                 .filterExplicit(hideExplicit)
@@ -120,13 +124,11 @@ constructor(
                 val searchResult =
                     YouTube.searchContinuation(continuation).getOrThrow()
                 currentCoroutineContext().ensureActive()
-                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
+                val settings = displayFilters[filter] ?: return@launch
                 val newItems = searchResult.items
-                    .filterExplicit(hideExplicit)
-                    .filterVideoSongs(hideVideoSongs)
-                    .filterYoutubeShorts(hideYoutubeShorts)
+                    .filterExplicit(settings.explicit)
+                    .filterVideoSongs(settings.videos)
+                    .filterYoutubeShorts(settings.shorts)
                 currentCoroutineContext().ensureActive()
                 if (viewStateMap[filter] !== viewState) return@launch
                 val visited = visitedContinuations.getOrPut(filter) { mutableSetOf() }

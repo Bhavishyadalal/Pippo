@@ -652,6 +652,7 @@ class ModuleRegistry @Inject constructor(
         override suspend fun request(request: HttpRequest): HttpResponse =
             suspendCancellableCoroutine { continuation ->
                 val call = newCall(request)
+                call.timeout().timeout(15, TimeUnit.SECONDS)
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
@@ -662,7 +663,7 @@ class ModuleRegistry @Inject constructor(
                         val result = runCatching {
                             response.use {
                                 if (!continuation.isActive) return
-                                it.toModuleResponse()
+                                it.toBoundedWebResponse()
                             }
                         }
                         continuation.resumeWith(result)
@@ -672,6 +673,20 @@ class ModuleRegistry @Inject constructor(
 
         private fun Response.toModuleResponse() =
             HttpResponse(code, body.bytes(), headers.associate { (name, value) -> name.lowercase() to value })
+
+        private fun Response.toBoundedWebResponse(): HttpResponse {
+            val maxBytes = 4 * 1024 * 1024L
+            if (body.contentLength() > maxBytes) throw IOException("Module response exceeds size limit")
+            val source = body.source()
+            val buffer = okio.Buffer()
+            while (true) {
+                val left = maxBytes + 1 - buffer.size
+                val read = source.read(buffer, minOf(left, 8192L))
+                if (read == -1L) break
+                if (buffer.size > maxBytes) throw IOException("Module response exceeds size limit")
+            }
+            return HttpResponse(code, buffer.readByteArray(), headers.associate { (name, value) -> name.lowercase() to value })
+        }
 
         override fun log(message: String) {
             Timber.tag("Module:${module.info.id}").d(message)

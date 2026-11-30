@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.LruCache
 import coil3.Image
 import coil3.SingletonImageLoader
+import coil3.decode.BlackholeDecoder
 import coil3.memory.MemoryCache
 import coil3.network.HttpException
 import coil3.request.CachePolicy
@@ -27,6 +28,7 @@ import java.io.IOException
 internal object ArtworkLoader {
     private data class Request(val url: String, val pixels: Int, val cachedOnly: Boolean)
     private val requests = SharedLookups<Request, Attempt>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private val prefetches = SharedLookups<String, Unit>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val missing = LruCache<String, Long>(128)
     private const val PreferredTimeoutMs = 4_000L
     private const val RetryDelayMs = 5_000L
@@ -37,7 +39,7 @@ internal object ArtworkLoader {
     suspend fun display(context: Context, url: String, large: Boolean, allowNetwork: Boolean, show: (Image) -> Unit) {
         if (!url.startsWith("https://") && !url.startsWith("http://")) {
             val pixels = if (large) ArtworkResolution.Preferred else ArtworkResolution.Thumbnail
-            load(context, url, pixels, cachedOnly = !allowNetwork).image?.let(show)
+            load(context, url, pixels).image?.let(show)
             return
         }
         val online = allowNetwork && !OfflineMode.isOn
@@ -60,10 +62,8 @@ internal object ArtworkLoader {
         }
 
         val cachedPreferred = load(context, preferred, ArtworkResolution.Preferred, cachedOnly = true).image
-        if (cachedPreferred != null) {
-            show(cachedPreferred)
-            return
-        }
+        cachedPreferred?.let(show)
+        if (cachedPreferred != null && maxOf(cachedPreferred.width, cachedPreferred.height) > ArtworkResolution.Fallback) return
         val legacy = url.resize(ArtworkResolution.Preferred, ArtworkResolution.Preferred)
         if (legacy != preferred) {
             val cachedLegacy = load(context, legacy, ArtworkResolution.Preferred, cachedOnly = true).image
@@ -75,21 +75,21 @@ internal object ArtworkLoader {
 
         val alternatives = listOf(fallback, url).distinct().filter { it != preferred }
         val previousFallback = url.resize(ArtworkResolution.Fallback, ArtworkResolution.Fallback)
-        val preview = (alternatives + previousFallback).distinct().filter { it != preferred }.firstNotNullOfOrNull {
+        val preview = cachedPreferred ?: (alternatives + previousFallback).distinct().filter { it != preferred }.firstNotNullOfOrNull {
             load(context, it, ArtworkResolution.Fallback, cachedOnly = true).image
         }
-        preview?.let(show)
+        if (preview !== cachedPreferred) preview?.let(show)
         if (!online) return
 
-        val first = load(context, preferred, ArtworkResolution.Preferred)
-        if (first.image != null) {
-            show(first.image)
-            return
-        }
-        val available = preview ?: alternatives.firstNotNullOfOrNull {
-            load(context, it, ArtworkResolution.Fallback).image
-        }?.also(show)
-        if (available != null && first.retryable) {
+        prefetches.awaitPending(preferred)
+        val first = if (cachedPreferred == null) load(context, preferred, ArtworkResolution.Preferred) else Attempt(cachedPreferred)
+        first.image?.let(show)
+        if (first.image != null && (maxOf(first.image.width, first.image.height) > ArtworkResolution.Fallback || alternatives.isEmpty())) return
+        val fallbackImage = if (preview == null && (first.image == null || maxOf(first.image.width, first.image.height) < ArtworkResolution.Fallback)) {
+            alternatives.firstNotNullOfOrNull { load(context, it, ArtworkResolution.Fallback).image }?.also(show)
+        } else null
+        val available = preview ?: first.image ?: fallbackImage
+        if (first.retryable && (available != null || alternatives.isEmpty())) {
             delay(RetryDelayMs)
             if (canRetryUpgrade(context)) {
                 load(context, preferred, ArtworkResolution.Preferred).image?.let(show)
@@ -97,11 +97,24 @@ internal object ArtworkLoader {
         }
     }
 
+    @OptIn(coil3.annotation.ExperimentalCoilApi::class)
     suspend fun prefetch(context: Context, url: String) {
         val loader = SingletonImageLoader.get(context)
-        if (loader.diskCache == null || OfflineMode.isOn) return
+        val disk = loader.diskCache ?: return
+        if (OfflineMode.isOn) return
         val preferred = ArtworkResolution.variants(url).preferred
-        load(context, preferred, ArtworkResolution.Preferred)
+        if ((missing.get(preferred) ?: 0L) > SystemClock.elapsedRealtime()) return
+        prefetches.get(preferred) {
+            if (disk.openSnapshot(preferred)?.use { true } != true) {
+                val request = ImageRequest.Builder(context.applicationContext)
+                    .data(preferred)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .decoderFactory(BlackholeDecoder.Factory())
+                    .apply { extras[ImageRetry.Skip] = true }
+                    .build()
+                withTimeoutOrNull(PreferredTimeoutMs) { loader.execute(request) }
+            }
+        }
     }
 
     private suspend fun load(context: Context, url: String, pixels: Int, cachedOnly: Boolean = false): Attempt =

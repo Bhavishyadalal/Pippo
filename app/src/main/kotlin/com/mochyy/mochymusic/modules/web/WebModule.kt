@@ -154,7 +154,7 @@ internal class WebModule(
     }
 
     override suspend fun verifyAccount(): AccountState {
-        val response = runCatching { host.http(HttpRequest("$base/manifest.json", headers = headers)) }.getOrNull()
+        val response = request("manifest.json")
         return if (response?.ok == true) {
             WebModuleManifest.parse(response.text)
                 ?.takeIf { WebModuleManifest.idFor(base, it) == info.id }
@@ -411,7 +411,7 @@ internal class WebModule(
 
     override suspend fun lyrics(track: TrackQuery): String? {
         if (ModuleFeature.Lyrics !in adds) return null
-        val response = runCatching { host.http(HttpRequest("$base/lyrics?${songParams(track)}", headers = headers)) }.getOrNull()
+        val response = request("lyrics?${songParams(track)}")
         if (response == null || !response.ok) return null
         val answer = runCatching { json.parseToJsonElement(response.text) as? JsonObject }.getOrNull()
             ?: return response.text.takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") }
@@ -423,7 +423,7 @@ internal class WebModule(
 
     override suspend fun metadata(track: TrackQuery): TrackMetadata? {
         if (ModuleFeature.Metadata !in adds) return null
-        val response = runCatching { host.http(HttpRequest("$base/metadata?${songParams(track)}", headers = headers)) }.getOrNull()
+        val response = request("metadata?${songParams(track)}")
         if (response == null || !response.ok) return null
         val o = runCatching { json.parseToJsonElement(response.text) as? JsonObject }.getOrNull() ?: return null
         val found = TrackMetadata(

@@ -5807,7 +5807,13 @@ class MusicService :
             artworkAheadJob?.cancel()
             artworkAheadJob = if (nextCover == null) null else scope.launch {
                 delay(ArtworkAheadDelayMs)
-                if (!player.isPlaying || player.totalBufferedDuration < 5_000L || !readAheadCanUseNetwork()) {
+                val ready = withTimeoutOrNull(6_000L) {
+                    while (player.isPlaying && readAheadCanUseNetwork() && player.totalBufferedDuration < 5_000L) {
+                        delay(750)
+                    }
+                    player.isPlaying && player.totalBufferedDuration >= 5_000L && readAheadCanUseNetwork()
+                } == true
+                if (!ready) {
                     artworkAheadUrl = null
                     return@launch
                 }
