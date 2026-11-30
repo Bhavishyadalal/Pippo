@@ -33,7 +33,7 @@
 
 ## What changed in 0.1.6
 
-- Audio Lab puts streaming priority first and shows each provider's preferred tier. Hold a handle to drag, or tap it for Move up and Move down. Streaming and downloads have separate orders.
+- Audio Lab puts streaming priority first and shows each provider's preferred tier. Hold and drag a handle to reorder providers. Streaming and downloads have separate orders.
 - Playback checks eligible providers in parallel. It gives preferred sources time to respond, considers the reported audio quality, and uses a ready fallback when a preferred source is slow. Web modules can try standard lossless when Hi-Res is unavailable or unsupported.
 - About App uses full-screen animated credits with Skip, Replay, and in-app access to the license. [Download the offline preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.6/docs/previews/Pippo-About-App.html)
 

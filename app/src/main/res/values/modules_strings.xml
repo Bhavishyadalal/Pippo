@@ -20,7 +20,7 @@
     <string name="modules_looks">Look modules</string>
     <string name="modules_looks_empty">Nothing here yet, add one</string>
     <string name="modules_sources">JS &amp; source modules</string>
-    <string name="modules_swipe_to_delete">Hold a handle to drag, tap to move, or swipe a removable module to delete it.</string>
+    <string name="modules_swipe_to_delete">Hold and drag a handle to reorder. Swipe a removable module to delete it.</string>
     <string name="modules_add_more">Add a module</string>
     <string name="module_version">v%1$s</string>
     <string name="module_remove_short">Remove</string>
@@ -121,10 +121,8 @@
     <string name="quality_provider_automatic_footnote">This order is shared with Settings → Modules. Pippo gives higher providers first chance and can switch to a ready stream when a provider is slow or returns a lower quality. Data Saver can lower streaming quality.</string>
     <string name="quality_download_footnote">How songs downloaded from YouTube are saved, from now on. Downloads already made stay as they are.</string>
     <string name="quality_streaming_order">Streaming order</string>
-    <string name="quality_reorder_hint">Hold and drag a handle, or tap it to move a provider up or down.</string>
+    <string name="quality_reorder_hint">Hold and drag a handle to reorder providers.</string>
     <string name="quality_reorder_provider">Reorder %1$s</string>
-    <string name="quality_move_provider_up">Move up</string>
-    <string name="quality_move_provider_down">Move down</string>
     <string name="quality_download_order">Download order</string>
     <string name="quality_download_order_youtube">Available for compatible downloads</string>
     <string name="quality_download_order_footnote">Automatic downloads use the first provider here that has the song as one whole file. Streams that come in pieces, or that need a license, are skipped. YouTube can download compatible audio even when it\'s off for streaming.</string>

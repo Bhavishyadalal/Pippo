@@ -4,17 +4,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -93,13 +87,6 @@ internal fun ReorderableRows(
                         val savedIndex = order.indexOf(id)
                         RowReorderHandle(
                             name = name(id),
-                            canMoveUp = savedIndex > 0,
-                            canMoveDown = savedIndex < order.lastIndex,
-                            onMove = { amount ->
-                                if (dragging == null && latestOrder == order) {
-                                    onSave(order.moveRow(savedIndex, savedIndex + amount))
-                                }
-                            },
                             drag = Modifier.pointerInput(id, order, slotPx) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
@@ -149,49 +136,20 @@ internal fun ReorderableRows(
 }
 
 @Composable
-private fun RowReorderHandle(
-    name: String,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMove: (Int) -> Unit,
-    drag: Modifier,
-) {
-    var menuOpen by remember { mutableStateOf(false) }
+private fun RowReorderHandle(name: String, drag: Modifier) {
     val label = stringResource(R.string.quality_reorder_provider, name)
-    Box {
-        Canvas(
-            Modifier.size(48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .semantics { contentDescription = label }
-                .clickable { menuOpen = true }
-                .then(drag),
-        ) {
-            val half = 11.dp.toPx()
-            val gap = 4.dp.toPx()
-            for (line in -1..1 step 2) {
-                val centerY = size.height / 2 + gap * line
-                drawLine(
-                    Color.White, Offset(size.width / 2 - half, centerY), Offset(size.width / 2 + half, centerY),
-                    strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round,
-                )
-            }
-        }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.quality_move_provider_up)) },
-                enabled = canMoveUp,
-                onClick = {
-                    menuOpen = false
-                    onMove(-1)
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.quality_move_provider_down)) },
-                enabled = canMoveDown,
-                onClick = {
-                    menuOpen = false
-                    onMove(1)
-                },
+    Canvas(
+        Modifier.size(48.dp)
+            .semantics { contentDescription = label }
+            .then(drag),
+    ) {
+        val half = 11.dp.toPx()
+        val gap = 4.dp.toPx()
+        for (line in -1..1 step 2) {
+            val centerY = size.height / 2 + gap * line
+            drawLine(
+                Color.White, Offset(size.width / 2 - half, centerY), Offset(size.width / 2 + half, centerY),
+                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round,
             )
         }
     }
