@@ -32,9 +32,8 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
-import java.io.SequenceInputStream
-import java.util.Collections
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -277,7 +276,39 @@ class DownloadExporter @Inject constructor(
     private class CachedAudio(val spans: List<File>, val extension: String) {
         fun copyTo(out: OutputStream) = spans.forEach { span -> span.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
-        fun open() = SequenceInputStream(Collections.enumeration(spans.map { it.inputStream() })).buffered(256 * 1024)
+        fun open() = object : InputStream() {
+            private val remaining = spans.iterator()
+            private var current: InputStream? = null
+            private var closed = false
+
+            override fun read(): Int = readFromSpans { it.read() }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                require(offset >= 0 && length >= 0 && offset <= buffer.size - length)
+                if (length == 0) return 0
+                return readFromSpans { it.read(buffer, offset, length) }
+            }
+
+            private inline fun readFromSpans(read: (InputStream) -> Int): Int {
+                if (closed) throw IOException("Download stream is closed")
+                while (true) {
+                    val stream = current ?: if (remaining.hasNext()) {
+                        remaining.next().inputStream().also { current = it }
+                    } else return -1
+                    val count = read(stream)
+                    if (count >= 0) return count
+                    current = null
+                    stream.close()
+                }
+            }
+
+            override fun close() {
+                closed = true
+                val stream = current
+                current = null
+                stream?.close()
+            }
+        }.buffered(256 * 1024)
     }
 
     // what goes into the file's own tags; ttml lyrics go in as lrc so other players can read them too
