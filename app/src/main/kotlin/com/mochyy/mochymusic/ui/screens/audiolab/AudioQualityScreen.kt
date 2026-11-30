@@ -176,7 +176,8 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
         }
 
         Spacer(Modifier.height(24.dp))
-        LabSheetTitle(stringResource(R.string.aq_section_provider))
+        LabSheetTitle(stringResource(R.string.quality_streaming_order))
+        if (shownOrder.size > 1) Footnote(stringResource(R.string.quality_reorder_hint))
         ProviderOrder(
             order = shownOrder,
             name = modules::nameOf,
@@ -203,6 +204,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
 
         Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.quality_download_order))
+        if (shownDownloadOrder.size > 1) Footnote(stringResource(R.string.quality_reorder_hint))
         val youTubeForDownloads = stringResource(
             if (losslessDownloads) R.string.quality_download_order_youtube_skipped else R.string.quality_download_order_youtube,
         )

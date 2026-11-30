@@ -1,5 +1,3 @@
-// the provider order card on audio quality: drag a row by its handle and the others slide out of the way, a tap on a row is the page's to handle
-
 package com.mochyy.mochymusic.ui.screens.audiolab
 
 import androidx.compose.animation.core.Animatable
@@ -8,8 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,15 +41,22 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import kotlin.math.roundToInt
 
 private val ArrowGap = 26.dp
+
+private fun List<String>.moveProvider(from: Int, to: Int): List<String> =
+    toMutableList().apply { add(to, removeAt(from)) }
 
 @Composable
 fun ProviderOrder(
@@ -68,12 +74,11 @@ fun ProviderOrder(
     // rows sit on fixed slots so they can slide; a big system font makes the slots taller
     val rowHeight = 68.dp + 26.dp * (density.fontScale - 1f).coerceAtLeast(0f)
     val slotPx = with(density) { (rowHeight + ArrowGap).toPx() }
-    var items by remember { mutableStateOf(order) }
-    var dragging by remember { mutableStateOf<String?>(null) }
-    // a saved order coming back in mustn't yank the list while a row is held
-    LaunchedEffect(order) { if (dragging == null) items = order }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    val currentItems by rememberUpdatedState(items)
+    var dragOrder by remember(order, slotPx) { mutableStateOf<List<String>?>(null) }
+    var dragging by remember(order, slotPx) { mutableStateOf<String?>(null) }
+    var dragPosition by remember(order, slotPx) { mutableFloatStateOf(0f) }
+    val items = dragOrder ?: order
+    val latestOrder by rememberUpdatedState(order)
     val currentOnReorder by rememberUpdatedState(onReorder)
 
     Column(
@@ -107,10 +112,12 @@ fun ProviderOrder(
                     val isDragged = dragging == id
                     // one position per row: follows the finger while held, springs to its slot after
                     val y = remember { Animatable(index * slotPx) }
-                    val held = remember { floatArrayOf(index * slotPx) }
-                    LaunchedEffect(isDragged, index) {
+                    var releasedPosition by remember { mutableStateOf<Float?>(null) }
+                    var menuOpen by remember { mutableStateOf(false) }
+                    LaunchedEffect(isDragged, index, slotPx) {
                         if (!isDragged) {
-                            y.snapTo(held[0])
+                            releasedPosition?.let { y.snapTo(it) }
+                            releasedPosition = null
                             y.animateTo(index * slotPx, spring(dampingRatio = 0.8f, stiffness = 500f))
                         }
                     }
@@ -120,8 +127,7 @@ fun ProviderOrder(
                         modifier = Modifier
                             .zIndex(if (isDragged) 1f else 0f)
                             .offset {
-                                if (isDragged) held[0] = index * slotPx + dragOffset
-                                IntOffset(0, (if (isDragged) held[0] else y.value).roundToInt())
+                                IntOffset(0, (if (isDragged) dragPosition else releasedPosition ?: y.value).roundToInt())
                             }
                             .graphicsLayer {
                                 scaleX = 1f + 0.03f * lift
@@ -145,48 +151,83 @@ fun ProviderOrder(
                                 Text(it, fontFamily = InterFontFamily, fontSize = 11.sp, color = LabColors.Secondary, maxLines = 1)
                             }
                         }
-                        // the handle: dragging it moves the row, a tap on it does nothing rather than reaching the row and switching the provider
-                        Canvas(
-                            Modifier
-                                .size(48.dp)
-                                .pointerInput(Unit) { detectTapGestures {} }
-                                .pointerInput(id) {
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            dragging = id
-                                            dragOffset = 0f
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (items.size > 1) {
+                            val reorderLabel = stringResource(R.string.quality_reorder_provider, name(id))
+                            Box {
+                                Canvas(
+                                    Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .semantics { contentDescription = reorderLabel }
+                                        .clickable { menuOpen = true }
+                                        .pointerInput(id, order, slotPx) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    val from = order.indexOf(id)
+                                                    dragPosition = from * slotPx
+                                                    dragOrder = order
+                                                    dragging = id
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    val list = dragOrder ?: return@detectDragGesturesAfterLongPress
+                                                    val from = list.indexOf(id)
+                                                    dragPosition = (dragPosition + amount.y)
+                                                        .coerceIn(0f, list.lastIndex * slotPx)
+                                                    val to = (dragPosition / slotPx).roundToInt()
+                                                    if (to != from) {
+                                                        dragOrder = list.moveProvider(from, to)
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    val updated = dragOrder
+                                                    releasedPosition = dragPosition
+                                                    dragging = null
+                                                    if (updated != null && updated != order && latestOrder == order) {
+                                                        // Keep the preview in place until the saved order reaches the page.
+                                                        currentOnReorder(updated)
+                                                    } else {
+                                                        dragOrder = null
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    if (dragging == id) releasedPosition = dragPosition
+                                                    dragging = null
+                                                    dragOrder = null
+                                                },
+                                            )
                                         },
-                                        onDrag = { change, amount ->
-                                            change.consume()
-                                            dragOffset += amount.y
-                                            val list = currentItems
-                                            val from = list.indexOf(id)
-                                            val to = (from + (dragOffset / slotPx).roundToInt()).coerceIn(0, list.size - 1)
-                                            if (to != from) {
-                                                items = list.toMutableList().apply { add(to, removeAt(from)) }
-                                                dragOffset -= (to - from) * slotPx
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            dragging = null
-                                            dragOffset = 0f
-                                            currentOnReorder(currentItems)
-                                        },
-                                        onDragCancel = {
-                                            dragging = null
-                                            dragOffset = 0f
-                                            currentOnReorder(currentItems)
+                                ) {
+                                    val half = 12.dp.toPx()
+                                    val centerX = size.width / 2
+                                    val centerY = size.height / 2
+                                    val gap = 4.dp.toPx()
+                                    val stroke = 2.dp.toPx()
+                                    drawLine(Color.White, Offset(centerX - half, centerY - gap), Offset(centerX + half, centerY - gap), stroke, StrokeCap.Round)
+                                    drawLine(Color.White, Offset(centerX - half, centerY + gap), Offset(centerX + half, centerY + gap), stroke, StrokeCap.Round)
+                                }
+                                val savedIndex = order.indexOf(id)
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.quality_move_provider_up)) },
+                                        enabled = savedIndex > 0,
+                                        onClick = {
+                                            menuOpen = false
+                                            onReorder(order.moveProvider(savedIndex, savedIndex - 1))
                                         },
                                     )
-                                },
-                        ) {
-                            val w = 26.dp.toPx()
-                            val x0 = (size.width - w) / 2
-                            val c = Color.White
-                            drawLine(c, Offset(x0, size.height / 2 - 4.dp.toPx()), Offset(x0 + w, size.height / 2 - 4.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
-                            drawLine(c, Offset(x0, size.height / 2 + 4.dp.toPx()), Offset(x0 + w, size.height / 2 + 4.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.quality_move_provider_down)) },
+                                        enabled = savedIndex < order.lastIndex,
+                                        onClick = {
+                                            menuOpen = false
+                                            onReorder(order.moveProvider(savedIndex, savedIndex + 1))
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
