@@ -20,6 +20,9 @@ import com.mochyy.mochymusic.link.discoverPeers
 import com.mochyy.mochymusic.playback.DownloadUtil
 import com.mochyy.mochymusic.playback.ExoDownloadService
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +72,7 @@ class TvPhoneSync @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncing = Mutex()
     private var loop: Job? = null
+    private var manualSync: Job? = null
     private var lastRevision: Long? = null
 
     // the phone's sum of likes, library songs and playlists at the last good sync
@@ -86,14 +90,14 @@ class TvPhoneSync @Inject constructor(
         if (loop?.isActive == true) return
         val profile = TvProfiles.active()
         val phone = profile?.phone
-        if (profile == null || phone == null) {
+        if (profile == null) {
             PhoneFiles.clear()
             _state.value = PhoneSyncState()
             return
         }
         // the last list the phone sent shows which songs live on it even before it answers
-        PhoneFiles.update(readFiles(profile.id))
-        _state.update { it.copy(phoneName = phone.name, lastSyncAt = phone.lastSyncAt) }
+        PhoneFiles.update(if (phone != null) readFiles(profile.id) else emptyMap())
+        _state.update { it.copy(phoneName = phone?.name.orEmpty(), lastSyncAt = phone?.lastSyncAt ?: 0L) }
         loop = scope.launch {
             var first = true
             while (isActive) {
@@ -107,10 +111,13 @@ class TvPhoneSync @Inject constructor(
     fun pause() {
         loop?.cancel()
         loop = null
+        manualSync?.cancel()
+        manualSync = null
     }
 
     fun syncNow() {
-        scope.launch { check(forceSync = true) }
+        if (manualSync?.isActive == true) return
+        manualSync = scope.launch { check(forceSync = true) }
     }
 
     // says goodbye to the phone when it's around, then keeps the library on the tv as the profile's own
@@ -119,30 +126,37 @@ class TvPhoneSync @Inject constructor(
         if (!TvProfiles.update(context, profile.id, unlinkPhone = true) { it.copy(phone = null) }) return
         val phone = profile.phone
         pause()
+        PhoneFiles.clear()
+        _state.value = PhoneSyncState()
         scope.launch {
             if (phone != null) {
                 runCatching { LinkWire.postJson("${LinkWire.baseUrl(phone.host, phone.port)}/unlink", credentials(phone), "{}").close() }
             }
-            PhoneFiles.clear()
-            _state.value = PhoneSyncState()
         }
     }
 
     // one heartbeat: say hello, and pull the library again when what the tv shows changed, or anything changed a while ago
     private suspend fun check(forceSync: Boolean) {
-        val profile = TvProfiles.active() ?: return
+        val profile = TvProfiles.recoverActivePhone(context) ?: return
         val phone = profile.phone ?: return
+        _state.update { it.copy(phoneName = phone.name) }
         val phase = _state.value.phase
         // a failed sync keeps saying so while it waits to try again, instead of flicking back to "looking"
         if (phase != PhoneSyncState.Phase.Synced && phase != PhoneSyncState.Phase.Syncing && phase != PhoneSyncState.Phase.Failed) {
             _state.update { it.copy(phase = PhoneSyncState.Phase.Looking) }
         }
         val hello = reach(profile.id, phone) ?: return
-        followPhoneProfile(profile.id, phone, hello)
+        currentCoroutineContext().ensureActive()
         val mirror = hello.optBoolean("mirror", true)
         val stream = hello.optBoolean("stream", true)
-        // the phone switched streaming off for this tv: its songs stop showing as playable from it at once
-        if (!stream) PhoneFiles.update(emptyMap())
+        synchronized(TvProfiles) {
+            if (!TvProfiles.ownsActivePhone(profile.id, phone)) return
+            // Stop offering the phone's files when it disables streaming.
+            if (!stream) PhoneFiles.update(emptyMap())
+        }
+        followPhoneProfile(profile.id, phone, hello)
+        currentCoroutineContext().ensureActive()
+        if (!TvProfiles.ownsActivePhone(profile.id, phone)) return
         val revision = hello.optLong("rev")
         val library = hello.optString("lib")
         val now = System.currentTimeMillis()
@@ -153,8 +167,12 @@ class TvPhoneSync @Inject constructor(
         val due = forceSync || libraryChanged || (revision != lastRevision && stale)
         // only opening the app or pressing sync skips the wait after a failure, otherwise a broken sync ran every heartbeat
         if (due && (forceSync || now >= retryAt)) {
-            if (sync(profile.id, mirror, stream, quiet = !forceSync && !libraryChanged)) lastLibrary = library
-            lastRevision = revision
+            val saved = sync(profile.id, phone, mirror, stream, quiet = !forceSync && !libraryChanged)
+            synchronized(TvProfiles) {
+                if (!TvProfiles.ownsActivePhone(profile.id, phone)) return
+                if (saved) lastLibrary = library
+                lastRevision = revision
+            }
         } else if (_state.value.phase == PhoneSyncState.Phase.Looking || _state.value.phase == PhoneSyncState.Phase.Away) {
             val settled = if (failedSyncs > 0) PhoneSyncState.Phase.Failed else PhoneSyncState.Phase.Synced
             _state.update { it.copy(phase = settled) }
@@ -164,7 +182,7 @@ class TvPhoneSync @Inject constructor(
     // the phone at its last address, or wherever nsd says it went; null when it's away
     private suspend fun reach(profileId: String, phone: LinkedPhone): JSONObject? {
         hello(profileId, phone)?.let { return it }
-        if (TvProfiles.active()?.id != profileId || TvProfiles.byId(profileId)?.phone == null) return null
+        if (!TvProfiles.ownsActivePhone(profileId, phone)) return null
         val found = withTimeoutOrNull(LookForMs) {
             discoverPeers(context, LinkWire.PhoneServiceType).first { peers -> peers.any { it.id == phone.id } }
                 .first { it.id == phone.id }
@@ -174,9 +192,11 @@ class TvPhoneSync @Inject constructor(
             if (!TvProfiles.update(context, profileId, expectedPhone = phone) { it.copy(phone = moved) }) return null
             hello(profileId, moved)?.let { return it }
         }
-        if (_state.value.phase != PhoneSyncState.Phase.Unlinked) {
-            PhoneFiles.lost()
-            _state.update { it.copy(phase = PhoneSyncState.Phase.Away) }
+        synchronized(TvProfiles) {
+            if (TvProfiles.ownsActivePhone(profileId, phone) && _state.value.phase != PhoneSyncState.Phase.Unlinked) {
+                PhoneFiles.lost()
+                _state.update { it.copy(phase = PhoneSyncState.Phase.Away) }
+            }
         }
         return null
     }
@@ -210,59 +230,82 @@ class TvPhoneSync @Inject constructor(
     }
 
     // sends what happened on the tv, then takes the phone's whole library and its list of song files, as far as the phone allows each
-    private suspend fun sync(profileId: String, mirror: Boolean, stream: Boolean, quiet: Boolean): Boolean = syncing.withLock {
-        val phone = TvProfiles.byId(profileId)?.phone ?: return@withLock false
+    private suspend fun sync(profileId: String, phone: LinkedPhone, mirror: Boolean, stream: Boolean, quiet: Boolean): Boolean = syncing.withLock {
+        if (!TvProfiles.ownsActivePhone(profileId, phone)) return@withLock false
         val base = LinkWire.baseUrl(phone.host, phone.port)
         _state.update { it.copy(phase = PhoneSyncState.Phase.Syncing, quiet = quiet) }
         val result = runCatching {
             // with the phone's library off, the tv keeps its own and nothing goes either way
             if (mirror) {
-                pushChanges(profileId, base, credentials(phone))
+                pushChanges(profileId, base, phone)
+                currentCoroutineContext().ensureActive()
+                if (!TvProfiles.ownsActivePhone(profileId, phone)) return@withLock false
                 val snapshot = pullLibrary(base, credentials(phone))
                 try {
-                    LibraryMirror.apply(
-                        live = database.openHelper.writableDatabase,
-                        snapshot = snapshot,
-                        copiedToTv = readCopied(profileId),
-                        downloadedOnTv = downloadedOnTv(),
-                    )
+                    currentCoroutineContext().ensureActive()
+                    synchronized(TvProfiles) {
+                        if (!TvProfiles.ownsActivePhone(profileId, phone)) return@withLock false
+                        LibraryMirror.apply(
+                            live = database.openHelper.writableDatabase,
+                            snapshot = snapshot,
+                            copiedToTv = readCopied(profileId),
+                            downloadedOnTv = downloadedOnTv(),
+                        )
+                        saveBaseline(profileId)
+                    }
                 } finally {
                     snapshot.delete()
                 }
                 // written past room, so every open screen is told by hand
                 internalDatabase.invalidationTracker.refreshVersionsAsync()
-                saveBaseline(profileId)
             }
             // a slow file list mustn't undo a library that already landed, the last list stays until the next sync
             if (stream) {
-                runCatching { pullFiles(profileId, base, credentials(phone)) }
-                    .onFailure { Timber.tag("Link").w(it, "couldn't get the song files from ${phone.name}") }
+                try {
+                    pullFiles(profileId, phone, base)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.tag("Link").w(e, "couldn't get the song files from ${phone.name}")
+                }
             } else {
-                forgetFiles(profileId)
+                synchronized(TvProfiles) {
+                    if (TvProfiles.ownsActivePhone(profileId, phone)) forgetFiles(profileId)
+                }
             }
             // a phone from before the stamp never says which picture it has, so its picture is fetched once, when the profile has none
             TvProfiles.byId(profileId)?.let { if (it.avatarPath == null && it.phoneAvatar == null) fetchAvatar(profileId, phone, null) }
         }
-        result.onSuccess {
-            val now = System.currentTimeMillis()
-            failedSyncs = 0
-            retryAt = 0L
-            TvProfiles.update(context, profileId) { profile -> profile.copy(phone = profile.phone?.copy(lastSyncAt = now)) }
-            _state.update { it.copy(phase = PhoneSyncState.Phase.Synced, lastSyncAt = now) }
-        }.onFailure {
-            failedSyncs++
-            retryAt = System.currentTimeMillis() + (FirstRetryMs shl (failedSyncs - 1).coerceAtMost(MaxRetryDoublings))
-            Timber.tag("Link").w(it, "sync with ${phone.name} failed")
-            _state.update { state -> state.copy(phase = if (it is IOException) PhoneSyncState.Phase.Away else PhoneSyncState.Phase.Failed) }
+        (result.exceptionOrNull() as? CancellationException)?.let { throw it }
+        currentCoroutineContext().ensureActive()
+        synchronized(TvProfiles) {
+            if (!TvProfiles.ownsActivePhone(profileId, phone)) return@withLock false
+            result.onSuccess {
+                val now = System.currentTimeMillis()
+                failedSyncs = 0
+                retryAt = 0L
+                if (!TvProfiles.update(context, profileId, expectedPhone = phone) { profile ->
+                        profile.copy(phone = profile.phone?.copy(lastSyncAt = now))
+                    }) {
+                    _state.update { it.copy(phase = PhoneSyncState.Phase.Failed) }
+                    return@withLock false
+                }
+                _state.update { it.copy(phase = PhoneSyncState.Phase.Synced, lastSyncAt = now) }
+            }.onFailure {
+                failedSyncs++
+                retryAt = System.currentTimeMillis() + (FirstRetryMs shl (failedSyncs - 1).coerceAtMost(MaxRetryDoublings))
+                Timber.tag("Link").w(it, "sync with ${phone.name} failed")
+                _state.update { state -> state.copy(phase = if (it is IOException) PhoneSyncState.Phase.Away else PhoneSyncState.Phase.Failed) }
+            }
+            result.isSuccess
         }
-        result.isSuccess
     }
 
     // this tv's id and the key it shares with the phone, for signing every call to it
     private fun credentials(phone: LinkedPhone) = LinkCredentials(LinkIdentity.id(context), phone.key)
 
     // plays since the last sync, and likes or library changes made on the tv, so the phone's own copy has them too
-    private fun pushChanges(profileId: String, base: String, auth: LinkCredentials) {
+    private suspend fun pushChanges(profileId: String, base: String, phone: LinkedPhone) {
         val db = database.openHelper.readableDatabase
         val baseline = readBaseline(profileId)
         val plays = LinkRows.read(db, "SELECT * FROM event WHERE id > ?", arrayOf(baseline.lastEventId))
@@ -282,11 +325,15 @@ class TvPhoneSync @Inject constructor(
             .put("unliked", JSONArray(unliked))
             .put("added", JSONArray(added))
             .put("removed", JSONArray(removed))
-        LinkWire.postJson("$base/changes", auth, body.toString()).use { response ->
+        currentCoroutineContext().ensureActive()
+        if (!TvProfiles.ownsActivePhone(profileId, phone)) return
+        LinkWire.postJson("$base/changes", credentials(phone), body.toString()).use { response ->
             if (!response.isSuccessful) throw IOException("phone turned the changes away (${response.code})")
         }
         // the phone has them now; if the pull after this fails, the next sync mustn't send the same plays twice
-        saveBaseline(profileId)
+        synchronized(TvProfiles) {
+            if (TvProfiles.ownsActivePhone(profileId, phone)) saveBaseline(profileId)
+        }
     }
 
     // the song rows a change points at, with their artists and albums, so the phone can show them properly
@@ -312,23 +359,32 @@ class TvPhoneSync @Inject constructor(
 
     private fun pullLibrary(base: String, auth: LinkCredentials): File {
         val target = File(context.cacheDir, "link_library_${System.nanoTime()}.db")
-        LinkWire.getSlow("$base/library", auth).use { response ->
-            if (!response.isSuccessful) throw IOException("phone didn't send its library (${response.code})")
-            GZIPInputStream(response.body.byteStream(), 64 * 1024).use { input ->
-                target.outputStream().use { input.copyTo(it, 64 * 1024) }
+        try {
+            LinkWire.getSlow("$base/library", auth).use { response ->
+                if (!response.isSuccessful) throw IOException("phone didn't send its library (${response.code})")
+                GZIPInputStream(response.body.byteStream(), 64 * 1024).use { input ->
+                    target.outputStream().use { input.copyTo(it, 64 * 1024) }
+                }
             }
+        } catch (error: Exception) {
+            target.delete()
+            throw error
         }
         return target
     }
 
-    private fun pullFiles(profileId: String, base: String, auth: LinkCredentials) {
+    private suspend fun pullFiles(profileId: String, phone: LinkedPhone, base: String) {
         // a phone with lots of its own song files measures each one first, which can outlast the usual wait
-        val array = LinkWire.getSlow("$base/files", auth).use { response ->
+        val array = LinkWire.getSlow("$base/files", credentials(phone)).use { response ->
             if (!response.isSuccessful) return
             JSONArray(response.body.string())
         }
-        File(TvProfiles.folder(context, profileId), FilesName).writeText(array.toString())
-        PhoneFiles.update(parseFiles(array))
+        currentCoroutineContext().ensureActive()
+        synchronized(TvProfiles) {
+            if (!TvProfiles.ownsActivePhone(profileId, phone)) return
+            File(TvProfiles.folder(context, profileId), FilesName).writeText(array.toString())
+            PhoneFiles.update(parseFiles(array))
+        }
     }
 
     // streaming from the phone was switched off for this tv, so its list of song files goes
@@ -341,11 +397,11 @@ class TvPhoneSync @Inject constructor(
     private fun followPhoneProfile(profileId: String, phone: LinkedPhone, hello: JSONObject) {
         val profile = TvProfiles.byId(profileId) ?: return
         val name = hello.optString("user").trim()
-        if (name.isNotEmpty() && name != profile.name) TvProfiles.update(context, profileId) { it.copy(name = name) }
+        if (name.isNotEmpty() && name != profile.name) TvProfiles.update(context, profileId, expectedPhone = phone) { it.copy(name = name) }
         if (!hello.has("avatar")) return
         val stamp = hello.optString("avatar")
         when {
-            stamp.isEmpty() && profile.phoneAvatar != "" -> clearAvatar(profileId)
+            stamp.isEmpty() && profile.phoneAvatar != "" -> clearAvatar(profileId, phone)
             stamp.isNotEmpty() && stamp != profile.phoneAvatar -> fetchAvatar(profileId, phone, stamp)
         }
     }
@@ -355,20 +411,32 @@ class TvPhoneSync @Inject constructor(
             LinkWire.get("${LinkWire.baseUrl(phone.host, phone.port)}/avatar", credentials(phone)).use { response ->
                 if (!response.isSuccessful) return
                 // a fresh name each time, so the image cache never hands back an old picture
-                val file = File(TvProfiles.folder(context, profileId), "avatar_${System.currentTimeMillis()}.jpg")
-                file.outputStream().use { response.body.byteStream().copyTo(it) }
-                val before = TvProfiles.byId(profileId)?.avatarPath
-                TvProfiles.update(context, profileId) { it.copy(avatarPath = file.absolutePath, phoneAvatar = stamp) }
-                deleteOwnAvatar(profileId, before)
+                val file = File(TvProfiles.folder(context, profileId), "avatar_${java.util.UUID.randomUUID()}.jpg")
+                var saved = false
+                try {
+                    file.outputStream().use { response.body.byteStream().copyTo(it) }
+                    synchronized(TvProfiles) {
+                        val before = TvProfiles.byId(profileId)?.avatarPath
+                        saved = TvProfiles.update(context, profileId, expectedPhone = phone) {
+                            it.copy(avatarPath = file.absolutePath, phoneAvatar = stamp)
+                        }
+                        if (saved) deleteOwnAvatar(profileId, before)
+                    }
+                } finally {
+                    if (!saved) file.delete()
+                }
             }
         }
     }
 
     // the phone took its picture away, so the profile shows none again
-    private fun clearAvatar(profileId: String) {
-        val before = TvProfiles.byId(profileId)?.avatarPath
-        TvProfiles.update(context, profileId) { it.copy(avatarPath = null, phoneAvatar = "") }
-        deleteOwnAvatar(profileId, before)
+    private fun clearAvatar(profileId: String, phone: LinkedPhone) {
+        synchronized(TvProfiles) {
+            val before = TvProfiles.byId(profileId)?.avatarPath
+            if (TvProfiles.update(context, profileId, expectedPhone = phone) {
+                    it.copy(avatarPath = null, phoneAvatar = "")
+                }) deleteOwnAvatar(profileId, before)
+        }
     }
 
     // only a picture the tv fetched into the profile's own folder is deleted, never one picked on the tv itself
