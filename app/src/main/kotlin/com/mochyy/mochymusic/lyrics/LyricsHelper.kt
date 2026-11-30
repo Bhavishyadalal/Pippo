@@ -500,7 +500,15 @@ constructor(
                 results.forEach(::publish)
                 return
             }
-            if (com.mochyy.mochymusic.utils.OfflineMode.isOn || !networkConnectivity.isCurrentlyConnected()) return
+            val connected = try {
+                networkConnectivity.isCurrentlyConnected()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportException(error)
+                true
+            }
+            if (com.mochyy.mochymusic.utils.OfflineMode.isOn || !connected) return
 
             val allResult = mutableListOf<LyricsResult>()
             for (provider in providers) {

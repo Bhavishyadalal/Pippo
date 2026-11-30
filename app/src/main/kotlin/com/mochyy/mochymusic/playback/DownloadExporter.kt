@@ -295,8 +295,13 @@ class DownloadExporter @Inject constructor(
     // null when the download isn't whole, so a broken song is skipped rather than written out short
     private fun audioOf(mediaId: String): CachedAudio? {
         val cache = downloadUtil.downloadCache
-        val length = ContentMetadata.getContentLength(cache.getContentMetadata(mediaId))
-        val spans = cache.getCachedSpans(mediaId).filter { it.isCached }.sortedBy { it.position }
+        val download = downloadUtil.downloads.value[mediaId]?.takeIf { it.state == Download.STATE_COMPLETED } ?: return null
+        val key = download.request.customCacheKey ?: download.request.uri.toString()
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key)).takeIf { it > 0 }
+            ?: download.contentLength.takeIf { it > 0 }
+            ?: download.bytesDownloaded
+        if (length <= 0) return null
+        val spans = cache.getCachedSpans(key).filter { it.isCached }.sortedBy { it.position }
         var expected = 0L
         for (span in spans) {
             if (span.position != expected) return null
@@ -308,13 +313,23 @@ class DownloadExporter @Inject constructor(
             if (file.length() != span.length) return null
             file
         }
-        return CachedAudio(files, extensionOf(files.first()) ?: return null)
+        return CachedAudio(files, extensionOf(files) ?: return null)
     }
 
     // read off the file's first bytes rather than the saved format, since a module download can carry any container
-    private fun extensionOf(first: File): String? {
+    private fun extensionOf(files: List<File>): String? {
         val head = ByteArray(64)
-        val read = runCatching { first.inputStream().use { it.read(head) } }.getOrDefault(0)
+        var read = 0
+        for (file in files) {
+            if (read == head.size) break
+            file.inputStream().use { input ->
+                while (read < head.size) {
+                    val count = input.read(head, read, head.size - read)
+                    if (count <= 0) break
+                    read += count
+                }
+            }
+        }
         return downloadAudioExtension(head, read)
     }
 
