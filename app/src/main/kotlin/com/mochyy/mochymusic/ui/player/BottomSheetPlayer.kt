@@ -842,6 +842,13 @@ private fun PlayerSheet(
                     }
                 }
 
+                override fun onCancel() {
+                    mode = PlayerSwipe.NONE
+                    sumStart = Offset.Unspecified
+                    sum = Offset.Zero
+                    transition.cancelDrag()
+                }
+
                 override fun onEnd(velocityY: Float) {
                     val finished = mode
                     mode = PlayerSwipe.NONE
@@ -849,15 +856,14 @@ private fun PlayerSheet(
                     sum = Offset.Zero
                     when (finished) {
                         PlayerSwipe.PULL, PlayerSwipe.PUSH -> transition.release(-velocityY / distance())
-                        // 0 is a cancelled gesture: nothing to commit.
                         PlayerSwipe.OPEN_OTHER ->
-                            if (velocityY != 0f && (travelled < -commitPx || velocityY < -flingPx)) {
+                            if (travelled < -commitPx || velocityY < -flingPx) {
                                 transition.open(
                                     if (transition.page == PlayerPage.LYRICS) PlayerPage.QUEUE else PlayerPage.LYRICS
                                 )
                             }
                         PlayerSwipe.BACK ->
-                            if (velocityY != 0f && (travelled > commitPx || velocityY > flingPx)) transition.back()
+                            if (travelled > commitPx || velocityY > flingPx) transition.back()
                         PlayerSwipe.NONE -> Unit
                     }
                 }
@@ -1878,8 +1884,14 @@ private fun PlayerSheet(
 
         // pulling past the top of the queue or lyrics only stretches the list, scrolling back to the song's start kept closing the player
         // the full video mode's pane is a side panel turned sideways: past its top it only stretches, the player stays open
-        androidx.compose.runtime.DisposableEffect(state, showQueue, showLyrics, playerStyle) {
-            state.collapseOnNestedOverscroll = !showQueue && !showLyrics && playerStyle != PlayerStyle.VIDEO
+        val pageVisible by remember(transition) {
+            derivedStateOf {
+                transition.page != PlayerPage.NONE ||
+                    transition.lyricsProgress > 0.001f || transition.queueProgress > 0.001f
+            }
+        }
+        androidx.compose.runtime.DisposableEffect(state, pageVisible, playerStyle) {
+            state.collapseOnNestedOverscroll = !pageVisible && playerStyle != PlayerStyle.VIDEO
             onDispose { state.collapseOnNestedOverscroll = true }
         }
 
