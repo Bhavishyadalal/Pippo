@@ -34,6 +34,7 @@ constructor(
     private val networkConnectivity: NetworkConnectivityObserver,
 ) : ViewModel() {
     private var job: Job? = null
+    private val searchGeneration = java.util.concurrent.atomic.AtomicLong()
     val results = MutableStateFlow(emptyList<LyricsResult>())
     val isLoading = MutableStateFlow(false)
 
@@ -68,23 +69,27 @@ constructor(
         duration: Int,
         album: String? = null,
     ) {
+        val generation = searchGeneration.incrementAndGet()
+        job?.cancel()
         isLoading.value = true
         results.value = emptyList()
-        job?.cancel()
         job =
             viewModelScope.launch(Dispatchers.IO) {
-                lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
-                    results.update {
-                        it + result
+                try {
+                    lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
+                        results.update { if (searchGeneration.get() == generation) it + result else it }
                     }
+                } finally {
+                    if (searchGeneration.get() == generation) isLoading.value = false
                 }
-                isLoading.value = false
             }
     }
 
     fun cancelSearch() {
+        searchGeneration.incrementAndGet()
         job?.cancel()
         job = null
+        isLoading.value = false
     }
 
     fun refetchLyrics(

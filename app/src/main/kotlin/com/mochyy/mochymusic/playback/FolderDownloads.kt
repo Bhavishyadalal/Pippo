@@ -254,6 +254,7 @@ internal class FolderDownloads(private val context: Context) {
             input.reset()
             if (read == 0) throw IOException("The provider sent an empty audio file")
             val extension = downloadAudioExtension(header, read)
+                ?: throw IOException("The provider returned an unrecognized audio container")
             val title = DocumentTree.safeName(request.data.decodeToString(), "Song")
             val name = "$title [${UUID.randomUUID().toString().take(12)}].$extension"
             val planned = Document(tree, null, name, extension)
@@ -311,17 +312,25 @@ internal class FolderDownloads(private val context: Context) {
     }
 }
 
-internal fun downloadAudioExtension(head: ByteArray, read: Int): String {
-    if (read < 4) return "m4a"
-    fun at(offset: Int, text: String) = text.indices.all { head[offset + it] == text[it].code.toByte() }
+internal fun downloadAudioExtension(head: ByteArray, read: Int): String? {
+    val size = read.coerceIn(0, head.size)
+    if (size < 4) return null
+    fun at(offset: Int, text: String) =
+        offset >= 0 && offset <= size - text.length &&
+            text.indices.all { head[offset + it] == text[it].code.toByte() }
     return when {
         at(0, "fLaC") -> "flac"
-        at(0, "OggS") -> if (read >= 36 && (28..read - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
+        at(0, "OggS") -> if (size >= 36 && (28..size - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
         at(0, "ADIF") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xF6) == 0xF0) -> "aac"
         at(0, "ID3") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3"
-        at(0, "RIFF") -> "wav"
+        (at(0, "RIFF") || at(0, "RF64")) && at(8, "WAVE") -> "wav"
+        at(0, "FORM") && (at(8, "AIFF") || at(8, "AIFC")) -> "aiff"
+        at(0, "caff") -> "caf"
+        at(0, "MAC ") -> "ape"
+        at(0, "wvpk") -> "wv"
+        at(4, "ftyp") || at(4, "moov") || at(4, "mdat") || at(4, "wide") -> "m4a"
         head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> "webm"
-        else -> "m4a"
+        else -> null
     }
 }
 
