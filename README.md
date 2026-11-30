@@ -1,7 +1,7 @@
 <div align="center">
   <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Pippo Purple Neon Liquid Glass icon" width="88">
-  <h1>Pippo</h1>
-  <p>Music for your space. An Android player for local files and the sources you choose.</p>
+  <h1>Pippo — Open-Source Android Music Player</h1>
+  <p>Music for your space. An open-source Android music player for local files and the sources you choose, maintained by Bhavishya Dalal.</p>
   <p>
     <a href="https://github.com/Bhavishyadalal/Pippo/releases">APK releases</a> ·
     <a href="docs/OPTIMIZED-APK.md">Build an APK</a> ·
@@ -13,6 +13,8 @@
 <p align="center">
   <img src="docs/home-artwork/pippo-late-night-record-shop.png" alt="Pippo's late-night record shop illustration" width="760">
 </p>
+
+Pippo is a customizable music and audio player for Android phones, tablets and Android TV. It brings together local music playback, offline listening, lossless audio where supported by the selected source, synced lyrics where available, and personalized player designs. Explore the source code and download published APKs from the [official Pippo GitHub repository](https://github.com/Bhavishyadalal/Pippo).
 
 ## Listen your way
 
@@ -41,6 +43,6 @@ Earlier releases are listed in the [source archive index](source%20code/README.m
 
 ## Project
 
-Pippo is maintained by [Bhavishyadalal](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
+Pippo is maintained by [Bhavishya Dalal (Bhavishyadalal)](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
 
 Pippo is distributed under the [GNU GPL v3 license](LICENSE). See [NOTICE.md](NOTICE.md) for upstream and third-party credits.
