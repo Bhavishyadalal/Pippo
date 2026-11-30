@@ -149,9 +149,9 @@ class DiscordAuth @Inject constructor(
                 ),
             )
             check(reply.ok) { "token exchange failed: HTTP ${reply.code}" }
-            val token = saveTokens(reply.body)
+            val token = saveTokens(reply.body) ?: return
             val profile = DiscordProfile.fetch(token)
-            context.dataStore.edit { it[DiscordProfileKey] = profile.toJson() }
+            storeProfile(token, profile)
             _login.value = DiscordLogin.Idle
         } catch (e: CancellationException) {
             throw e
@@ -202,20 +202,39 @@ class DiscordAuth @Inject constructor(
             throw e
         } catch (e: Exception) {
             // offline: keep the old one and try again next time
-            return@withLock current
+            return@withLock context.dataStore.data.first()[DiscordAccessTokenKey]
         }
         when {
-            reply.ok -> try { saveTokens(reply.body) } catch (_: SecretStorageException) { current }
-            reply.code in 400..401 -> null.also { signOutHere() }
-            else -> current
+            reply.ok -> try {
+                saveTokens(reply.body, expectedAccess = current, expectedRefresh = refreshToken)
+            } catch (_: SecretStorageException) {
+                context.dataStore.data.first()[DiscordAccessTokenKey]?.takeIf { it == current }
+            }
+            reply.code in 400..401 -> {
+                signOutHere(expectedAccess = current, expectedRefresh = refreshToken)
+                null
+            }
+            else -> context.dataStore.data.first()[DiscordAccessTokenKey]
         }
     }
 
     /** The name, picture and bio again, for when the page opens: people change them. */
     suspend fun refreshProfile() {
         val token = accessToken() ?: return
-        runCatching { DiscordProfile.fetch(token) }
-            .onSuccess { profile -> context.dataStore.edit { it[DiscordProfileKey] = profile.toJson() } }
+        val profile = try {
+            DiscordProfile.fetch(token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        storeProfile(token, profile)
+    }
+
+    private suspend fun storeProfile(token: String, profile: DiscordProfile) {
+        context.dataStore.edit {
+            if (it[DiscordAccessTokenKey] == token) it[DiscordProfileKey] = profile.toJson()
+        }
     }
 
     /** Finishes signing out even when the settings screen is closed. */
@@ -244,27 +263,40 @@ class DiscordAuth @Inject constructor(
         context.dataStore.edit { stored -> LegacyKeys.forEach { stored.remove(it) } }
     }
 
-    private suspend fun signOutHere() {
-        context.dataStore.editRemovingSecrets(DiscordAccessTokenKey, DiscordRefreshTokenKey) {
-            it.remove(DiscordAccessTokenKey)
-            it.remove(DiscordRefreshTokenKey)
-            it.remove(DiscordTokenExpiresAtKey)
-            it.remove(DiscordProfileKey)
+    private suspend fun signOutHere(expectedAccess: String? = null, expectedRefresh: String? = null) {
+        if (expectedAccess == null) {
+            context.dataStore.editRemovingSecrets(DiscordAccessTokenKey, DiscordRefreshTokenKey) { clearTokens(it) }
+        } else {
+            context.dataStore.edit {
+                if (it[DiscordAccessTokenKey] == expectedAccess && it[DiscordRefreshTokenKey] == expectedRefresh) {
+                    clearTokens(it)
+                }
+            }
         }
     }
 
+    private fun clearTokens(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+        prefs.remove(DiscordAccessTokenKey)
+        prefs.remove(DiscordRefreshTokenKey)
+        prefs.remove(DiscordTokenExpiresAtKey)
+        prefs.remove(DiscordProfileKey)
+    }
+
     /** Stores what Discord's token endpoint sent and returns the new access token. */
-    private suspend fun saveTokens(body: String): String {
+    private suspend fun saveTokens(body: String, expectedAccess: String? = null, expectedRefresh: String? = null): String? {
         val reply = json.parseToJsonElement(body).jsonObject
         val access = reply["access_token"]?.jsonPrimitive?.contentOrNull ?: error("no access token in Discord's reply")
         val refresh = reply["refresh_token"]?.jsonPrimitive?.contentOrNull
         val expiresIn = reply["expires_in"]?.jsonPrimitive?.longOrNull ?: 0L
-        context.dataStore.edit {
+        val saved = context.dataStore.edit {
+            if (expectedAccess != null &&
+                (it[DiscordAccessTokenKey] != expectedAccess || it[DiscordRefreshTokenKey] != expectedRefresh)
+            ) return@edit
             it[DiscordAccessTokenKey] = access
             if (refresh != null) it[DiscordRefreshTokenKey] = refresh
             it[DiscordTokenExpiresAtKey] = if (expiresIn > 0) System.currentTimeMillis() + expiresIn * 1000 else 0L
         }
-        return access
+        return access.takeIf { saved[DiscordAccessTokenKey] == it }
     }
 
     private fun randomCode(bytes: Int): String {

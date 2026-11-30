@@ -7,7 +7,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import timber.log.Timber
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.Collections
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -43,7 +45,7 @@ object SecretVault {
             val sealed = Prefix + Base64.encodeToString(cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
             opened[sealed] = plain
             sealed
-        }.getOrNull()
+        }.onFailure { invalidateHandle(key, it) }.getOrNull()
     }
 
     internal fun sealForLink(plain: String, stored: String): String? {
@@ -61,7 +63,16 @@ object SecretVault {
             val cipher = Cipher.getInstance(Transformation)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TagBits, bytes, 0, IvBytes))
             String(cipher.doFinal(bytes, IvBytes, bytes.size - IvBytes), Charsets.UTF_8)
-        }.getOrNull()?.also { opened[stored] = it }
+        }.onFailure { invalidateHandle(key, it) }.getOrNull()?.also { opened[stored] = it }
+    }
+
+    private fun invalidateHandle(failed: SecretKey, error: Throwable) {
+        if (error !is InvalidKeyException && error !is ProviderException) return
+        synchronized(this) {
+            if (key !== failed) return
+            key = null
+            retryKeyAfterMs = SystemClock.elapsedRealtime() + 30_000L
+        }
     }
 
     private fun keyOrNull(): SecretKey? {

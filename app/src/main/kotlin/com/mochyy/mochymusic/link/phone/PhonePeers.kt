@@ -82,7 +82,7 @@ internal class PhonePeers(
                 }
                 // the other phone unlinked this one while they were apart
                 401 -> {
-                    host.forget(peer.id)
+                    host.forget(peer.id, peer.key)
                     true
                 }
                 else -> false

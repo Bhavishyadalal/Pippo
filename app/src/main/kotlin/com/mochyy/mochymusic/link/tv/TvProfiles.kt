@@ -134,10 +134,33 @@ object TvProfiles {
         return save(context, _profiles.value.map { if (it.id == id) updated else it }, id.takeIf { unlinkPhone })
     }
 
-    fun setActive(context: Context, id: String) {
+    @Synchronized
+    fun recoverActivePhone(context: Context): TvProfile? {
         load(context)
+        val profile = active() ?: return null
+        if (profile.phone != null) return profile
+        val prefs = context.getSharedPreferences(Prefs, Context.MODE_PRIVATE)
+        val phone = parse(prefs.getString(ListKey, null)).firstOrNull { it.id == profile.id }?.phone
+            ?: return profile
+        val recovered = profile.copy(phone = phone)
+        _profiles.value = _profiles.value.map { if (it.id == profile.id) recovered else it }
+        return recovered
+    }
+
+    internal fun ownsActivePhone(profileId: String, phone: LinkedPhone): Boolean {
+        val profile = active() ?: return false
+        val current = profile.phone ?: return false
+        return profile.id == profileId && current.id == phone.id && current.key == phone.key
+    }
+
+    @Synchronized
+    fun setActive(context: Context, id: String): Boolean {
+        load(context)
+        if (byId(id) == null) return false
+        val prefs = context.getSharedPreferences(Prefs, Context.MODE_PRIVATE)
+        if (!prefs.edit().putString(ActiveKey, id).commit()) return false
         _activeId.value = id
-        context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit(commit = true) { putString(ActiveKey, id) }
+        return true
     }
 
     // a profile picked right before a restart shouldn't be asked "who's listening" again on the way back
