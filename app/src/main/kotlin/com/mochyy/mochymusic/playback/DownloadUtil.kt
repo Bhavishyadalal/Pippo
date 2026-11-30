@@ -605,21 +605,29 @@ constructor(
      */
     private suspend fun followBatches() {
         while (true) {
-            downloads.first { map -> map.values.any { it.isUnderWay } }
-            val ids = LinkedHashSet<String>()
+            val started = downloads.first { map -> map.values.any { it.isUnderWay } }
+            val ids = started.values.filter { it.isUnderWay }.mapTo(LinkedHashSet()) { it.request.id }
             val songs = HashMap<String, com.mochyy.mochymusic.db.entities.Song?>()
             while (true) {
                 // the manager may only be read on the thread it was made on
                 val running = kotlinx.coroutines.withContext(Dispatchers.Main) {
                     downloadManager.currentDownloads.filter { it.isUnderWay }
                 }
-                running.forEach { ids += it.request.id }
+                val active = running.associateBy { it.request.id }
                 val known = downloads.value
-                // cancelled or deleted part way: it leaves the batch rather than showing as failed
+                ids.addAll(known.values.filter { it.isUnderWay }.map { it.request.id })
+                ids.addAll(active.keys)
+                // Cancelled or deleted items leave the batch, while fast completions stay visible.
                 ids.retainAll { id -> known[id]?.state.let { it != null && it != Download.STATE_REMOVING } }
                 ids.forEach { id -> if (id !in songs) songs[id] = database.song(id).first() }
+                val latest = downloads.value
                 _batch.value = TransferBatch(
-                    ids.map { id -> transferItem(id, running.firstOrNull { it.request.id == id } ?: known[id], songs[id]) },
+                    ids.mapNotNull { id ->
+                        val download = latest[id]?.takeUnless { it.state == Download.STATE_REMOVING }
+                            ?: return@mapNotNull null
+                        val current = active[id]?.takeIf { it.state == download.state } ?: download
+                        transferItem(id, current, songs[id])
+                    },
                 )
                 if (running.isEmpty()) break
                 delay(500)
