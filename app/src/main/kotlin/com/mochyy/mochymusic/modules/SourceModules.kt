@@ -165,8 +165,7 @@ class SourceModules @Inject constructor(
             val picks = checkNotNull(provider.config).picks
             when {
                 module.info.id == MonochromeModule.Id -> LosslessRank
-                module is WebModule && picks[WebModule.ChoiceMix] == WebModule.OptionAtmos &&
-                    DeviceDecoders.canPlay(WebModule.AtmosCodec) -> null
+                module is WebModule && module.wantsPlayableAtmos(picks) -> null
                 else -> qualityRank(streamQuality(module, picks))
             }
         }
