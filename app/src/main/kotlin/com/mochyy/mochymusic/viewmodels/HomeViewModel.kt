@@ -387,12 +387,14 @@ class HomeViewModel @Inject constructor(
 
     fun togglePin(item: YTItem) {
         viewModelScope.launch(Dispatchers.IO) {
-            val speedDialItem = SpeedDialItem.fromYTItem(item)
-            val isPinned = database.speedDialDao.isPinned(speedDialItem.id).first()
-            if (isPinned) {
-                database.speedDialDao.delete(speedDialItem.id)
-            } else {
-                database.pinToSpeedDial(speedDialItem)
+            try {
+                database.toggleSpeedDial(SpeedDialItem.fromYTItem(item))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Pin change failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    com.mochyy.mochymusic.ui.component.TopToaster.error(context.getString(R.string.lib_action_failed))
+                }
             }
         }
     }

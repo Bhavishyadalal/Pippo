@@ -61,14 +61,14 @@ fun LibraryImportedScreen(
         subtitleOf = { it.artists.joinToString { a -> a.name }.ifBlank { null } },
         thumbnailOf = { it.song.thumbnailUrl },
         playingIdOf = { it.id },
-        onClick = { song ->
-            // The order on screen, so the queue starts where the user tapped and runs down the list.
-            val ordered = sortForLibraryIndex(songs) { it.song.title }
+        onClick = {},
+        onVisibleItemClick = { song, ordered ->
             val start = ordered.indexOfFirst { it.id == song.id }
             if (start < 0) return@LibraryEntityListScreen
             playerConnection.playQueue(
                 ListQueue(
                     title = queueTitle,
+                    collectionId = "library:import:${source?.key.orEmpty()}",
                     items = ordered.map { it.toMediaItem() },
                     startIndex = start,
                 ),

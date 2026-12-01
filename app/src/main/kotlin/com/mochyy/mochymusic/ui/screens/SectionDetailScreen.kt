@@ -159,24 +159,30 @@ fun SectionDetailScreen(
     val isThisQueue = queueCollectionId == "section:$sectionId"
 
     fun playAll(startItem: Any? = null, shuffled: Boolean = false) {
-        if (localSongs.isNotEmpty()) {
-            val list = if (shuffled) localSongs.shuffled() else localSongs
+        val shownLocal = visible.filterIsInstance<Song>()
+        val shownYouTube = visible.filterIsInstance<SongItem>()
+        if (shownLocal.isNotEmpty() && (startItem == null || startItem is Song)) {
+            val list = if (shuffled) shownLocal.shuffled() else shownLocal
+            val index = (startItem as? Song)?.let { selected -> list.indexOfFirst { it.id == selected.id } } ?: 0
+            if (index !in list.indices) return
             playerConnection.playQueue(
                 ListQueue(
                     title = title,
                     collectionId = "section:$sectionId",
                     items = list.map { it.toMediaItem() },
-                    startIndex = (startItem as? Song)?.let { list.indexOf(it).coerceAtLeast(0) } ?: 0,
+                    startIndex = index,
                 )
             )
-        } else if (ytSongs.isNotEmpty()) {
-            val list = if (shuffled) ytSongs.shuffled() else ytSongs
+        } else if (shownYouTube.isNotEmpty() && (startItem == null || startItem is SongItem)) {
+            val list = if (shuffled) shownYouTube.shuffled() else shownYouTube
+            val index = (startItem as? SongItem)?.let { selected -> list.indexOfFirst { it.id == selected.id } } ?: 0
+            if (index !in list.indices) return
             playerConnection.playQueue(
                 ListQueue(
                     title = title,
                     collectionId = "section:$sectionId",
                     items = list.map { it.toMediaMetadata().toMediaItem() },
-                    startIndex = (startItem as? SongItem)?.let { list.indexOf(it).coerceAtLeast(0) } ?: 0,
+                    startIndex = index,
                 )
             )
         }

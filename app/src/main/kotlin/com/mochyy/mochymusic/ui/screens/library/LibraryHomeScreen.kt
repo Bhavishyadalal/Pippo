@@ -481,11 +481,13 @@ private fun playShelf(
     startIndex: Int,
     playerConnection: com.mochyy.mochymusic.playback.PlayerConnection?,
 ) {
+    if (startIndex !in shelf.songs.indices) return
     playerConnection?.playQueue(
         ListQueue(
             title = shelf.kind.label,
+            collectionId = "library_shelf:${shelf.kind.key}",
             items = shelf.songs.map { it.toMediaItem() },
-            startIndex = startIndex.coerceAtLeast(0),
+            startIndex = startIndex,
         ),
     )
 }

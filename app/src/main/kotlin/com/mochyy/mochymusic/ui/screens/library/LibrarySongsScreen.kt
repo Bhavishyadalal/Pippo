@@ -46,16 +46,14 @@ fun LibrarySongsScreen(
         subtitleOf = { it.artists.joinToString { a -> a.name }.ifBlank { null } },
         thumbnailOf = { it.song.thumbnailUrl },
         playingIdOf = { it.id },
-        onClick = { song ->
-            // Queue the alphabetical order the user is looking at, not the underlying
-            // create-date order — otherwise tapping a row starts a queue that jumps somewhere
-            // unrelated to what's on screen.
-            val ordered = sortForLibraryIndex(songs) { it.song.title }
+        onClick = {},
+        onVisibleItemClick = { song, ordered ->
             val start = ordered.indexOfFirst { it.id == song.id }
             if (start < 0) return@LibraryEntityListScreen
             playerConnection.playQueue(
                 ListQueue(
                     title = songsTitle,
+                    collectionId = "library:songs",
                     items = ordered.map { it.toMediaItem() },
                     startIndex = start,
                 ),

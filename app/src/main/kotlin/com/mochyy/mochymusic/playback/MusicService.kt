@@ -656,6 +656,36 @@ class MusicService :
         watchPlatformOutput(target, selection)
     }
 
+    /** Safe, transient diagnostic facts. Never include device names, IDs, network handles or URLs. */
+    internal data class OutputDiagnostics(
+        val expected: AudioOutputs.Kind?, val actual: AudioOutputs.Kind?, val matches: Boolean?,
+        val policyConfirmed: Boolean, val offloadAllowed: Boolean, val bitPerfectMixer: Boolean?,
+        val validatedNetwork: Boolean?, val meteredNetwork: Boolean?, val casting: Boolean,
+        val exclusiveOutput: Boolean,
+    )
+
+    internal fun outputDiagnostics(): OutputDiagnostics? {
+        if (destroying || !::player.isInitialized) return null
+        val casting = castConnectionHandler?.isCasting?.value == true
+        val exclusive = audioPass.status.value is AudioPass.Status.Playing
+        val route = audioOutputs.currentRoute()
+        val sample = if (!casting && !exclusive && player.isPlaying) platformOutputs[player]?.sample() else null
+        val network = if (::connectivityObserver.isInitialized) connectivityObserver.networkSnapshot.value else null
+        val expected = route.expected
+        return OutputDiagnostics(
+            expected = expected?.let { AudioOutputs.kindOf(it.type) },
+            actual = sample?.deviceType?.let { AudioOutputs.kindOf(it) },
+            matches = if (expected != null && sample?.deviceId != null) audioOutputs.matchesOutput(expected, sample.deviceId) else null,
+            policyConfirmed = route.confirmedByPolicy,
+            offloadAllowed = useAudioOffload,
+            bitPerfectMixer = audioOutputs.mixer.value?.bitPerfect,
+            validatedNetwork = network?.validated,
+            meteredNetwork = network?.metered,
+            casting = casting,
+            exclusiveOutput = exclusive,
+        )
+    }
+
     private fun canRefreshPlatformOutput(target: Player, mediaId: String): Boolean =
         target.playbackState == Player.STATE_READY && target.currentMediaItem?.mediaId == mediaId &&
             target.currentMediaItemIndex != C.INDEX_UNSET &&
@@ -2505,6 +2535,10 @@ class MusicService :
         playWhenReady: Boolean = true,
     ) {
         if (destroying) return
+        if (queue is ListQueue && queue.startIndex !in queue.items.indices) {
+            com.mochyy.mochymusic.ui.component.TopToaster.error(getString(R.string.search_no_results))
+            return
+        }
         val intent = ++queueIntentRevision
         startupQueueJob?.cancel()
         startupQueueJob = null
@@ -2527,7 +2561,7 @@ class MusicService :
                 song = queue.firstSongId,
                 ready = { status = readyQueue(queue) },
                 blend = { blendIntoQueue(queue) },
-            ) { startQueue(queue, playWhenReady = true, read = status) }
+            ) { if (!destroying && intent == queueIntentRevision) startQueue(queue, playWhenReady = true, read = status) }
         } else {
             startQueue(queue, playWhenReady = false)
         }
@@ -2577,6 +2611,7 @@ class MusicService :
             _queueCollectionId.value = null
         }
         val generation = queueGeneration
+        val intent = queueIntentRevision
         initialQueueLoading = true
         // on by default, like spotify: a new playlist keeps shuffling until shuffle is turned off
         val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, true)
@@ -2593,7 +2628,7 @@ class MusicService :
         }
         initialQueueJob = scope.launch(SilentHandler) {
             try {
-                loadInitialQueue(queue, generation, playWhenReady, blend, read, manual)
+                loadInitialQueue(queue, generation, playWhenReady, blend, read, manual, intent)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -2618,10 +2653,11 @@ class MusicService :
         blend: Boolean = false,
         read: Queue.Status? = null,
         manual: List<MediaItem> = emptyList(),
+        intent: Long = queueIntentRevision,
     ) {
         // read once only: a youtube queue moves on to its next page if it's asked twice
         val status = read ?: readQueue(queue)
-        if (generation != queueGeneration) return
+        if (generation != queueGeneration || intent != queueIntentRevision || destroying) return
         val initialStatus = if (queue is YouTubeQueue && queue.isMix) {
             val blocked = HashSet(recentlyPlayedQueueIds)
             manual.mapTo(blocked) { it.mediaId }

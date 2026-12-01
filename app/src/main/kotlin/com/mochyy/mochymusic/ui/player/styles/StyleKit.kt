@@ -210,7 +210,8 @@ fun rememberLivePosition(animated: Boolean = true): LivePosition {
             ui.transportState.map { it.isPlaying }.distinctUntilChanged(),
             ui.progressState.map { it.playbackGeneration to it.position }.distinctUntilChanged(),
             snapshotFlow { showing() },
-        ) { playing, _, shown -> playing to shown }
+        ) { playing, progress, shown -> Triple(playing, shown, if (playing && animated && shown) null else progress) }
+            .distinctUntilChanged()
             .collectLatest { (playing, shown) ->
                 if (!shown) return@collectLatest
                 // a seek or a pause still moves the boundary once; playing, it moves every frame
@@ -403,14 +404,7 @@ fun TransportCircles(tones: StyleTones, size: Dp = 30.dp, vertical: Boolean = fa
             tones = tones,
             size = size,
             glyph = { tint -> AnimatedPlayGlyph(playing = transport.isPlaying, color = tint, height = size * CirclePlayHeight) },
-            onClick = {
-                if (transport.playbackState == Player.STATE_ENDED) {
-                    connection.player.seekTo(0, 0)
-                    connection.player.playWhenReady = true
-                } else {
-                    connection.togglePlayPause()
-                }
-            },
+            onClick = { connection.togglePlayPause() },
         )
         StyleCircle(
             tones = tones,

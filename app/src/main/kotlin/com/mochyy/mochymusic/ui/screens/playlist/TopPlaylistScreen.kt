@@ -125,8 +125,8 @@ fun TopPlaylistScreen(
     val isThisQueue = queueCollectionId == "top_playlist:${viewModel.top}:$period"
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
-        if (all.isEmpty()) return
-        val list = if (shuffled) all.shuffled() else all
+        if (filteredSongs.isEmpty() || (!shuffled && startIndex !in filteredSongs.indices)) return
+        val list = if (shuffled) filteredSongs.shuffled() else filteredSongs
         playerConnection.playQueue(ListQueue(title = name, items = list.map { it.toMediaItem() }, startIndex = startIndex, collectionId = "top_playlist:${viewModel.top}:$period"))
     }
 
@@ -264,7 +264,7 @@ fun TopPlaylistScreen(
                         } else if (song.id == mediaMetadata?.id) {
                             playerConnection.togglePlayPause()
                         } else {
-                            play(startIndex = all.indexOfFirst { it.id == song.id }.coerceAtLeast(0))
+                            play(startIndex = filteredSongs.indexOfFirst { it.id == song.id })
                         }
                     },
                     onLongClick = {

@@ -371,6 +371,7 @@ class PlayerStudioState internal constructor(
         stage = StudioStage.PLAYER
         sheet = null
         listOf(selector, edit, cover, backdrop, middle, menu, bar, handoff).forEach { it.value = 0f }
+        rowMotions.values.forEach { it.stop() }
         page.value = liveColumn.toFloat()
         rows(liveColumn).value = liveRow.toFloat()
         coverPage.value = coverCommitted.toFloat()
@@ -387,7 +388,9 @@ class PlayerStudioState internal constructor(
 @Composable
 fun rememberPlayerStudioState(columns: List<List<Int>> = emptyList()): PlayerStudioState {
     val scope = rememberCoroutineScope()
-    return remember(scope, columns) { PlayerStudioState(scope, columns) }
+    val state = remember(scope, columns) { PlayerStudioState(scope, columns) }
+    androidx.compose.runtime.DisposableEffect(state) { onDispose { state.reset() } }
+    return state
 }
 
 // ---- geometry ---------------------------------------------------------------------------

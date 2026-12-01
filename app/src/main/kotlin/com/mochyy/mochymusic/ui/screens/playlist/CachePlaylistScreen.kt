@@ -138,8 +138,8 @@ fun CachePlaylistScreen(
     val isThisQueue = queueCollectionId == "cache_playlist:cached"
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
-        if (sortedSongs.isEmpty()) return
-        val list = if (shuffled) sortedSongs.shuffled() else sortedSongs
+        if (filteredSongs.isEmpty() || (!shuffled && startIndex !in filteredSongs.indices)) return
+        val list = if (shuffled) filteredSongs.shuffled() else filteredSongs
         playerConnection.playQueue(ListQueue(title = title, items = list.map { it.toMediaItem() }, startIndex = startIndex, collectionId = "cache_playlist:cached"))
     }
 
@@ -247,7 +247,7 @@ fun CachePlaylistScreen(
                         } else if (song.id == mediaMetadata?.id) {
                             playerConnection.togglePlayPause()
                         } else {
-                            play(startIndex = sortedSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0))
+                            play(startIndex = filteredSongs.indexOfFirst { it.id == song.id })
                         }
                     },
                     onLongClick = {

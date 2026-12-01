@@ -62,6 +62,7 @@ fun <T> LibraryEntityListScreen(
     trailing: (@Composable () -> Unit)? = null,
     readLoading: Boolean = false,
     readFailed: Boolean = false,
+    onVisibleItemClick: ((T, List<T>) -> Unit)? = null,
 ) {
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val listState = rememberLazyListState()
@@ -92,6 +93,7 @@ fun <T> LibraryEntityListScreen(
         indexSections(visible, nameOf)
     }
 
+    val visibleItems = remember(sections) { sections.flatMap { it.second } }
     val rows = remember(sections) {
         buildList<IndexedRow<T>> {
             sections.forEach { (section, entries) ->
@@ -167,7 +169,7 @@ fun <T> LibraryEntityListScreen(
                             sharedElementKey = sharedElementKeyOf?.invoke(row.item),
                             // only song lists say which song a row is
                             songId = playingIdOf?.invoke(row.item),
-                            onClick = { onClick(row.item) },
+                            onClick = { if (onVisibleItemClick != null) onVisibleItemClick(row.item, visibleItems) else onClick(row.item) },
                             onLongClick = { onLongClick(row.item) },
                         )
                     }
