@@ -66,6 +66,8 @@ class DiscordAuth @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = Mutex()
+    private val authorization = Mutex()
+    private var exchangingState: String? = null
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _login = MutableStateFlow<DiscordLogin>(DiscordLogin.Idle)
@@ -89,11 +91,14 @@ class DiscordAuth @Inject constructor(
     suspend fun loginUri(): Uri {
         val state = randomCode(24)
         val verifier = randomCode(64)
-        context.dataStore.edit {
-            it[DiscordLoginStateKey] = state
-            it[DiscordLoginVerifierKey] = verifier
+        authorization.withLock {
+            exchangingState = null
+            context.dataStore.edit {
+                it[DiscordLoginStateKey] = state
+                it[DiscordLoginVerifierKey] = verifier
+            }
+            _login.value = DiscordLogin.InBrowser
         }
-        _login.value = DiscordLogin.InBrowser
         return Uri.parse("https://discord.com/oauth2/authorize").buildUpon()
             .appendQueryParameter("client_id", ClientId)
             .appendQueryParameter("response_type", "code")
@@ -112,58 +117,70 @@ class DiscordAuth @Inject constructor(
 
     /** The user came back from the browser, ready or not. */
     suspend fun finish(redirect: Uri) {
-        val prefs = context.dataStore.data.first()
-        val expectedState = prefs[DiscordLoginStateKey]
-        val verifier = prefs[DiscordLoginVerifierKey]
-        // a link that doesn't belong to the login we started is ignored, not trusted
-        if (expectedState == null || verifier == null || redirect.getQueryParameter("state") != expectedState) {
-            _login.value = DiscordLogin.Failed("That sign-in link had expired. Try logging in again.")
-            return
-        }
-        context.dataStore.edit {
-            it.remove(DiscordLoginStateKey)
-            it.remove(DiscordLoginVerifierKey)
-        }
+        val state = redirect.getQueryParameter("state") ?: return
         val code = redirect.getQueryParameter("code")
-        if (code == null) {
-            _login.value = DiscordLogin.Failed(
-                if (redirect.getQueryParameter("error") == "access_denied") {
-                    "You said no on Discord's page, so Pippo isn't connected."
-                } else {
-                    "Discord didn't let the sign-in through. Try again."
-                },
-            )
-            return
+        val verifier = authorization.withLock {
+            var verified: String? = null
+            context.dataStore.edit { prefs ->
+                if (prefs[DiscordLoginStateKey] != state) return@edit
+                verified = prefs[DiscordLoginVerifierKey]
+                prefs.remove(DiscordLoginStateKey)
+                prefs.remove(DiscordLoginVerifierKey)
+            }
+            if (verified == null) return
+            if (code == null) {
+                _login.value = DiscordLogin.Failed("Discord sign-in was cancelled or refused. Try again.")
+                return
+            }
+            exchangingState = state
+            _login.value = DiscordLogin.Finishing
+            checkNotNull(verified)
         }
-
-        _login.value = DiscordLogin.Finishing
+        val authorizationCode = checkNotNull(code)
         try {
             val reply = DiscordHttp.postForm(
                 "/oauth2/token",
                 mapOf(
                     "client_id" to ClientId,
                     "grant_type" to "authorization_code",
-                    "code" to code,
+                    "code" to authorizationCode,
                     "redirect_uri" to RedirectUri,
                     "code_verifier" to verifier,
                 ),
             )
             check(reply.ok) { "token exchange failed: HTTP ${reply.code}" }
-            val token = saveTokens(reply.body) ?: return
+            val token = authorization.withLock {
+                if (exchangingState != state) return
+                saveTokens(reply.body, newLogin = true)
+            } ?: return
             val profile = DiscordProfile.fetch(token)
-            storeProfile(token, profile)
-            _login.value = DiscordLogin.Idle
+            authorization.withLock {
+                if (exchangingState != state) return
+                storeProfile(token, profile)
+                exchangingState = null
+                _login.value = DiscordLogin.Idle
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Timber.tag(LogTag).w(e, "Discord sign-in didn't finish")
-            _login.value = DiscordLogin.Failed("Couldn't finish signing in to Discord. Check your connection and try again.")
+            authorization.withLock {
+                if (exchangingState != state) return
+                exchangingState = null
+                Timber.tag(LogTag).w("Discord sign-in failed (%s)", e.javaClass.simpleName)
+                _login.value = DiscordLogin.Failed("Couldn't finish signing in to Discord. Check your connection and try again.")
+            }
         }
     }
 
     /** The user closed the browser without finishing; the page goes back to its button. */
     fun cancelWaiting() {
-        if (_login.value == DiscordLogin.InBrowser) _login.value = DiscordLogin.Idle
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            authorization.withLock {
+                if (_login.value != DiscordLogin.InBrowser) return@withLock
+                // The browser redirect may still be on its way after the activity resumes.
+                _login.value = DiscordLogin.Idle
+            }
+        }
     }
 
     fun dismissProblem() {
@@ -239,9 +256,14 @@ class DiscordAuth @Inject constructor(
 
     /** Finishes signing out even when the settings screen is closed. */
     fun logOut() {
-        scope.launch {
-            val token = context.dataStore.data.first()[DiscordAccessTokenKey]
-            signOutHere()
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val token = authorization.withLock {
+                exchangingState = null
+                val access = context.dataStore.data.first()[DiscordAccessTokenKey]
+                signOutHere()
+                _login.value = DiscordLogin.Idle
+                access
+            }
             if (token != null) {
                 runCatching {
                     DiscordHttp.postForm(
@@ -265,7 +287,11 @@ class DiscordAuth @Inject constructor(
 
     private suspend fun signOutHere(expectedAccess: String? = null, expectedRefresh: String? = null) {
         if (expectedAccess == null) {
-            context.dataStore.editRemovingSecrets(DiscordAccessTokenKey, DiscordRefreshTokenKey) { clearTokens(it) }
+            context.dataStore.editRemovingSecrets(DiscordAccessTokenKey, DiscordRefreshTokenKey) {
+                clearTokens(it)
+                it.remove(DiscordLoginStateKey)
+                it.remove(DiscordLoginVerifierKey)
+            }
         } else {
             context.dataStore.edit {
                 if (it[DiscordAccessTokenKey] == expectedAccess && it[DiscordRefreshTokenKey] == expectedRefresh) {
@@ -283,19 +309,25 @@ class DiscordAuth @Inject constructor(
     }
 
     /** Stores what Discord's token endpoint sent and returns the new access token. */
-    private suspend fun saveTokens(body: String, expectedAccess: String? = null, expectedRefresh: String? = null): String? {
+    private suspend fun saveTokens(
+        body: String, expectedAccess: String? = null, expectedRefresh: String? = null, newLogin: Boolean = false,
+    ): String? {
         val reply = json.parseToJsonElement(body).jsonObject
         val access = reply["access_token"]?.jsonPrimitive?.contentOrNull ?: error("no access token in Discord's reply")
         val refresh = reply["refresh_token"]?.jsonPrimitive?.contentOrNull
         val expiresIn = reply["expires_in"]?.jsonPrimitive?.longOrNull ?: 0L
-        val saved = context.dataStore.edit {
+        val write: suspend (androidx.datastore.preferences.core.MutablePreferences) -> Unit = write@{
             if (expectedAccess != null &&
                 (it[DiscordAccessTokenKey] != expectedAccess || it[DiscordRefreshTokenKey] != expectedRefresh)
-            ) return@edit
+            ) return@write
+            if (newLogin) it.remove(DiscordProfileKey)
             it[DiscordAccessTokenKey] = access
             if (refresh != null) it[DiscordRefreshTokenKey] = refresh
             it[DiscordTokenExpiresAtKey] = if (expiresIn > 0) System.currentTimeMillis() + expiresIn * 1000 else 0L
         }
+        val saved = if (newLogin && refresh == null) {
+            context.dataStore.editRemovingSecrets(DiscordRefreshTokenKey, transform = write)
+        } else context.dataStore.edit(write)
         return access.takeIf { saved[DiscordAccessTokenKey] == it }
     }
 

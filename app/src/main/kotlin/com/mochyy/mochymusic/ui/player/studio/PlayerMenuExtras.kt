@@ -6,6 +6,7 @@
 
 package com.mochyy.mochymusic.ui.player.studio
 
+import com.mochyy.mochymusic.playback.newSongDownload
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -17,7 +18,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import com.mochyy.mochymusic.LocalDatabase
 import com.mochyy.mochymusic.LocalDownloadUtil
@@ -84,10 +84,7 @@ class PlayerMenuExtras internal constructor(
         }
         // the song has to be in the database for its download to be listed and played from there
         database.transaction { insert(song) }
-        val request = DownloadRequest.Builder(song.id, song.id.toUri())
-            .setCustomCacheKey(song.id)
-            .setData(song.title.toByteArray())
-            .build()
+        val request = newSongDownload(context, song.id, song.title)
         DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false)
         toast(context.getString(R.string.ps_extras_downloading, song.title))
     }

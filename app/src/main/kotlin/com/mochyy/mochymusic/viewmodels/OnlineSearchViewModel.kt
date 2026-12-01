@@ -25,6 +25,7 @@ import com.mochyy.mochymusic.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +55,7 @@ constructor(
     private data class DisplayFilters(val explicit: Boolean, val videos: Boolean, val shorts: Boolean)
 
     private var activeFilters: DisplayFilters? = null
+    private val loadingMore = mutableMapOf<String, Job>()
     private val visitedContinuations = mutableMapOf<String, MutableSet<String>>()
 
     fun firstPageFailed(filter: YouTube.SearchFilter?) = firstPageErrors[filter?.value.orEmpty()] == true
@@ -79,6 +81,9 @@ constructor(
                         firstPageErrors.clear()
                         nextPageErrors.clear()
                         visitedContinuations.clear()
+                        val obsoleteJobs = loadingMore.values.toList()
+                        loadingMore.clear()
+                        obsoleteJobs.forEach { it.cancel() }
                     }
                     val key = selected?.value.orEmpty()
                     if (if (selected == null) summaryPage != null else viewStateMap[key] != null) return@collectLatest
@@ -120,22 +125,20 @@ constructor(
     private fun SearchSummaryPage.withoutRepeats() =
         copy(summaries = summaries.map { section -> section.copy(items = section.items.distinctBy { it.id }) })
 
-    private val loadingMore = mutableSetOf<String>()
-
     fun loadMore(selected: YouTube.SearchFilter?, retry: Boolean = false) {
         if (filter.value != selected) return
         val filter = selected?.value ?: return
         val viewState = viewStateMap[filter] ?: return
         val continuation = viewState.continuation ?: return
         if (!retry && nextPageErrors[filter] == true) return
-        if (!loadingMore.add(filter)) return
+        if (loadingMore[filter]?.isActive == true) return
+        val settings = activeFilters ?: return
         nextPageErrors.remove(filter)
-        viewModelScope.launch {
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val searchResult =
                     YouTube.searchContinuation(continuation).getOrThrow()
                 currentCoroutineContext().ensureActive()
-                val settings = activeFilters ?: return@launch
                 val newItems = searchResult.items
                     .filterExplicit(settings.explicit)
                     .filterVideoSongs(settings.videos)
@@ -155,8 +158,10 @@ constructor(
                 if (viewStateMap[filter] === viewState) nextPageErrors[filter] = true
                 reportException(e)
             } finally {
-                loadingMore.remove(filter)
+                if (loadingMore[filter] === currentCoroutineContext()[Job]) loadingMore.remove(filter)
             }
         }
+        loadingMore[filter] = job
+        job.start()
     }
 }
