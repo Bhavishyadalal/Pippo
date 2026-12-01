@@ -469,7 +469,7 @@ class TvPhoneSync @Inject constructor(
 
     private suspend fun queueDownload(songId: String) {
         val title = withContext(Dispatchers.IO) { database.getSongByIdBlocking(songId)?.song?.title }.orEmpty()
-        val request = newSongDownload(context, songId, title)
+        val request = newSongDownload(context, songId, title) ?: error("Download settings unavailable")
         withContext(Dispatchers.Main) { DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false) }
     }
 

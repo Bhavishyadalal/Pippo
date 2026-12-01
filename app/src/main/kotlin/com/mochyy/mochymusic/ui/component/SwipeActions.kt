@@ -2,7 +2,7 @@
 
 package com.mochyy.mochymusic.ui.component
 
-import com.mochyy.mochymusic.playback.newSongDownload
+import com.mochyy.mochymusic.playback.enqueueSongDownload
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -72,7 +72,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
@@ -493,9 +492,9 @@ fun downloadSwipeAction(mediaItem: (() -> MediaItem)?): SwipeAction {
             TopToaster.show(text = context.getString(R.string.remove_download), thumbnail = thumb, iconRes = R.drawable.offline)
         } else {
             target.metadata?.let { meta -> database.query { insert(meta) } }
-            val request = newSongDownload(context, target.mediaId, title)
-            DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false)
-            TopToaster.show(text = "${context.getString(R.string.downloading)} ${title.ifBlank { context.getString(R.string.pc_song_fallback) }}", thumbnail = thumb, iconRes = R.drawable.download)
+            enqueueSongDownload(context, target.mediaId, title) {
+                TopToaster.show(text = "${context.getString(R.string.downloading)} ${title.ifBlank { context.getString(R.string.pc_song_fallback) }}", thumbnail = thumb, iconRes = R.drawable.download)
+            }
         }
     }
 }

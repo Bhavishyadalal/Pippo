@@ -2,7 +2,7 @@
 
 package com.mochyy.mochymusic.ui.player.menu
 
-import com.mochyy.mochymusic.playback.newSongDownload
+import com.mochyy.mochymusic.playback.enqueueSongDownload
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -284,10 +284,7 @@ fun PlayerActionMenu(
                                 // The song has to be in the database for the download to be
                                 // listed and played back from there.
                                 database.transaction { insert(metadata) }
-                                val request = newSongDownload(context, metadata.id, metadata.title)
-                                DownloadService.sendAddDownload(
-                                    context, ExoDownloadService::class.java, request, false,
-                                )
+                                enqueueSongDownload(context, metadata.id, metadata.title)
                             }
                         },
                         // Done, or on its way: tapping takes it back out.
