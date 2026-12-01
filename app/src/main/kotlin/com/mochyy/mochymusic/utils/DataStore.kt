@@ -20,7 +20,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -59,10 +58,7 @@ object PreferencesCache {
 
     private val writeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
-    private val writer by lazy {
-        writeScope.launch { for (write in writes) write() }
-    }
+    private val writer by lazy { SettingsWriteQueue(writeScope) }
 
     val snapshot: State<Preferences> get() = snapshotState
 
@@ -92,19 +88,19 @@ object PreferencesCache {
     }
 
     fun <T> set(store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context? = null) {
-        writer
-        writes.trySend {
-            try {
-                store.edit { it[key] = value }
-            } catch (error: Exception) {
-                if (error !is SecretStorageException && error !is IOException) throw error
-                android.util.Log.w("PippoSettings", "Settings write failed")
-                if (context != null) kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(
-                        context, com.mochyy.mochymusic.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                }
+        val app = context?.applicationContext
+        val failed: (Exception) -> Unit = { error ->
+            android.util.Log.w("PippoSettings", "Settings write failed (${error.javaClass.simpleName})")
+            if (app != null) writeScope.launch(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_LONG,
+                ).show()
             }
+        }
+        // Continuous float controls replace only consecutive writes to the same setting.
+        val replaceKey = if (value is Float) store to key else null
+        if (!writer.submit(replaceKey, write = { store.edit { it[key] = value } }, failed = failed)) {
+            failed(IllegalStateException("Settings write unavailable"))
         }
     }
 }

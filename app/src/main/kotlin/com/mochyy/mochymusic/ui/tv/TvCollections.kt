@@ -103,7 +103,17 @@ internal fun TvOnlinePlaylistScreen(viewModel: OnlinePlaylistViewModel = hiltVie
         tracks = tracks,
         loading = loading,
         transformKey = transformKey,
-        onPlay = { index, shuffled -> actions.playItems(songs, index, playlist?.title, shuffled) },
+        onPlay = { index, shuffled ->
+            val current = playlist
+            val selected = songs.getOrNull(index)
+            if (current != null && selected != null) {
+                val page = viewModel.playbackPage()
+                actions.playOnlinePlaylist(
+                    current, page.songs, page.continuation, page.consumed,
+                    page.songs.indexOfFirst { it.id == selected.id }, shuffled,
+                )
+            }
+        },
     )
 }
 
