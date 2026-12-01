@@ -257,21 +257,7 @@ fun LocalPlaylistScreen(
             downloadState = Download.STATE_STOPPED
             return@LaunchedEffect
         }
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it.song.id]?.state == Download.STATE_COMPLETED }) {
-                    Download.STATE_COMPLETED
-                } else if (songs.all {
-                        downloads[it.song.id]?.state == Download.STATE_QUEUED ||
-                                downloads[it.song.id]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it.song.id]?.state == Download.STATE_COMPLETED
-                    }
-                ) {
-                    Download.STATE_DOWNLOADING
-                } else {
-                    Download.STATE_STOPPED
-                }
-        }
+        downloadUtil.aggregateDownloadState(songs.map { it.song.id }).collect { downloadState = it }
     }
 
     var showRemoveDownloadDialog by remember { mutableStateOf(false) }
@@ -465,11 +451,7 @@ fun LocalPlaylistScreen(
                     onDownload = {
                         when (downloadState) {
                             Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
-                            Download.STATE_DOWNLOADING -> {
-                                songs.forEach { song ->
-                                    DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, song.song.id, false)
-                                }
-                            }
+                            Download.STATE_DOWNLOADING -> downloadUtil.stopUnfinished(songs.map { it.song.id })
                             else -> {
                                 enqueueSongDownloads(context, songs.map { song -> song.song.id to song.song.song.title })
                             }

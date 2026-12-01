@@ -38,7 +38,7 @@ private suspend fun readDownloadSettings(context: Context): Preferences? =
     }
 
 @UnstableApi
-private fun buildDownloadRequest(songId: String, title: String, prefs: Preferences): DownloadRequest {
+internal fun buildDownloadRequest(songId: String, title: String, prefs: Preferences): DownloadRequest {
     val data = JSONObject()
         .put("attempt", java.util.UUID.randomUUID().toString())
         .put("title", title)
@@ -66,6 +66,15 @@ internal fun ByteArray.downloadPolicy(): DownloadRequestPolicy? {
     }.getOrNull()
 }
 
+@UnstableApi
+internal fun DownloadRequest.renewAttempt(): DownloadRequest? {
+    if (data.downloadPolicy() == null) return null
+    val updated = JSONObject(data.decodeToString().removePrefix(Prefix))
+        .put("attempt", java.util.UUID.randomUUID().toString())
+    return DownloadRequest.Builder(id, uri).setCustomCacheKey(customCacheKey)
+        .setData((Prefix + updated.toString()).encodeToByteArray()).build()
+}
+
 internal fun ByteArray.downloadTitle(): String = downloadPolicy()?.title ?: decodeToString()
 
 @UnstableApi
@@ -84,15 +93,16 @@ internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, Str
             return@launch
         }
         if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return@launch
-        val active = app.downloadRequests.get().downloads
-        var queued = false
-        for ((id, title) in songs.distinctBy { it.first }) {
-            if (active.value[id]?.state?.let { it != Download.STATE_FAILED } == true) continue
-            val request = buildDownloadRequest(id, title, saved)
-            androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(app, ExoDownloadService::class.java, request, false)
-            queued = true
-            kotlinx.coroutines.yield()
+        val manager = app.downloadRequests.get()
+        val requests = songs.distinctBy { it.first }.map { (id, title) -> buildDownloadRequest(id, title, saved) }
+        try {
+            if (manager.enqueueRequests(requests) > 0) onQueued()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            android.util.Log.w("PippoDownloads", "Download admission failed", error)
+            android.widget.Toast.makeText(app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed,
+                android.widget.Toast.LENGTH_LONG).show()
         }
-        if (queued) onQueued()
     }
 }

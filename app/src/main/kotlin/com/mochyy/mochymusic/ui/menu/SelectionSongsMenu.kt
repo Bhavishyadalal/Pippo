@@ -94,21 +94,7 @@ fun SelectionSongMenu(
 
     LaunchedEffect(songSelection) {
         if (songSelection.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songSelection.all { downloads[it.id]?.state == Download.STATE_COMPLETED }) {
-                    Download.STATE_COMPLETED
-                } else if (songSelection.all {
-                        downloads[it.id]?.state == Download.STATE_QUEUED ||
-                                downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it.id]?.state == Download.STATE_COMPLETED
-                    }
-                ) {
-                    Download.STATE_DOWNLOADING
-                } else {
-                    Download.STATE_STOPPED
-                }
-        }
+        downloadUtil.aggregateDownloadState(songSelection.map { it.id }).collect { downloadState = it }
     }
 
     var showChoosePlaylistDialog by rememberSaveable {
@@ -379,7 +365,7 @@ fun SelectionSongMenu(
                                         )
                                     },
                                     onClick = {
-                                        showRemoveDownloadDialog = true
+                                        downloadUtil.stopUnfinished(songSelection.map { it.id })
                                     }
                                 )
                             }

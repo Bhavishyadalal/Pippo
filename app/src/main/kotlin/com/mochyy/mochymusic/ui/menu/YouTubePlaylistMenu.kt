@@ -214,19 +214,7 @@ fun YouTubePlaylistMenu(
     }
     LaunchedEffect(songs) {
         if (songs.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it.id]?.state == Download.STATE_COMPLETED })
-                    Download.STATE_COMPLETED
-                else if (songs.all {
-                        downloads[it.id]?.state == Download.STATE_QUEUED
-                                || downloads[it.id]?.state == Download.STATE_DOWNLOADING
-                                || downloads[it.id]?.state == Download.STATE_COMPLETED
-                    })
-                    Download.STATE_DOWNLOADING
-                else
-                    Download.STATE_STOPPED
-        }
+        downloadUtil.aggregateDownloadState(songs.map { it.id }).collect { downloadState = it }
     }
     var showRemoveDownloadDialog by remember {
         mutableStateOf(false)
@@ -561,7 +549,7 @@ fun YouTubePlaylistMenu(
                                             )
                                         },
                                         onClick = {
-                                            showRemoveDownloadDialog = true
+                                            downloadUtil.stopUnfinished(songs.map { it.id })
                                         }
                                     )
                                 }

@@ -232,10 +232,11 @@ fun YouTubeSongMenu(
                 SheetDownloadCard(
                     downloadState = download?.state,
                     onDownload = {
-                        database.transaction {
-                            insert(song.toMediaMetadata())
+                        val metadata = song.toMediaMetadata()
+                        (context.applicationContext as com.mochyy.mochymusic.App).applicationScope.launch {
+                            database.withTransaction { insert(metadata) }
+                            enqueueSongDownload(context, song.id, song.title)
                         }
-                        enqueueSongDownload(context, song.id, song.title)
                     },
                     onRemove = {
                         DownloadService.sendRemoveDownload(
