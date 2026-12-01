@@ -11,10 +11,21 @@ object PlaylistAddedHere {
     private const val Prefs = "playlist_added_here"
     private const val MaxRemembered = 300
 
+    @Synchronized
     fun add(context: Context, playlistId: String, songIds: List<String>) {
         val before = added(context, playlistId)
-        val now = (songIds + before).distinct().take(MaxRemembered)
+        val now = (songIds + before).take(MaxRemembered)
         context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit { putString(addedKey(playlistId), JSONArray(now).toString()) }
+    }
+
+    @Synchronized
+    fun acknowledge(context: Context, playlistId: String, songId: String) {
+        val remaining = added(context, playlistId).toMutableList()
+        if (remaining.remove(songId)) {
+            context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit {
+                putString(addedKey(playlistId), JSONArray(remaining).toString())
+            }
+        }
     }
 
     // newest first
@@ -28,11 +39,11 @@ object PlaylistAddedHere {
     fun remoteSeen(context: Context, playlistId: String): Set<String>? =
         context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).getStringSet(seenKey(playlistId), null)
 
-    // after a sync: youtube's list, and the added songs that are still in the playlist
-    fun remember(context: Context, playlistId: String, remoteIds: List<String>, stillAdded: List<String>) {
+    // Record the remote snapshot independently from foreground additions.
+    @Synchronized
+    fun rememberRemote(context: Context, playlistId: String, remoteIds: List<String>) {
         context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit {
             putStringSet(seenKey(playlistId), remoteIds.toSet())
-            putString(addedKey(playlistId), JSONArray(stillAdded.take(MaxRemembered)).toString())
         }
     }
 

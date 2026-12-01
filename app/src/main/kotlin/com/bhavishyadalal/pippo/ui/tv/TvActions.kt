@@ -100,7 +100,7 @@ internal class TvActions(
 
     fun playOnlinePlaylist(
         playlist: PlaylistItem, songs: List<SongItem>, continuation: String?,
-        consumed: Set<String>, index: Int, shuffled: Boolean,
+        consumed: Set<String>, hideVideos: Boolean, index: Int, shuffled: Boolean,
     ) {
         if (index !in songs.indices) return
         player()?.playQueue(
@@ -111,6 +111,7 @@ internal class TvActions(
                 initialContinuation = continuation,
                 startIndex = if (shuffled) 0 else index,
                 initialConsumedContinuations = consumed,
+                hideVideos = hideVideos,
             ),
         )
     }

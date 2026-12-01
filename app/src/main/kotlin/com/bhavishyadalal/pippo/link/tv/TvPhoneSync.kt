@@ -2,11 +2,11 @@
 
 package com.bhavishyadalal.pippo.link.tv
 
+import com.bhavishyadalal.pippo.playback.newSongDownload
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import com.bhavishyadalal.pippo.db.InternalDatabase
 import com.bhavishyadalal.pippo.db.MusicDatabase
@@ -469,10 +469,7 @@ class TvPhoneSync @Inject constructor(
 
     private suspend fun queueDownload(songId: String) {
         val title = withContext(Dispatchers.IO) { database.getSongByIdBlocking(songId)?.song?.title }.orEmpty()
-        val request = DownloadRequest.Builder(songId, songId.toUri())
-            .setCustomCacheKey(songId)
-            .setData(title.toByteArray())
-            .build()
+        val request = newSongDownload(context, songId, title)
         withContext(Dispatchers.Main) { DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false) }
     }
 

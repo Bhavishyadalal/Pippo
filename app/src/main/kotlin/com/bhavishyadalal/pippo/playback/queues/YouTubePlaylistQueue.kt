@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import com.music.innertube.OfflineModeException
 import com.music.innertube.YouTube
 import com.music.innertube.models.SongItem
+import com.music.innertube.models.filterVideoSongs
 import com.bhavishyadalal.pippo.extensions.toMediaItem
 import com.mochyy.mochymusic.models.MediaMetadata
 import kotlinx.coroutines.CancellationException
@@ -23,6 +24,7 @@ class YouTubePlaylistQueue(
     private val startIndex: Int = 0,
     override val preloadItem: MediaMetadata? = null,
     private val initialConsumedContinuations: Set<String> = emptySet(),
+    private val hideVideos: Boolean = false,
 ) : Queue {
     private var continuation: String? = initialContinuation
     private var failedPageLoads = 0
@@ -30,26 +32,26 @@ class YouTubePlaylistQueue(
 
     override suspend fun getInitialStatus(): Queue.Status {
         return withContext(IO) {
-            if (initialSongs.isNotEmpty()) {
+            if (initialSongs.isNotEmpty() || initialContinuation != null || initialConsumedContinuations.isNotEmpty()) {
                 consumedContinuations.clear()
                 consumedContinuations.addAll(initialConsumedContinuations)
                 failedPageLoads = 0
                 continuation = initialContinuation
                 Queue.Status(
                     title = playlistTitle,
-                    items = initialSongs.map { it.toMediaItem() },
+                    items = if (initialSongs.isEmpty()) nextPage() else initialSongs.map { it.toMediaItem() },
                     mediaItemIndex = startIndex,
                 )
             } else {
                 val playlistPage = YouTube.playlist(playlistId).getOrThrow()
-                val items = playlistPage.songs.map { it.toMediaItem() }
+                val items = playlistPage.songs.filterVideoSongs(hideVideos).map { it.toMediaItem() }
                 currentCoroutineContext().ensureActive()
                 consumedContinuations.clear()
                 failedPageLoads = 0
                 continuation = playlistPage.songsContinuation
                 Queue.Status(
                     title = playlistPage.playlist.title,
-                    items = items,
+                    items = items.ifEmpty { nextPage() },
                     mediaItemIndex = startIndex,
                 )
             }
@@ -60,34 +62,43 @@ class YouTubePlaylistQueue(
 
     override suspend fun nextPage(): List<MediaItem> {
         return withContext(IO) {
-            val currentContinuation = continuation ?: return@withContext emptyList()
-            var lastException: Throwable? = null
-
-            for (attempt in 0..MAX_RETRIES) {
-                try {
-                    val continuationPage = YouTube.playlistContinuation(currentContinuation).getOrThrow()
-                    val items = continuationPage.songs.map { it.toMediaItem() }
-                    currentCoroutineContext().ensureActive()
-                    consumedContinuations.add(currentContinuation)
-                    continuation = continuationPage.continuation?.takeUnless { it in consumedContinuations }
-                    failedPageLoads = 0
-                    return@withContext items
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: OfflineModeException) {
-                    // Leave the continuation and its failure budget intact when the user goes offline.
-                    throw e
-                } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    lastException = e
-                    if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
-                }
+            var remaining = 6
+            while (remaining-- > 0) {
+                val currentContinuation = continuation ?: return@withContext emptyList()
+                val items = loadPage(currentContinuation)
+                if (items.isNotEmpty()) return@withContext items
             }
-            if (++failedPageLoads >= MAX_FAILED_PAGE_LOADS) {
-                continuation = null
-            }
-            throw lastException ?: Exception("Failed to get next page")
+            emptyList()
         }
+    }
+
+    private suspend fun loadPage(currentContinuation: String): List<MediaItem> {
+        var lastException: Throwable? = null
+
+        for (attempt in 0..MAX_RETRIES) {
+            try {
+                val continuationPage = YouTube.playlistContinuation(currentContinuation).getOrThrow()
+                val items = continuationPage.songs.filterVideoSongs(hideVideos).map { it.toMediaItem() }
+                currentCoroutineContext().ensureActive()
+                consumedContinuations.add(currentContinuation)
+                continuation = continuationPage.continuation?.takeUnless { it in consumedContinuations }
+                failedPageLoads = 0
+                return items
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OfflineModeException) {
+                // Leave the continuation and its failure budget intact when the user goes offline.
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                lastException = e
+                if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
+            }
+        }
+        if (++failedPageLoads >= MAX_FAILED_PAGE_LOADS) {
+            continuation = null
+        }
+        throw lastException ?: Exception("Failed to get next page")
     }
 
     companion object {

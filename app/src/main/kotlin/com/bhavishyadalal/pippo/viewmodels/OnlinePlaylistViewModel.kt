@@ -48,6 +48,7 @@ class OnlinePlaylistViewModel @Inject constructor(
         val songs: List<SongItem>,
         val continuation: String?,
         val consumed: Set<String> = emptySet(),
+        val hideVideos: Boolean = false,
     )
     private val page = MutableStateFlow(PlaybackPage(emptyList(), null))
     val playlistSongs = combine(page, context.dataStore.data) { snapshot, settings ->
@@ -76,7 +77,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var completeJob: Job? = null
     private val visited = mutableSetOf<String>()
-    private val songIds = mutableSetOf<String>()
+    private val remoteOccurrences = mutableSetOf<Pair<String, String>>()
     private var incomplete = false
     private var noProgress = 0
     private var loadingAll = false
@@ -95,7 +96,7 @@ class OnlinePlaylistViewModel @Inject constructor(
         _pageError.value = false
         _nextPage.value = null
         visited.clear()
-        songIds.clear()
+        remoteOccurrences.clear()
         incomplete = false
         noProgress = 0
         loadingAll = false
@@ -108,7 +109,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 if (owner != generation) return@launch
                 playlist.value = result.playlist
                 relatedItems.value = result.related.orEmpty()
-                publishPage(result.songs.filter { songIds.add(it.id) }, result.songsContinuation)
+                publishPage(result.songs.filter(::acceptOccurrence), result.songsContinuation)
                 _isLoading.value = false
                 if (!OfflineMode.isOn && !DataSaver.isActive(context)) loadPages(owner, 2)
             } catch (error: CancellationException) {
@@ -126,7 +127,13 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     internal fun playbackPage(): PlaybackPage {
         val snapshot = page.value
-        return snapshot.copy(songs = snapshot.songs.filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false)))
+        val hideVideos = context.dataStore.get(HideVideoSongsKey, false)
+        return snapshot.copy(songs = snapshot.songs.filterVideoSongs(hideVideos), hideVideos = hideVideos)
+    }
+
+    private fun acceptOccurrence(song: SongItem): Boolean {
+        val occurrence = song.setVideoId?.takeIf(String::isNotBlank) ?: return true
+        return remoteOccurrences.add(song.id to occurrence)
     }
 
     private fun publishPage(songs: List<SongItem>, next: String?) {
@@ -187,7 +194,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 if (owner != generation) return
                 visited.add(token)
-                val added = result.songs.filter { songIds.add(it.id) }
+                val added = result.songs.filter(::acceptOccurrence)
                 val songs = if (added.isEmpty()) page.value.songs else page.value.songs + added
                 noProgress = if (added.isEmpty()) noProgress + 1 else 0
                 val next = result.continuation

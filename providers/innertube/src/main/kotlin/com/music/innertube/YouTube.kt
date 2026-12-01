@@ -1193,8 +1193,8 @@ object YouTube {
         return ""
     }
 
-    suspend fun addToPlaylist(playlistId: String, videoId: String) = runCatching {
-        innerTube.addToPlaylist(WEB_REMIX, playlistId, videoId)
+    suspend fun addToPlaylist(playlistId: String, videoId: String, maxAttempts: Int = 3) = runCatching {
+        innerTube.addToPlaylist(WEB_REMIX, playlistId, videoId, maxAttempts)
     }
 
     /** adds the videos in batches of batchSize, one edit_playlist call each instead of one per song */

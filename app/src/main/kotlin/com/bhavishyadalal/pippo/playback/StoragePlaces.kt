@@ -207,8 +207,8 @@ object StoragePlaces {
         val file = File(app.noBackupFilesDir, LeftoversName)
         if (!file.exists()) return
         val list = runCatching { JSONArray(file.readText()) }.getOrNull()
-        file.delete()
         list ?: return
+        val deferred = JSONArray()
         // Move retired folders out of the way before the app opens caches or lets the user
         // pick the same location again. Only the renamed paths are deleted on the worker.
         val inUse = StoredKind.entries.flatMap { kind ->
@@ -221,13 +221,20 @@ object StoragePlaces {
                 val path = entry.optString("path").takeIf { it.isNotBlank() } ?: continue
                 val directory = runCatching { File(path).canonicalFile }.getOrNull() ?: continue
                 if (directory.name != kind.folder || !directory.isDirectory) continue
+                val configured = chosenRoot(app, kind)?.let { File(it, kind.folder) } ?: File(app.filesDir, kind.folder)
+                val selected = runCatching { dir(app, kind).canonicalFile == configured.canonicalFile }.getOrDefault(false)
+                if (!selected || !configured.isDirectory || !configured.canRead()) {
+                    deferred.put(entry)
+                    continue
+                }
                 val canonicalPath = directory.path + File.separator
                 if (inUse.any { canonicalPath.startsWith(it) || it.startsWith(canonicalPath) }) continue
                 val parent = directory.parentFile ?: continue
                 val moved = File(parent, "${kind.folder}-retired-${java.util.UUID.randomUUID()}")
-                if (directory.renameTo(moved)) add(kind to moved)
+                if (directory.renameTo(moved)) add(kind to moved) else deferred.put(entry)
             }
         }
+        if (deferred.length() == 0) file.delete() else runCatching { file.writeText(deferred.toString()) }
         if (retired.isEmpty()) return
         Thread {
             for ((kind, dir) in retired) {

@@ -2,6 +2,7 @@
 
 package com.bhavishyadalal.pippo.ui.component
 
+import com.bhavishyadalal.pippo.playback.newSongDownload
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -74,7 +75,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import com.bhavishyadalal.pippo.LocalDatabase
 import com.bhavishyadalal.pippo.LocalDownloadUtil
@@ -493,10 +493,7 @@ fun downloadSwipeAction(mediaItem: (() -> MediaItem)?): SwipeAction {
             TopToaster.show(text = context.getString(R.string.remove_download), thumbnail = thumb, iconRes = R.drawable.offline)
         } else {
             target.metadata?.let { meta -> database.query { insert(meta) } }
-            val request = DownloadRequest.Builder(target.mediaId, target.mediaId.toUri())
-                .setCustomCacheKey(target.mediaId)
-                .setData(title.toByteArray())
-                .build()
+            val request = newSongDownload(context, target.mediaId, title)
             DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false)
             TopToaster.show(text = "${context.getString(R.string.downloading)} ${title.ifBlank { context.getString(R.string.pc_song_fallback) }}", thumbnail = thumb, iconRes = R.drawable.download)
         }

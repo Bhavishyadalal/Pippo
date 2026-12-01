@@ -27,10 +27,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 internal object ArtworkLoader {
-    private data class Request(val url: String, val pixels: Int, val cachedOnly: Boolean)
+    private data class Request(val url: String, val pixels: Int, val cachedOnly: Boolean, val refresh: Boolean)
     private val requests = SharedLookups<Request, Attempt>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val prefetches = SharedLookups<String, Unit>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val missing = LruCache<String, Long>(128)
+    private val refreshAfter = LruCache<String, Long>(128)
     private const val PreferredTimeoutMs = 4_000L
     private const val RetryDelayMs = 5_000L
     private const val MissingTtlMs = 5 * 60_000L
@@ -97,7 +98,11 @@ internal object ArtworkLoader {
         } catch (_: Exception) {
             // Speculative disk warming may fail. Foreground loading still gets its own attempt.
         }
-        val first = if (cachedPreferred == null) load(context, preferred, ArtworkResolution.Preferred) else Attempt(cachedPreferred)
+        val refresh = cachedPreferred != null && bestEdge <= ArtworkResolution.Fallback &&
+            preferred != fallback && preferred != url && canRetryUpgrade(context) && reserveRefresh(preferred)
+        val first = if (cachedPreferred == null || refresh) {
+            load(context, preferred, ArtworkResolution.Preferred, refresh = refresh)
+        } else Attempt(cachedPreferred)
         consider(first.image)
         if (bestEdge < ArtworkResolution.Fallback) {
             for (candidate in alternatives) {
@@ -107,7 +112,7 @@ internal object ArtworkLoader {
         }
         if (first.retryable) {
             delay(RetryDelayMs)
-            if (canRetryUpgrade(context)) consider(load(context, preferred, ArtworkResolution.Preferred).image)
+            if (canRetryUpgrade(context) && !refresh) consider(load(context, preferred, ArtworkResolution.Preferred).image)
         }
     }
 
@@ -131,8 +136,17 @@ internal object ArtworkLoader {
         }
     }
 
-    private suspend fun load(context: Context, url: String, pixels: Int, cachedOnly: Boolean = false): Attempt =
-        requests.get(Request(url, pixels, cachedOnly)) {
+    private fun reserveRefresh(url: String): Boolean = synchronized(refreshAfter) {
+        val now = SystemClock.elapsedRealtime()
+        if ((refreshAfter.get(url) ?: 0L) > now) return false
+        refreshAfter.put(url, now + MissingTtlMs)
+        true
+    }
+
+    private suspend fun load(
+        context: Context, url: String, pixels: Int, cachedOnly: Boolean = false, refresh: Boolean = false,
+    ): Attempt =
+        requests.get(Request(url, pixels, cachedOnly, refresh)) {
             val loader = SingletonImageLoader.get(context)
             val memoryKey = if (pixels == ArtworkResolution.Thumbnail) "$url#pippo-thumbnail" else url
             val memory = loader.memoryCache?.get(MemoryCache.Key(memoryKey))
@@ -154,6 +168,10 @@ internal object ArtworkLoader {
                 .apply {
                     extras[ImageRetry.Skip] = true
                     if (cachedOnly) networkCachePolicy(CachePolicy.DISABLED)
+                    if (refresh) {
+                        memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                        diskCachePolicy(CachePolicy.WRITE_ONLY)
+                    }
                 }
                 .build()
             val result = if (cachedOnly) loader.execute(request)

@@ -259,7 +259,7 @@ internal class FolderDownloads(private val context: Context) {
             if (read == 0) throw IOException("The provider sent an empty audio file")
             val extension = downloadAudioExtension(header, read)
                 ?: throw IOException("The provider returned an unrecognized audio container")
-            val title = DocumentTree.safeName(request.data.decodeToString(), "Song")
+            val title = DocumentTree.safeName(request.data.downloadTitle(), "Song")
             val name = "$title [${UUID.randomUUID().toString().take(12)}].$extension"
             val planned = Document(tree, null, name, extension)
             val staged = storage {

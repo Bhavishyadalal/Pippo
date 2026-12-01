@@ -1001,66 +1001,50 @@ class SyncUtils @Inject constructor(
         }
     }
 
+    private val syncingPlaylists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private suspend fun executeSyncPlaylist(browseId: String, playlistId: String) = withContext(Dispatchers.IO) {
-        Timber.d("syncPlaylist: Starting sync for browseId=$browseId, playlistId=$playlistId")
-
-        withRetry {
-            YouTube.playlist(browseId).completed(requireComplete = true)
-        }.onSuccess { result ->
-            result.onSuccess { page ->
-                try {
-                    val songs = page.songs.map(SongItem::toMediaMetadata)
-                    Timber.d("syncPlaylist: Fetched ${songs.size} songs from remote")
-
-                    val remoteIds = songs.map { it.id }
-                    val localIds = database.playlistSongs(playlistId).first()
-                        .sortedBy { it.map.position }
-                        .map { it.song.id }
-
-                    // songs added in mochy stay on top through every sync, even when youtube never got them
-                    // (signed out, or someone else's playlist); the sync used to wipe them a few seconds later
-                    val addedHere = PlaylistAddedHere.added(context, playlistId).filter { it in localIds }
-                    val seen = PlaylistAddedHere.remoteSeen(context, playlistId)
-                    // from before this was kept: anything here youtube never had counts as added here too
-                    val olderAdds = localIds.filter { it !in remoteIds && it !in addedHere && (seen == null || it !in seen) }
-                    val top = addedHere + olderAdds
-                    val merged = top + remoteIds.filter { it !in top }
-                    PlaylistAddedHere.remember(context, playlistId, remoteIds, top)
-
-                    if (merged == localIds) {
-                        Timber.d("syncPlaylist: Local and remote are in sync, no changes needed")
-                        return@onSuccess
-                    }
-
-                    Timber.d("syncPlaylist: Updating local playlist (remote: ${remoteIds.size}, kept here: ${top.size}, local: ${localIds.size})")
-
-                    val remoteById = songs.associateBy { it.id }
-                    database.withTransaction {
-                        database.clearPlaylist(playlistId)
-                        merged.forEachIndexed { idx, id ->
-                            val song = remoteById[id]
-                            if (song != null && database.song(song.id).firstOrNull() == null) {
-                                database.insert(song)
-                            }
-                            database.insert(
-                                PlaylistSongMap(
-                                    songId = id,
-                                    playlistId = playlistId,
-                                    position = idx,
-                                    setVideoId = song?.setVideoId,
-                                )
-                            )
-                        }
-                    }
-                    Timber.d("syncPlaylist: Successfully synced playlist")
-                } catch (e: Exception) {
-                    Timber.e(e, "Error processing playlist sync")
+        if (!syncingPlaylists.add(playlistId)) return@withContext
+        try {
+            var before: List<PlaylistSongMap>? = null
+            database.withTransaction {
+                if (playlistEntity(playlistId)?.browseId == browseId) {
+                    before = playlistSongMaps(playlistId, Int.MIN_VALUE)
                 }
-            }.onFailure { e ->
-                Timber.e(e, "syncPlaylist: Failed to fetch playlist from YouTube")
             }
-        }.onFailure { e ->
-            Timber.e(e, "syncPlaylist: Failed after retries")
+            val original = before ?: return@withContext
+            val page = withRetry { YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow() }.getOrThrow()
+            val songs = page.songs.map(SongItem::toMediaMetadata)
+            val remote = songs.map { RemotePlaylistOccurrence(it.id, it.setVideoId) }
+            var committed = false
+            database.withTransaction {
+                if (playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
+                val local = playlistSongMaps(playlistId, Int.MIN_VALUE)
+                // Defer reconciliation if a user edit arrived during this remote snapshot.
+                if (local != original) return@withTransaction
+                val seen = PlaylistAddedHere.remoteSeen(context, playlistId)
+                val rows = mergePlaylistOccurrences(
+                    playlistId, local, remote, PlaylistAddedHere.added(context, playlistId), seen,
+                )
+                val keptIds = rows.mapNotNull { it.id.takeIf { id -> id != 0 } }.toHashSet()
+                local.filterNot { it.id in keptIds }.map { it.id.toLong() }.chunked(900)
+                    .forEach { removePlaylistOccurrences(playlistId, it) }
+                if (rows.any { it.id == 0 }) songs.distinctBy { it.id }.forEach { song ->
+                    if (getSongByIdBlocking(song.id) == null) insert(song)
+                }
+                val previousRows = local.associateBy { it.id }
+                rows.forEach { row ->
+                    if (row.id == 0) insert(row) else if (previousRows[row.id] != row) update(row)
+                }
+                committed = true
+            }
+            if (committed) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Timber.e(error, "Playlist synchronization did not complete")
+        } finally {
+            syncingPlaylists.remove(playlistId)
         }
     }
 

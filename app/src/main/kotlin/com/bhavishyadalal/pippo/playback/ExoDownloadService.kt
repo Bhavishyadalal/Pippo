@@ -52,7 +52,7 @@ class ExoDownloadService : DownloadService(
                 this,
                 R.drawable.download,
                 null,
-                if (downloads.size == 1) Util.fromUtf8Bytes(downloads[0].request.data)
+                if (downloads.size == 1) downloads[0].request.data.downloadTitle()
                 else resources.getQuantityString(R.plurals.n_song, downloads.size, downloads.size),
                 downloads,
                 notMetRequirements
@@ -87,7 +87,7 @@ class ExoDownloadService : DownloadService(
                     context,
                     R.drawable.error,
                     null,
-                    Util.fromUtf8Bytes(download.request.data)
+                    download.request.data.downloadTitle()
                 )
                 NotificationUtil.setNotification(context, nextNotificationId++, notification)
             }

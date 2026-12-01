@@ -316,26 +316,28 @@ fun OnlinePlaylistScreen(
                             playerConnection.togglePlayPause()
                         } else {
                             val page = viewModel.playbackPage()
-                            if (page.songs.isNotEmpty()) playerConnection.playQueue(
+                            if (page.songs.isNotEmpty() || page.continuation != null) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
                                     initialSongs = page.songs,
                                     initialContinuation = page.continuation,
                                     initialConsumedContinuations = page.consumed,
+                                    hideVideos = page.hideVideos,
                                 )
                             )
                         }
                     },
                     onShuffleClick = {
                         val page = viewModel.playbackPage()
-                        if (page.songs.isNotEmpty()) playerConnection.playQueue(
+                        if (page.songs.isNotEmpty() || page.continuation != null) playerConnection.playQueue(
                             YouTubePlaylistQueue(
                                 playlistId = currentPlaylist.id,
                                 playlistTitle = currentPlaylist.title,
                                 initialSongs = page.songs.shuffled(),
                                 initialContinuation = page.continuation,
                                 initialConsumedContinuations = page.consumed,
+                                    hideVideos = page.hideVideos,
                             )
                         )
                     },
@@ -385,7 +387,10 @@ fun OnlinePlaylistScreen(
                         } else {
                             val page = viewModel.playbackPage()
                             val queueSongs = if (query.text.isEmpty()) page.songs else filteredSongs.map { it.second }
-                            val start = queueSongs.indexOfFirst { it.id == songItem.id }
+                            val clicked = queueSongs.indexOfFirst { it === songItem }
+                            val start = if (clicked >= 0) clicked else queueSongs.indexOfFirst {
+                                it.id == songItem.id && it.setVideoId == songItem.setVideoId
+                            }
                             if (start >= 0) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
@@ -394,6 +399,7 @@ fun OnlinePlaylistScreen(
                                     initialContinuation = page.continuation.takeIf { query.text.isEmpty() },
                                     startIndex = start,
                                     initialConsumedContinuations = page.consumed,
+                                    hideVideos = page.hideVideos,
                                 )
                             )
                         }
