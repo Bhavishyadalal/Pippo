@@ -2045,6 +2045,9 @@ interface DatabaseDao {
     @Upsert
     fun upsert(lyrics: LyricsEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertLyricsIfAbsent(lyrics: LyricsEntity)
+
     @Upsert
     fun upsert(format: FormatEntity)
 
