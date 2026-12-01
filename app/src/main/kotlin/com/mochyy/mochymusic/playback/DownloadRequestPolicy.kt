@@ -2,16 +2,17 @@ package com.mochyy.mochymusic.playback
 
 import android.content.Context
 import androidx.core.net.toUri
+import androidx.datastore.preferences.core.Preferences
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.Download
 import com.mochyy.mochymusic.constants.DownloadFolderKey
 import com.mochyy.mochymusic.constants.DownloadProviderKey
 import com.mochyy.mochymusic.constants.DownloadQuality
 import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.extensions.toEnum
-import com.mochyy.mochymusic.utils.PreferencesCache
-import com.mochyy.mochymusic.utils.dataStore
 import org.json.JSONObject
+import kotlinx.coroutines.launch
 
 internal data class DownloadRequestPolicy(
     val title: String,
@@ -24,8 +25,20 @@ internal data class DownloadRequestPolicy(
 private const val Prefix = "\u0000pippo-download-v1\u0000"
 
 @UnstableApi
-internal fun newSongDownload(context: Context, songId: String, title: String): DownloadRequest {
-    val prefs = PreferencesCache.current(context.dataStore)
+internal suspend fun newSongDownload(context: Context, songId: String, title: String): DownloadRequest? =
+    readDownloadSettings(context)?.let { buildDownloadRequest(songId, title, it) }
+
+private suspend fun readDownloadSettings(context: Context): Preferences? =
+    try {
+        DownloadQualitySettings.snapshot(context)
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+
+@UnstableApi
+private fun buildDownloadRequest(songId: String, title: String, prefs: Preferences): DownloadRequest {
     val data = JSONObject()
         .put("attempt", java.util.UUID.randomUUID().toString())
         .put("title", title)
@@ -54,3 +67,32 @@ internal fun ByteArray.downloadPolicy(): DownloadRequestPolicy? {
 }
 
 internal fun ByteArray.downloadTitle(): String = downloadPolicy()?.title ?: decodeToString()
+
+@UnstableApi
+internal fun enqueueSongDownload(context: Context, songId: String, title: String, onQueued: () -> Unit = {}) =
+    enqueueSongDownloads(context, listOf(songId to title), onQueued)
+
+@UnstableApi
+internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, String>>, onQueued: () -> Unit = {}) {
+    if (songs.isEmpty()) return
+    val app = context.applicationContext as com.mochyy.mochymusic.App
+    app.applicationScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+        val saved = readDownloadSettings(app)
+        if (saved == null) {
+            android.widget.Toast.makeText(app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed,
+                android.widget.Toast.LENGTH_LONG).show()
+            return@launch
+        }
+        if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return@launch
+        val active = app.downloadRequests.get().downloads
+        var queued = false
+        for ((id, title) in songs.distinctBy { it.first }) {
+            if (active.value[id]?.state?.let { it != Download.STATE_FAILED } == true) continue
+            val request = buildDownloadRequest(id, title, saved)
+            androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(app, ExoDownloadService::class.java, request, false)
+            queued = true
+            kotlinx.coroutines.yield()
+        }
+        if (queued) onQueued()
+    }
+}

@@ -11,6 +11,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.remember
+import com.mochyy.mochymusic.ui.component.RemoteFocus
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -251,7 +255,8 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
             onTap = { id ->
                 if (id != SourceModules.YouTubeId) navController.navigate(com.mochyy.mochymusic.ui.screens.settings.modules.moduleRoute(id))
             },
-            onReorder = modules::setVisibleDownloadOrder,
+            onReorder = {},
+            onCommit = modules::setVisibleDownloadOrder,
             dragFromHandle = true,
         )
         Footnote(stringResource(R.string.quality_download_order_footnote))
@@ -263,7 +268,7 @@ internal fun DownloadQualityGroup(
     quality: DownloadQuality?,
     onQuality: (DownloadQuality) -> Unit,
 ) {
-    LabGroup {
+    LabGroup(Modifier.selectableGroup()) {
         DownloadQuality.entries.forEach { option ->
             QualityRow(
                 stringResource(option.downloadTitleRes),
@@ -355,7 +360,7 @@ internal fun QualityRow(
     val bg by animateColorAsState(if (selected) Color(0xFF2A2A2E) else Color(0xFF111113), tween(200), label = "row")
     val alpha by animateFloatAsState(if (enabled) 1f else 0.35f, tween(250), label = "enabled")
     val interaction = if (onClick == null) Modifier
-    else Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+    else Modifier.qualityChoiceInput(selected, enabled, remember { MutableInteractionSource() }, onClick)
     val check by animateFloatAsState(if (selected) 1f else 0f, spring(dampingRatio = 0.5f, stiffness = 500f), label = "check")
     Row(
         modifier = Modifier
@@ -381,3 +386,13 @@ internal fun QualityRow(
         }
     }
 }
+
+internal fun Modifier.qualityChoiceInput(
+    selected: Boolean,
+    enabled: Boolean,
+    source: MutableInteractionSource,
+    onClick: () -> Unit,
+): Modifier = selectable(
+    selected = selected, enabled = enabled, interactionSource = source, indication = RemoteFocus,
+    role = Role.RadioButton, onClick = onClick,
+)

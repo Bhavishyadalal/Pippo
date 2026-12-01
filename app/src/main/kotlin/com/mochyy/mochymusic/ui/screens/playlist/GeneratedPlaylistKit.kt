@@ -8,6 +8,7 @@
 
 package com.mochyy.mochymusic.ui.screens.playlist
 
+import com.mochyy.mochymusic.playback.enqueueSongDownloads
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -280,13 +281,6 @@ fun toggleSongsDownload(
     ) {
         songs.forEach { androidx.media3.exoplayer.offline.DownloadService.sendRemoveDownload(context, service, it.song.id, false) }
     } else {
-        songs.forEach { song ->
-            val request = androidx.media3.exoplayer.offline.DownloadRequest
-                .Builder(song.song.id, android.net.Uri.parse(song.song.id))
-                .setCustomCacheKey(song.song.id)
-                .setData(song.song.title.toByteArray())
-                .build()
-            androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(context, service, request, false)
-        }
+        enqueueSongDownloads(context, songs.map { song -> song.song.id to song.song.title })
     }
 }
