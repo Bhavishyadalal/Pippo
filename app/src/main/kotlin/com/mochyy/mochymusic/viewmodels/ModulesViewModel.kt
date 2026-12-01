@@ -124,6 +124,8 @@ class ModulesViewModel @Inject constructor(
 
     private var testJob: Job? = null
     private var signedIn = false
+    private var signInRevision = 0L
+    private var signInJob: Job? = null
 
     // the module being updated right now, for its button's spinner
     private val _updating = MutableStateFlow<String?>(null)
@@ -328,16 +330,33 @@ class ModulesViewModel @Inject constructor(
         val module = registry.module(id) ?: return
         if (signedIn || !module.onSignInHeader(name, value, url)) return
         signedIn = true
-        viewModelScope.launch {
-            val state = withContext(Dispatchers.IO) { runCatching { module.verifyAccount() }.getOrNull() } ?: module.accountState()
-            // signing in is asking for it: the module plays from now on
+        val revision = signInRevision
+        signInJob?.cancel()
+        signInJob = viewModelScope.launch {
+            val verified = withContext(Dispatchers.IO) {
+                try { module.verifyAccount() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }
+            currentCoroutineContext().ensureActive()
+            if (revision != signInRevision) return@launch
+            val state = verified ?: module.accountState()
             if (state is AccountState.SignedIn) modules.setEnabled(id, true) else modules.refresh()
-            onDone(state)
+            if (revision == signInRevision) onDone(state)
         }
     }
 
-    fun resetSignIn() {
+    fun resetSignIn(): Long {
+        signInJob?.cancel()
+        signInJob = null
         signedIn = false
+        return ++signInRevision
+    }
+
+    fun ownsSignIn(revision: Long): Boolean = revision == signInRevision
+
+    fun endSignIn(revision: Long) {
+        if (ownsSignIn(revision)) resetSignIn()
     }
 
     /** what the import's musickit probe read off music.apple.com: the same two tokens the web player sends as headers */

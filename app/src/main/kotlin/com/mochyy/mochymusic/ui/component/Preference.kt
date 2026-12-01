@@ -284,7 +284,7 @@ fun SliderPreference(
                     )
                 }
             },
-            onDismiss = { showDialog = false },
+            onDismiss = { sliderValue = value; showDialog = false },
             onConfirm = {
                 showDialog = false
                 onValueChange.invoke(sliderValue)
@@ -325,7 +325,7 @@ fun SliderPreference(
         title = title,
         description = value.roundToInt().toString(),
         icon = icon,
-        onClick = { showDialog = true },
+        onClick = { sliderValue = value.coerceIn(15f, 60f); showDialog = true },
         isEnabled = isEnabled,
     )
 }

@@ -137,6 +137,8 @@ class StorageViewModel @Inject constructor(
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    private val _measurementFailed = MutableStateFlow(false)
+    val measurementFailed = _measurementFailed.asStateFlow()
     private val usageRefreshes = Channel<Unit>(Channel.CONFLATED)
 
     init {
@@ -144,7 +146,11 @@ class StorageViewModel @Inject constructor(
             for (request in usageRefreshes) {
                 try {
                     _usage.value = readUsage()
-                } catch (error: RuntimeException) {
+                    _measurementFailed.value = false
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    _measurementFailed.value = true
                     timber.log.Timber.w(error, "Unable to measure storage usage")
                 }
             }

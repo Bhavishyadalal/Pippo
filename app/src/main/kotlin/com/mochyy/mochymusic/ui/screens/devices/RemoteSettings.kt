@@ -42,28 +42,62 @@ import kotlin.math.roundToInt
 // the steered device's settings as it described them: a phone gets everything, a tv only what a tv has
 @Composable
 internal fun RemoteSettingsSection(link: DevicesLink, target: RemoteTarget) {
+    androidx.compose.runtime.key(target.id) { RemoteSettingsForTarget(link, target) }
+}
+
+@Composable
+private fun RemoteSettingsForTarget(link: DevicesLink, target: RemoteTarget) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var settings by remember(target.id) { mutableStateOf<List<RemoteSetting>?>(null) }
     var tries by remember(target.id) { mutableIntStateOf(0) }
     var failed by remember(target.id) { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var changing by remember { mutableStateOf(false) }
+    val currentTarget by androidx.compose.runtime.rememberUpdatedState(target.id)
     LaunchedEffect(target.id, tries) {
+        loading = true
         failed = false
-        val got = link.remote.settings()
-        settings = got
-        failed = got == null
+        try {
+            val got = link.remote.settings()
+            if (currentTarget == target.id) {
+                settings = got
+                failed = got == null
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            settings = null
+            failed = true
+        } finally {
+            loading = false
+        }
     }
 
     fun change(setting: RemoteSetting, value: Any) {
-        // the switch moves at once, and the device's own answer settles it
-        settings = settings?.map { if (it.key == setting.key) it.copy(value = value) else it }
+        // One outstanding change for this target. The authoritative reply must
+        // settle before another setting can send a full-list response.
+        if (loading || changing || currentTarget != target.id) return
+        val previous = settings ?: return
+        changing = true
+        settings = previous.map { if (it.key == setting.key) it.copy(value = value) else it }
         scope.launch {
-            val fresh = link.remote.changeSetting(setting.key, value)
-            if (fresh != null) {
-                settings = fresh
-            } else {
-                TopToaster.error(context.getString(R.string.remote_setting_failed, target.name))
-                tries++
+            try {
+                val fresh = link.remote.changeSetting(setting.key, value)
+                if (currentTarget != target.id) return@launch
+                if (fresh != null) settings = fresh
+                else throw java.io.IOException("Remote setting not acknowledged")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (currentTarget == target.id) {
+                    settings = previous
+                    loading = true
+                    TopToaster.error(context.getString(R.string.remote_setting_failed, target.name))
+                    tries++
+                }
+            } finally {
+                changing = false
             }
         }
     }
@@ -96,7 +130,7 @@ internal fun RemoteSettingsSection(link: DevicesLink, target: RemoteTarget) {
                 modifier = Modifier.padding(start = 2.dp, top = 4.dp, bottom = 8.dp),
             )
             Card {
-                items.forEach { setting -> SettingRow(setting) { value -> change(setting, value) } }
+                items.forEach { setting -> SettingRow(setting, enabled = !loading && !changing) { value -> change(setting, value) } }
             }
             Spacer(Modifier.height(14.dp))
         }
@@ -107,30 +141,31 @@ internal fun RemoteSettingsSection(link: DevicesLink, target: RemoteTarget) {
 }
 
 @Composable
-private fun SettingRow(setting: RemoteSetting, onChange: (Any) -> Unit) {
+private fun SettingRow(setting: RemoteSetting, enabled: Boolean, onChange: (Any) -> Unit) {
     when (setting.type) {
         RemoteSetting.Type.Switch -> ToggleRow(
             icon = null,
             title = setting.title,
             detail = null,
             checked = setting.value == true,
+            enabled = enabled,
             onChange = onChange,
         )
-        RemoteSetting.Type.Choice -> ChoiceRow(setting, onChange)
-        RemoteSetting.Type.Seconds -> SecondsRow(setting, onChange)
+        RemoteSetting.Type.Choice -> ChoiceRow(setting, enabled, onChange)
+        RemoteSetting.Type.Seconds -> SecondsRow(setting, enabled, onChange)
     }
 }
 
 // a setting with a few answers: each one a pill, the one in use lit
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChoiceRow(setting: RemoteSetting, onPick: (String) -> Unit) {
+private fun ChoiceRow(setting: RemoteSetting, enabled: Boolean, onPick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(setting.title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             setting.options.forEach { (value, label) ->
-                PillButton(label, bright = setting.value == value) { if (setting.value != value) onPick(value) }
+                PillButton(label, bright = setting.value == value, enabled = enabled) { if (setting.value != value) onPick(value) }
             }
         }
     }
@@ -138,7 +173,7 @@ private fun ChoiceRow(setting: RemoteSetting, onPick: (String) -> Unit) {
 
 // a length in seconds, sent once the finger lets go so the device isn't asked on every step
 @Composable
-private fun SecondsRow(setting: RemoteSetting, onPick: (Float) -> Unit) {
+private fun SecondsRow(setting: RemoteSetting, enabled: Boolean, onPick: (Float) -> Unit) {
     val stored = (setting.value as? Number)?.toFloat() ?: setting.min
     var dragged by remember(setting.key, stored) { mutableFloatStateOf(stored) }
     val steps = ((setting.max - setting.min) / setting.step).roundToInt() - 1
@@ -149,6 +184,7 @@ private fun SecondsRow(setting: RemoteSetting, onPick: (Float) -> Unit) {
         }
         Slider(
             value = dragged,
+            enabled = enabled,
             onValueChange = { dragged = it },
             onValueChangeFinished = { if (dragged != stored) onPick(dragged) },
             valueRange = setting.min..setting.max,

@@ -171,28 +171,38 @@ fun YouTubeLoginWebContent(
             val dataSyncId = config?.optString("dataSyncId")?.takeIf { it.isNotBlank() && it != "null" }
             scope.launch(Dispatchers.IO) {
                 try {
-                    // account details need the new session, the app would set these from prefs anyway
-                    YouTube.cookie = cookie
-                    visitorData?.let { YouTube.visitorData = it }
-                    YouTube.dataSyncId =
-                        dataSyncId?.let {
-                            it.takeIf { !it.contains("||") }
-                                ?: it.takeIf { it.endsWith("||") }?.substringBefore("||")
-                                ?: it.substringAfter("||")
-                        }
-                    val info = YouTube.accountInfo().getOrNull()
+                    // Commit the encrypted session before publishing its live state.
+                    // The app's existing preference observers own the YouTube globals.
                     context.dataStore.edit { settings ->
                         settings[InnerTubeCookieKey] = cookie
                         visitorData?.let { settings[VisitorDataKey] = it }
                         dataSyncId?.let { settings[DataSyncIdKey] = it }
-                        settings[AccountNameKey] = info?.name.orEmpty()
-                        settings[AccountEmailKey] = info?.email.orEmpty()
-                        settings[AccountChannelHandleKey] = info?.channelHandle.orEmpty()
+                        settings.remove(AccountNameKey)
+                        settings.remove(AccountEmailKey)
+                        settings.remove(AccountChannelHandleKey)
+                    }
+                    val info = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                        while (YouTube.cookie != cookie) kotlinx.coroutines.delay(50)
+                        YouTube.accountInfo().getOrNull()
+                    }
+                    // A replacement login or sign-out owns its account metadata.
+                    val saved = context.dataStore.edit { settings ->
+                        if (settings[InnerTubeCookieKey] == cookie) {
+                            settings[AccountNameKey] = info?.name.orEmpty()
+                            settings[AccountEmailKey] = info?.email.orEmpty()
+                            settings[AccountChannelHandleKey] = info?.channelHandle.orEmpty()
+                        }
                     }
                     withContext(Dispatchers.Main) {
-                        finished = true
-                        currentOnSignedIn(info)
+                        if (saved[InnerTubeCookieKey] == cookie) {
+                            finished = true
+                            currentOnSignedIn(info)
+                        } else {
+                            saving = false
+                        }
                     }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     Timber.e(e, "Saving YouTube login failed")
                     withContext(Dispatchers.Main) {

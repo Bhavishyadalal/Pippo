@@ -59,12 +59,11 @@ private val CacheLimitSteps = listOf(0, 256, 512, 1024, 2048, 4096, 8192, -1)
 fun StorageScreen(navController: NavController, viewModel: StorageViewModel = hiltViewModel()) {
     val usage by viewModel.usage.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
+    val measurementFailed by viewModel.measurementFailed.collectAsState()
     val (cacheLimit, setCacheLimit) = rememberPreference(MaxSongCacheSizeKey, 1024)
-    // the player picked its limit when the app started; a new one only applies from the next start
-    val startingLimit = remember { cacheLimit }
 
     // songs removed from the Manage downloads sheet change the numbers here too
-    LaunchedEffect(downloads?.size) { viewModel.measure() }
+    LaunchedEffect(downloads?.map { Triple(it.song.id, it.bytes, it.inChosenFolder) }) { viewModel.measure() }
 
     SubSettingsScaffold(title = stringResource(R.string.storage), onBack = { navController.navigateUp() }) {
         // one overall card per drive mochy keeps things on, the phone first
@@ -79,6 +78,11 @@ fun StorageScreen(navController: NavController, viewModel: StorageViewModel = hi
         SectionText(usage?.let { headline(it) } ?: stringResource(R.string.storage_measuring))
         Spacer(Modifier.height(14.dp))
         BreakdownCard(usage)
+        if (measurementFailed) {
+            androidx.compose.material3.TextButton(onClick = viewModel::measure) {
+                Text(stringResource(R.string.pippo_storage_operation_failed))
+            }
+        }
 
         Spacer(Modifier.height(26.dp))
         SectionText(stringResource(R.string.storage_junk_title))
@@ -87,7 +91,8 @@ fun StorageScreen(navController: NavController, viewModel: StorageViewModel = hi
         CacheLimitCard(
             limit = cacheLimit,
             onLimitChange = setCacheLimit,
-            appliesLater = cacheLimit != startingLimit,
+            // The selected size is a next-start policy; reopening this page must not hide that fact.
+            appliesLater = true,
         )
         Spacer(Modifier.height(10.dp))
         ClearButtons(viewModel, downloadCount = downloads?.size ?: 0)

@@ -163,9 +163,15 @@ private fun ResponseGraph(measurement: AutoEqMeasurement?, correction: AutoEqCor
         val f = measurement.frequencies
         val response = ResponseCurve(f).response(correction.filters)
         val target = AutoEqFitter.tunedTarget(measurement, correction.tuning)
+        // Validate before indexing or normalizing, including offline cached profiles.
+        if (f.isEmpty() || measurement.raw.size != f.size || target.size != f.size ||
+            response.size != f.size || f.any { !it.isFinite() || it <= 0.0 } ||
+            target.any { !it.isFinite() } || response.any { !it.isFinite() } ||
+            measurement.raw.any { !it.isFinite() }) return@remember null
         val corrected = DoubleArray(f.size) { measurement.raw[it] + response[it] }
-        // centre everything on the midrange so the three sit together
-        fun mid(a: DoubleArray) = f.indices.filter { f[it] in 300.0..3000.0 }.map { a[it] }.average()
+        if (corrected.any { !it.isFinite() }) return@remember null
+        val middle = f.indices.filter { f[it] in 300.0..3000.0 }.ifEmpty { f.indices.toList() }
+        fun mid(a: DoubleArray) = middle.map { a[it] }.average()
         val offRaw = mid(target) - mid(measurement.raw)
         val offCorrected = mid(target) - mid(corrected)
         val raw = DoubleArray(f.size) { measurement.raw[it] + offRaw }
@@ -173,6 +179,7 @@ private fun ResponseGraph(measurement: AutoEqMeasurement?, correction: AutoEqCor
         val all = raw + target + cor
         val lo = floor((all.minOrNull() ?: -10.0) / 5) * 5 - 5
         val hi = ceil((all.maxOrNull() ?: 10.0) / 5) * 5 + 5
+        if (!lo.isFinite() || !hi.isFinite() || hi <= lo || hi - lo > 1000.0) return@remember null
         Triple(Triple(raw, target, cor), lo, hi)
     }
 

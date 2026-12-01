@@ -65,6 +65,7 @@ fun PopupSheetState.showExportDownloadsSheet(viewModel: StorageViewModel) {
     viewModel.clearExport()
     show(
         buttonBar = {
+            val context = androidx.compose.ui.platform.LocalContext.current
             val step by viewModel.exportStep.collectAsState()
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
                 if (tree != null) viewModel.export(tree, options.choice())
@@ -77,7 +78,11 @@ fun PopupSheetState.showExportDownloadsSheet(viewModel: StorageViewModel) {
                     else -> stringResource(R.string.storage_export_progress, working.done + 1, working.total)
                 },
                 enabled = working == null,
-                onClick = { picker.launch(null) },
+                onClick = {
+                    runCatching { picker.launch(null) }.onFailure {
+                        android.widget.Toast.makeText(context, R.string.pippo_storage_operation_failed, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                },
             )
         },
     ) {

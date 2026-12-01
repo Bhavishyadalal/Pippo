@@ -198,7 +198,17 @@ private fun NavGraphBuilder.composable(
     exitTransition = { motionExit { exitTransition?.invoke(this) } },
     popEnterTransition = { motionEnter { popEnterTransition?.invoke(this) } },
     popExitTransition = { motionExit { popExitTransition?.invoke(this) } },
-    content = content,
+    content = { entry ->
+        val animatedScope = this
+        CompositionLocalProvider(
+            com.mochyy.mochymusic.ui.component.LocalSettingsEntry provides entry,
+            com.mochyy.mochymusic.utils.LocalSettingsUiWrites provides (
+                route in com.mochyy.mochymusic.ui.screens.settings.SettingsPaneRoutes
+            ),
+        ) {
+            content.invoke(animatedScope, entry)
+        }
+    },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

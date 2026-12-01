@@ -30,6 +30,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -140,7 +143,7 @@ private enum class CustomiseSection(@StringRes val titleRes: Int, val keys: List
     LYRICS(R.string.appearance_lyrics_animation, listOf("Lyrics animation"), "lyrics animation style 1 2 boring plain shader glow wave"),
     TOP_BAR(R.string.customise_top_bar, listOf(TopBarHighlightKey), "top bar status bar player clock battery icons hide"),
     BOTTOM_BAR(R.string.customise_bottom_bar, listOf(BottomBarHighlightKey), "bottom bar navigation bar nav buttons gesture handle back home recents player hide"),
-    GESTURE(R.string.customise_gesture, listOf("Gesture", "Swipe right", "Swipe left", "Swipe down anywhere to close"), "gesture swipe left right slide songs player close down");
+    GESTURE(R.string.customise_gesture, listOf("Gesture", "Swipe right", "Swipe left", "Swipe down anywhere to close", "Open with your finger"), "gesture swipe left right slide songs player close down");
 
     // launcher icons only switch on android 8+, where launchers draw adaptive icons
     val available: Boolean get() = this != ICONS || android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
@@ -157,7 +160,7 @@ private enum class CustomiseSection(@StringRes val titleRes: Int, val keys: List
 // settings > customisation: cover rounding, style pickers, blur, animation, lyrics, the player's top and bottom bars and song swipe gestures
 @Composable
 fun CustomisationScreen(navController: NavController) {
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val statusTop = WindowInsets.stableStatusBars.asPaddingValues().calculateTopPadding()
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val titles = CustomiseSection.entries.associateWith { stringResource(it.titleRes) }
@@ -200,8 +203,10 @@ fun CustomisationScreen(navController: NavController) {
                 }
                 shown.forEachIndexed { index, section ->
                     if (index > 0) SectionRule()
-                    Box(Modifier.highlightTarget(section.keys)) {
-                        CustomiseSectionContent(section)
+                    androidx.compose.runtime.key(section) {
+                        Box(Modifier.highlightTarget(section.keys)) {
+                            CustomiseSectionContent(section)
+                        }
                     }
                 }
             }
@@ -369,16 +374,25 @@ private fun Modifier.highlightTarget(keys: List<String>): Modifier {
     val settingsScroll = LocalSettingsScroll.current
     val density = LocalDensity.current
     val placement = remember { SettingsPlacement() }
-    LaunchedEffect(keys) {
-        // watched, not keyed on: clearing the request restarted the effect and cut it off before it scrolled
-        snapshotFlow { SettingsHighlight.pending }.filter { it in keys }.collect {
-            SettingsHighlight.pending = null
-            // let the page finish opening first, or it scrolls while still sliding in
-            delay(320)
-            val target = placement.coords
-            if (settingsScroll != null && target != null) settingsScroll.reveal(target, density) else requester.bringIntoView()
-            flash.animateTo(1f, tween(220))
-            flash.animateTo(0f, tween(900))
+    val entry = com.mochyy.mochymusic.ui.component.LocalSettingsEntry.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(keys, entry, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            snapshotFlow { SettingsHighlight.pending }.filterNotNull()
+                .filter { SettingsHighlight.matches(it, entry, keys) }.collectLatest { request ->
+                    if (!SettingsHighlight.claim(request)) return@collectLatest
+                    try {
+                        androidx.compose.runtime.withFrameNanos { }
+                        val target = placement.coords
+                        if (settingsScroll != null && target?.isAttached == true) settingsScroll.reveal(target, density)
+                        else if (target?.isAttached == true) requester.bringIntoView()
+                        flash.animateTo(1f, tween(220))
+                        flash.animateTo(0f, tween(900))
+                    } finally {
+                        // A canceled search jump must not leave a bright outline behind.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { flash.snapTo(0f) }
+                    }
+                }
         }
     }
     return this

@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import com.mochyy.mochymusic.ui.screens.audiolab.trackOnScreen
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -214,7 +215,7 @@ internal fun ArtworkBackgroundSection() {
         com.mochyy.mochymusic.constants.PlayerArtworkBackgroundStrengthKey,
         com.mochyy.mochymusic.ui.player.customize.DefaultPlayerArtworkBackgroundStrength,
     )
-    var strength by remember { mutableFloatStateOf(saved.coerceIn(0f, 1f)) }
+    var strength by remember(saved) { mutableFloatStateOf(saved.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f) }
     CustomiseSliderCard(
         title = stringResource(R.string.player_artwork_background_strength),
         startLabel = stringResource(R.string.player_artwork_background_black),
@@ -561,12 +562,13 @@ internal fun SilverSongTitleSection() {
             checked = enabled,
             onCheckedChange = onEnabled,
             preview = {
-                var onScreen by remember { mutableStateOf(false) }
-                val flowing = if (enabled && onScreen) Modifier.silverSweep("One Kiss", repeat = true, speed = speed) else Modifier
+                val onScreen = androidx.compose.runtime.remember { mutableStateOf(false) }
+                val held = com.mochyy.mochymusic.ui.screens.audiolab.rememberPicturesHeld(onScreen)
+                val flowing = if (enabled && !held.value && com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor > 0f) Modifier.silverSweep("One Kiss", repeat = true, speed = speed) else Modifier
                 Text(
                     text = "One Kiss",
                     modifier = Modifier.align(Alignment.Center)
-                        .onGloballyPositioned { onScreen = it.boundsInWindow().height > 0f }
+                        .trackOnScreen(onScreen)
                         .then(flowing),
                     color = Color(0xFFBCC6D4),
                     fontSize = 19.sp,

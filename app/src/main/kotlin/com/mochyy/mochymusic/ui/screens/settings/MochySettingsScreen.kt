@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +35,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -166,6 +170,9 @@ private val SettingsIndex = listOf(
     SettingsEntry("Cover rounding", "Customisation", "customisation_settings", "square rounded corner radius px thumbnail art"),
     SettingsEntry("Artwork background", "Customisation", "customisation_settings", "album cover blur tint brightness contrast player amoled"),
     SettingsEntry("True Black", "Customisation", "customisation_settings", "amoled oled pure black dark theme"),
+    SettingsEntry("App icon", "Customisation", "customisation_settings", "launcher icon theme design", R.string.customise_icons),
+    SettingsEntry("Silver song titles", "Customisation", "customisation_settings", "silver shimmer title motion", R.string.customise_silver_song_title),
+    SettingsEntry("Bottom Bar on player", "Customisation", "customisation_settings", "navigation system bottom bar player hide", R.string.customise_bottom_bar),
     SettingsEntry("App font", "Customisation", "customisation_settings", "font typeface typography text lilita one caprasimo some time later"),
     SettingsEntry("Bottom navigation", "Customisation", "customisation_settings", "nav bar tabs fold fade slide capsule ribbon docked scroll player motion animations"),
     SettingsEntry("Playlist styles", "Customisation", "customisation_settings", "flow classic minimal header layout"),
@@ -287,7 +294,7 @@ private val SettingsIndex = listOf(
 )
 
 internal val BubbleColor = Color(0xFF1C1C1E)
-private val SelectedBubbleColor = Color(0xFF3A3A3E)
+private val SelectedBubbleColor = Color(0xFF333336)
 
 // the header holds the mochy mark with the big "Settings" under it, taller than search's title-only header
 private val SettingsTitleBlockHeight = 88.dp
@@ -298,7 +305,7 @@ internal val IconBgColor = Color(0xFF333338)
 fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var query by remember { mutableStateOf(TextFieldValue()) }
+    var query by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var isSearchFocused by remember { mutableStateOf(false) }
     val isSearching = isSearchFocused || query.text.isNotBlank()
     val currentEntry by navController.currentBackStackEntryAsState()
@@ -335,13 +342,15 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
 
     val context = LocalContext.current
     // picked again each time the list opens, so a tip that was just followed stops showing
-    val recommendations = remember(context) { pickRecommendations(context) }
+    val recommendations = remember(context, currentEntry) { pickRecommendations(context) }
     val results = remember(query.text, context) {
         val q = query.text.trim()
         if (q.isBlank()) {
             emptyList()
         } else {
-            SettingsIndex.filter {
+            SettingsIndex.filter { entry ->
+                (entry.title != "App icon" || android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
+            }.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     (it.titleRes ?: LocalizedSettingsTitles[it.title])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
                     (it.pageRes ?: LocalizedSettingsPages[it.page])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
@@ -410,7 +419,15 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(BubbleColor)
                                     .clickable {
-                                        SettingsHighlight.pending = entry.highlightKey
+                                        val prefs = com.mochyy.mochymusic.utils.PreferencesCache.snapshot.value
+                                        val target = when (entry.title) {
+                                            "Show sample rate" -> if (prefs[com.mochyy.mochymusic.constants.ShowFormatBadgeKey] == false) "Audio format badge" else entry.highlightKey
+                                            "Skip timeout failure" -> if (prefs[com.mochyy.mochymusic.constants.DontSkipOnFailureKey] == true) "Don't skip on failure" else entry.highlightKey
+                                            "Canvas order", "Canvas on Wi-Fi only", "Spotify canvas" ->
+                                                if (prefs[com.mochyy.mochymusic.constants.CanvasThumbnailAnimationKey] == false) "Enable animated canvas" else entry.highlightKey
+                                            else -> entry.highlightKey
+                                        }
+                                        SettingsHighlight.request(entry.route, target)
                                         open(entry.route)
                                     }
                                     .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -619,7 +636,7 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
             SearchField(
                 value = query,
                 onValueChange = { query = it },
-                onSearch = {},
+                onSearch = { keyboard?.hide(); focusManager.clearFocus() },
                 placeholder = stringResource(R.string.settings_search_placeholder),
                 focused = isSearchFocused,
                 onFocusChanged = { isSearchFocused = it },
@@ -651,14 +668,16 @@ internal fun CategoryBubble(
     // lit while its page is open beside the list on a wide screen
     selected: Boolean = false,
 ) {
+    val selectedState = selected
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(if (selected) SelectedBubbleColor else BubbleColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .semantics { this.selected = selectedState }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         Row(
