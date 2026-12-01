@@ -115,10 +115,18 @@ internal object ArtworkLoader {
             if ((large && bestEdge <= ArtworkResolution.Fallback || !large && bestEdge == 0) &&
                 fallback != primary && fallback != thumbnail
             ) consider(load(context, fallback, if (large) ArtworkResolution.Fallback else pixels, cachedOnly = !online).image)
-            if (bestEdge == 0 && url != primary && url != fallback && url != thumbnail) {
-                consider(load(context, url, pixels, cachedOnly = !online).image)
-            } else if (bestEdge == 0 && !large && url != primary && url == fallback) {
-                consider(load(context, url, pixels, cachedOnly = !online).image)
+            if (bestEdge == 0) {
+                // A failed preferred rendition must not hide the only original/thumbnail.
+                val attempted = buildSet {
+                    add(primary)
+                    if (fallback != primary && fallback != thumbnail) add(fallback)
+                }
+                for (candidate in listOf(url, thumbnail, fallback).distinct()) {
+                    if (candidate in attempted) continue
+                    consider(load(context, candidate, if (large) ArtworkResolution.Fallback else pixels,
+                        cachedOnly = !online).image)
+                    if (bestEdge > 0) break
+                }
             }
             if (online && large && first.image != null && bestEdge <= ArtworkResolution.Fallback &&
                 primary != url && primary != fallback && canRetryUpgrade(context) && reserveRefresh(primary)
@@ -192,7 +200,7 @@ internal object ArtworkLoader {
                     if (cachedOnly) networkCachePolicy(CachePolicy.DISABLED)
                     if (refresh) {
                         memoryCachePolicy(CachePolicy.DISABLED)
-                        diskCachePolicy(CachePolicy.DISABLED)
+                        diskCachePolicy(CachePolicy.WRITE_ONLY)
                     }
                 }
                 .build()

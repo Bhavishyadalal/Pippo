@@ -38,7 +38,7 @@ private suspend fun readDownloadSettings(context: Context): Preferences? =
     }
 
 @UnstableApi
-private fun buildDownloadRequest(songId: String, title: String, prefs: Preferences): DownloadRequest {
+internal fun buildDownloadRequest(songId: String, title: String, prefs: Preferences): DownloadRequest {
     val data = JSONObject()
         .put("attempt", java.util.UUID.randomUUID().toString())
         .put("title", title)
@@ -66,6 +66,15 @@ internal fun ByteArray.downloadPolicy(): DownloadRequestPolicy? {
     }.getOrNull()
 }
 
+@UnstableApi
+internal fun DownloadRequest.renewAttempt(): DownloadRequest? {
+    if (data.downloadPolicy() == null) return null
+    val updated = JSONObject(data.decodeToString().removePrefix(Prefix))
+        .put("attempt", java.util.UUID.randomUUID().toString())
+    return DownloadRequest.Builder(id, uri).setCustomCacheKey(customCacheKey)
+        .setData((Prefix + updated.toString()).encodeToByteArray()).build()
+}
+
 internal fun ByteArray.downloadTitle(): String = downloadPolicy()?.title ?: decodeToString()
 
 @UnstableApi
@@ -73,7 +82,23 @@ internal fun enqueueSongDownload(context: Context, songId: String, title: String
     enqueueSongDownloads(context, listOf(songId to title), onQueued)
 
 @UnstableApi
-internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, String>>, onQueued: () -> Unit = {}) {
+internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, String>>, onQueued: () -> Unit = {}) =
+    enqueueDownloads(context, songs, emptyList(), onQueued)
+
+@UnstableApi
+internal fun enqueueMetadataDownloads(
+    context: Context,
+    songs: List<com.mochyy.mochymusic.models.MediaMetadata>,
+    onQueued: () -> Unit = {},
+) = enqueueDownloads(context, songs.map { it.id to it.title }, songs, onQueued)
+
+@UnstableApi
+private fun enqueueDownloads(
+    context: Context,
+    songs: List<Pair<String, String>>,
+    metadata: List<com.mochyy.mochymusic.models.MediaMetadata>,
+    onQueued: () -> Unit,
+) {
     if (songs.isEmpty()) return
     val app = context.applicationContext as com.bhavishyadalal.pippo.App
     app.applicationScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
@@ -84,15 +109,21 @@ internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, Str
             return@launch
         }
         if (com.bhavishyadalal.pippo.utils.OfflineMode.isOn) return@launch
-        val active = app.downloadRequests.get().downloads
-        var queued = false
-        for ((id, title) in songs.distinctBy { it.first }) {
-            if (active.value[id]?.state?.let { it != Download.STATE_FAILED } == true) continue
-            val request = buildDownloadRequest(id, title, saved)
-            androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(app, ExoDownloadService::class.java, request, false)
-            queued = true
-            kotlinx.coroutines.yield()
+        val manager = app.downloadRequests.get()
+        val requests = songs.distinctBy { it.first }.map { (id, title) -> buildDownloadRequest(id, title, saved) }
+        try {
+            if (metadata.isNotEmpty()) manager.database.withTransaction {
+                for (song in metadata.distinctBy { it.id }) {
+                    if (manager.database.getSongById(song.id) == null) insert(song)
+                }
+            }
+            if (manager.enqueueRequests(requests) > 0) onQueued()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            android.util.Log.w("PippoDownloads", "Download admission failed", error)
+            android.widget.Toast.makeText(app, com.bhavishyadalal.pippo.R.string.pippo_settings_save_failed,
+                android.widget.Toast.LENGTH_LONG).show()
         }
-        if (queued) onQueued()
     }
 }

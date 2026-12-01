@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
+import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import com.bhavishyadalal.pippo.utils.followAppProxy
@@ -176,7 +177,7 @@ constructor(
     private fun Download.ownership() =
         DownloadAttemptOwnership(request.data.downloadPolicy()?.attemptId, startTimeMs, updateTimeMs)
 
-    private val pendingDownloadRequests = mutableSetOf<String>()
+    private val pendingDownloadRequests = mutableMapOf<String, DownloadRequest>()
     private val unavailableLossless = MutableStateFlow<Set<String>>(emptySet())
     internal val losslessFailures = unavailableLossless.asStateFlow()
     private val _providerFailures = MutableStateFlow<Map<String, Pair<String, DownloadQuality>>>(emptyMap())
@@ -373,7 +374,9 @@ constructor(
                         val owner = download.ownership()
                         val previous = downloads.value[id]?.ownership()
                         if (previous != null && !owner.supersedes(previous)) return
-                        if (download.state != Download.STATE_REMOVING) pendingDownloadRequests.remove(id)
+                        if (download.state != Download.STATE_REMOVING &&
+                            pendingDownloadRequests[id]?.data?.contentEquals(download.request.data) == true
+                        ) pendingDownloadRequests.remove(id)
                         downloads.update { it + (id to download) }
                         val causes = generateSequence<Throwable>(finalException) { it.cause }
                         val folderFailed = download.state == Download.STATE_FAILED && causes.any { it is FolderDownloads.StorageFailure }
@@ -432,8 +435,9 @@ constructor(
                         val id = download.request.id
                         val previous = downloads.value[id]
                         if (previous != null && !previous.ownership().isSameAttempt(download.ownership())) return
-                        pendingDownloadRequests.remove(id)
+                        // A removal acknowledgement must not release a replacement queued behind it.
                         downloads.update { it - id }
+                        if (pendingDownloadRequests[id] != null) return
                         unavailableLossless.update { it - id }
                         _providerFailures.update { it - id }
                         _folderFailures.update { it - id }
@@ -718,22 +722,84 @@ constructor(
         // an imported file has no youtube id to download from
         if (song.song.isLocal) return
         val request = newSongDownload(context, songId, song.song.title) ?: return
-        kotlinx.coroutines.withContext(Dispatchers.Main) {
-            val latest = downloads.value[songId]
-            if (OfflineMode.isOn || (latest != null && latest.state != Download.STATE_FAILED) ||
-                !pendingDownloadRequests.add(songId)
-            ) return@withContext
+        repairLock.withLock { submitDownload(request, known) }
+    }
 
+    // All ordinary admission is serialized on the DownloadManager application thread.
+    private suspend fun submitDownload(request: DownloadRequest, expected: Download?, replaceMissing: Boolean = false): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val id = request.id
+            if (OfflineMode.isOn || downloads.value[id] !== expected || id in pendingDownloadRequests) return@withContext false
+            if (expected != null && expected.state != Download.STATE_FAILED &&
+                !(replaceMissing && expected.state == Download.STATE_COMPLETED)) return@withContext false
+            pendingDownloadRequests[id] = request
             try {
+                if (replaceMissing) downloadManager.removeDownload(id)
                 downloadManager.addDownload(request)
-            } catch (e: Exception) {
-                pendingDownloadRequests.remove(songId)
-                android.util.Log.w(LOG_TAG, "Couldn't queue automatic download of $songId", e)
-                return@withContext
+            } catch (error: Exception) {
+                if (pendingDownloadRequests[id] === request) pendingDownloadRequests.remove(id)
+                android.util.Log.w(LOG_TAG, "Could not submit download", error)
+                return@withContext false
             }
-            // The manager owns the request even when Android bars a background service start.
             runCatching { DownloadService.start(context, ExoDownloadService::class.java) }
+            true
         }
+
+    internal suspend fun enqueueRequests(requests: List<DownloadRequest>): Int = withContext(Dispatchers.IO) {
+        repairLock.withLock {
+            var count = 0
+            for (request in requests.distinctBy { it.id }) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (OfflineMode.isOn) break
+                if (database.getSongById(request.id)?.song?.isLocal == true) continue
+                val known = downloads.value[request.id]
+                if (known?.state == Download.STATE_STOPPED) {
+                    val resumed = withContext(Dispatchers.Main.immediate) {
+                        if (downloads.value[request.id] !== known || request.id in pendingDownloadRequests) false
+                        else {
+                            downloadManager.setStopReason(request.id, 0)
+                            runCatching { DownloadService.start(context, ExoDownloadService::class.java) }
+                            true
+                        }
+                    }
+                    if (resumed) count++
+                    continue
+                }
+                if (!needsPlaylistRepair(known)) continue
+                val eligible = withContext(Dispatchers.Main.immediate) {
+                    downloads.value[request.id] === known && request.id !in pendingDownloadRequests
+                }
+                if (!eligible) continue
+                val next = known?.request?.renewAttempt() ?: request
+                if (known?.state == Download.STATE_FAILED) forgetStream(request.id)
+                failedProviders.remove(request.id)
+                if (submitDownload(next, known, known?.state == Download.STATE_COMPLETED)) count++
+            }
+            count
+        }
+    }
+
+    // Stop unfinished requests rather than deleting bytes, even if completion races the command.
+    internal fun stopUnfinished(ids: Collection<String>) {
+        scope.launch(Dispatchers.Main.immediate) {
+            for (id in ids.distinct()) {
+                if (downloads.value[id]?.isUnderWay == true || id in pendingDownloadRequests) {
+                    downloadManager.setStopReason(id, 1)
+                }
+            }
+        }
+    }
+
+    internal fun aggregateDownloadState(ids: Collection<String>): Flow<Int> {
+        val unique = ids.toSet()
+        return combine(downloads, readableDownloads) { current, readable ->
+            when {
+                unique.isEmpty() -> Download.STATE_STOPPED
+                unique.all { it in readable && current[it]?.state == Download.STATE_COMPLETED } -> Download.STATE_COMPLETED
+                unique.any { current[it]?.isUnderWay == true } -> Download.STATE_DOWNLOADING
+                else -> Download.STATE_STOPPED
+            }
+        }.distinctUntilChanged()
     }
 
     private val Download.isUnderWay: Boolean
@@ -788,43 +854,18 @@ constructor(
         else -> false
     }
 
-    internal suspend fun repairPlaylist(songs: List<Song>): Int =
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            repairLock.withLock {
-                var submitted = 0
-                for (song in songs.distinctBy { it.id }) {
-                    if (OfflineMode.isOn) break
-                    if (song.song.isLocal) continue
-                    val known = downloads.value[song.id]
-                    if (!needsPlaylistRepair(known)) continue
-                    val canSubmit = kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        !OfflineMode.isOn && downloads.value[song.id] === known && song.id !in pendingDownloadRequests
-                    }
-                    if (!canSubmit) continue
-                    if (known?.state == Download.STATE_FAILED) forgetStream(song.id)
-                    failedProviders.remove(song.id)
-                    val request = known?.request ?: newSongDownload(context, song.id, song.song.title) ?: continue
-                    kotlinx.coroutines.withContext(Dispatchers.Main) submit@{
-                        if (OfflineMode.isOn || downloads.value[song.id] !== known ||
-                            !pendingDownloadRequests.add(song.id)
-                        ) return@submit
-                        try {
-                            if (known?.state == Download.STATE_COMPLETED) downloadManager.removeDownload(song.id)
-                            // Keep remove and add in order on the manager's command queue.
-                            downloadManager.addDownload(request)
-                            submitted++
-                        } catch (e: Exception) {
-                            pendingDownloadRequests.remove(song.id)
-                            throw e
-                        }
-                        if (submitted == 1) {
-                            runCatching { DownloadService.start(context, ExoDownloadService::class.java) }
-                        }
-                    }
-                }
-                submitted
-            }
-        }
+    internal suspend fun repairPlaylist(songs: List<Song>): Int = withContext(Dispatchers.IO) {
+        val prefs = DownloadQualitySettings.snapshot(context) ?: return@withContext 0
+        enqueueRequests(songs.distinctBy { it.id }.filterNot { it.song.isLocal }.map {
+            buildDownloadRequest(it.id, it.song.title, prefs)
+        })
+    }
+
+    internal fun displayDownloadState(songId: String): Flow<Int?> =
+        combine(downloads, readableDownloads) { current, readable ->
+            val state = current[songId]?.state
+            if (state == Download.STATE_COMPLETED && songId !in readable) Download.STATE_FAILED else state
+        }.distinctUntilChanged()
 
     fun getDownload(songId: String): Flow<Download?> =
         downloads.map { it[songId] }.distinctUntilChanged()

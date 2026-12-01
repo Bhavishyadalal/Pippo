@@ -112,8 +112,8 @@ fun PlayerActionMenu(
     // The song playing right now - what add to playlist, library and download act on.
     val currentMetadata by playerConnection.mediaMetadata.collectAsState()
     val songId = currentMetadata?.id
-    val download by remember(downloadUtil, songId) {
-        if (songId != null) downloadUtil.getDownload(songId) else flowOf(null)
+    val downloadState by remember(downloadUtil, songId) {
+        if (songId != null) downloadUtil.displayDownloadState(songId) else flowOf(null)
     }.collectAsState(initial = null)
     val librarySong by remember(database, songId) { database.song(songId) }.collectAsState(initial = null)
     // only a song autoplay picked is ours to stop recommending, a song you chose yourself stays as it is
@@ -278,19 +278,20 @@ fun PlayerActionMenu(
                 Spacer(modifier = Modifier.height(10.dp))
                 SheetActionCardRow {
                     SheetDownloadCard(
-                        downloadState = download?.state,
+                        downloadState = downloadState,
                         onDownload = {
                             currentMetadata?.let { metadata ->
                                 // The song has to be in the database for the download to be
                                 // listed and played back from there.
-                                database.transaction { insert(metadata) }
-                                enqueueSongDownload(context, metadata.id, metadata.title)
+                                com.bhavishyadalal.pippo.playback.enqueueMetadataDownloads(context, listOf(metadata))
                             }
                         },
                         // Done, or on its way: tapping takes it back out.
                         onRemove = {
                             currentMetadata?.let { metadata ->
-                                DownloadService.sendRemoveDownload(
+                                if (downloadState != androidx.media3.exoplayer.offline.Download.STATE_COMPLETED) {
+                                    downloadUtil.stopUnfinished(listOf(metadata.id))
+                                } else DownloadService.sendRemoveDownload(
                                     context, ExoDownloadService::class.java, metadata.id, false,
                                 )
                             }

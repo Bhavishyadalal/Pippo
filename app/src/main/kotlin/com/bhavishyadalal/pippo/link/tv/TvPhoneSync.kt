@@ -470,7 +470,10 @@ class TvPhoneSync @Inject constructor(
     private suspend fun queueDownload(songId: String) {
         val title = withContext(Dispatchers.IO) { database.getSongByIdBlocking(songId)?.song?.title }.orEmpty()
         val request = newSongDownload(context, songId, title) ?: error("Download settings unavailable")
-        withContext(Dispatchers.Main) { DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false) }
+        val manager = withContext(Dispatchers.Main.immediate) {
+            (context.applicationContext as com.bhavishyadalal.pippo.App).downloadRequests.get()
+        }
+        manager.enqueueRequests(listOf(request))
     }
 
     private fun copyLocalFile(profileId: String, file: PhoneFile) {

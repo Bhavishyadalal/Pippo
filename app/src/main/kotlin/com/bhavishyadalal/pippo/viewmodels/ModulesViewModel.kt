@@ -70,7 +70,15 @@ class ModulesViewModel @Inject constructor(
     fun setVisibleDownloadOrder(ids: List<String>, onResult: (Boolean) -> Unit) {
         val app = context.applicationContext as com.bhavishyadalal.pippo.App
         app.applicationScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
-            val saved = kotlinx.coroutines.withContext(downloadOrderWriter) { modules.commitVisibleDownloadOrder(ids) }
+            val saved = try {
+                kotlinx.coroutines.withContext(downloadOrderWriter) { modules.commitVisibleDownloadOrder(ids) }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                onResult(false)
+                throw error
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "Download provider order save failed")
+                false
+            }
             onResult(saved)
             if (!saved) android.widget.Toast.makeText(app, com.bhavishyadalal.pippo.R.string.pippo_settings_save_failed,
                 android.widget.Toast.LENGTH_LONG).show()
