@@ -1766,6 +1766,10 @@ interface DatabaseDao {
     )
     fun importedSongsByNameAsc(source: String): Flow<List<Song>>
 
+    @Transaction
+    @Query("SELECT song.* FROM song WHERE (song.inLibrary IS NOT NULL OR song.liked) AND EXISTS(SELECT 1 FROM imported_song WHERE imported_song.songId = song.id AND imported_song.source IN (:sources)) ORDER BY song.title")
+    fun importedLibrarySongs(sources: List<String>): Flow<List<Song>>
+
     // one row per service and album, newest import first, for the imported tab's album cards
     @Query(
         "SELECT imported_song.source AS source, album.thumbnailUrl AS thumbnailUrl FROM imported_song " +

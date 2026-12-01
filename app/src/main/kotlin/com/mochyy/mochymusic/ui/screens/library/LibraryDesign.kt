@@ -10,6 +10,7 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -283,7 +284,7 @@ private fun LibraryCardLabel(text: String, modifier: Modifier = Modifier) {
         text = text,
         color = PippoFilterColors.primary,
         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 20.sp),
-        maxLines = 1,
+        maxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )
@@ -387,7 +388,7 @@ fun LibraryCategoryCard(
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 14.dp, top = 11.dp, end = 12.dp),
+                .padding(start = 14.dp, top = 11.dp, end = if (LocalDensity.current.fontScale > 1.3f && covers.any { it != null }) 88.dp else 12.dp, bottom = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) {

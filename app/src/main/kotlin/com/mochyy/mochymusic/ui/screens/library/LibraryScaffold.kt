@@ -5,6 +5,7 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.size
@@ -84,6 +85,7 @@ fun LibraryScaffold(
     trailing: (@Composable () -> Unit)? = null,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -125,7 +127,7 @@ fun LibraryScaffold(
             SearchField(
                 value = query,
                 onValueChange = onQueryChange,
-                onSearch = {},
+                onSearch = { focusManager.clearFocus() },
                 placeholder = searchPlaceholder,
                 leading = {
                     Icon(painterResource(R.drawable.search_outline), contentDescription = null,
@@ -227,7 +229,7 @@ internal fun searchLibrary(
     playlists: List<Playlist>,
 ): List<YTItem> {
     val results = ArrayList<YTItem>()
-    songs.asSequence().filter { it.song.title.contains(query, ignoreCase = true) }.take(8).forEach {
+    songs.asSequence().filter { it.song.title.contains(query, ignoreCase = true) || it.artists.any { artist -> artist.name.contains(query, ignoreCase = true) } }.forEach {
         results += SongItem(
             id = it.id,
             title = it.title,
@@ -236,7 +238,7 @@ internal fun searchLibrary(
             explicit = it.song.explicit,
         )
     }
-    artists.asSequence().filter { it.artist.name.contains(query, ignoreCase = true) }.take(6).forEach {
+    artists.asSequence().filter { it.artist.name.contains(query, ignoreCase = true) }.forEach {
         results += ArtistItem(
             id = it.id,
             title = it.title,
@@ -245,7 +247,7 @@ internal fun searchLibrary(
             radioEndpoint = null,
         )
     }
-    albums.asSequence().filter { it.album.title.contains(query, ignoreCase = true) }.take(6).forEach {
+    albums.asSequence().filter { it.album.title.contains(query, ignoreCase = true) }.forEach {
         results += AlbumItem(
             browseId = it.id,
             playlistId = it.album.playlistId ?: "",
@@ -255,7 +257,7 @@ internal fun searchLibrary(
             explicit = it.album.explicit,
         )
     }
-    playlists.asSequence().filter { it.playlist.name.contains(query, ignoreCase = true) }.take(6).forEach {
+    playlists.asSequence().filter { it.playlist.name.contains(query, ignoreCase = true) }.forEach {
         results += PlaylistItem(
             id = it.id,
             title = it.title,
@@ -267,7 +269,7 @@ internal fun searchLibrary(
             radioEndpoint = null,
         )
     }
-    return results
+    return results.distinctBy { it.javaClass.name to it.id }
 }
 
 /**
@@ -283,7 +285,6 @@ internal fun searchShelf(
 ): List<YTItem> {
     val albumHits = albums.asSequence()
         .filter { it.albumId != null && it.title.contains(query, ignoreCase = true) }
-        .take(6)
         .map {
             AlbumItem(
                 browseId = it.albumId!!,
@@ -294,7 +295,7 @@ internal fun searchShelf(
             )
         }
     // the same order as the Library's search: songs, artists, albums, playlists
-    return searchLibrary(query, songs, artists, emptyList(), emptyList()) +
+    return (searchLibrary(query, songs, artists, emptyList(), emptyList()) +
         albumHits +
-        searchLibrary(query, emptyList(), emptyList(), emptyList(), playlists)
+        searchLibrary(query, emptyList(), emptyList(), emptyList(), playlists)).distinctBy { it.javaClass.name to it.id }
 }
