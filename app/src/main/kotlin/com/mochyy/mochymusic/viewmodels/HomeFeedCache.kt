@@ -52,7 +52,7 @@ class HomeFeedCache(context: Context) {
     }
 
     private companion object {
-        const val KEY_HOME_PAGE = "home_page"
+        const val KEY_HOME_PAGE = "home_guest_preview_v12"
         const val KEY_COMMUNITY_PLAYLISTS = "community_playlists"
         const val KEY_ALL_TIME_HITS = "all_time_hits"
         const val KEY_EXPLORE_PAGE = "explore_page"
