@@ -69,9 +69,13 @@ class ModulesViewModel @Inject constructor(
 
     fun setVisibleDownloadOrder(ids: List<String>, onResult: (Boolean) -> Unit) {
         val app = context.applicationContext as com.mochyy.mochymusic.App
+        val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
+        val requested = ids.toList()
         app.applicationScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val saved = try {
-                kotlinx.coroutines.withContext(downloadOrderWriter) { modules.commitVisibleDownloadOrder(ids) }
+                kotlinx.coroutines.withContext(downloadOrderWriter) {
+                    modules.commitVisibleDownloadOrder(requested, deadline)
+                }
             } catch (error: kotlinx.coroutines.CancellationException) {
                 onResult(false)
                 throw error
@@ -80,7 +84,8 @@ class ModulesViewModel @Inject constructor(
                 false
             }
             onResult(saved)
-            if (!saved) android.widget.Toast.makeText(app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed,
+            if (!saved && android.os.SystemClock.elapsedRealtime() < deadline + 5_000L)
+                android.widget.Toast.makeText(app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed,
                 android.widget.Toast.LENGTH_LONG).show()
         }
     }
