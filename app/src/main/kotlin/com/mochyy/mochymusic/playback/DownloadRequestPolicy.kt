@@ -82,7 +82,23 @@ internal fun enqueueSongDownload(context: Context, songId: String, title: String
     enqueueSongDownloads(context, listOf(songId to title), onQueued)
 
 @UnstableApi
-internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, String>>, onQueued: () -> Unit = {}) {
+internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, String>>, onQueued: () -> Unit = {}) =
+    enqueueDownloads(context, songs, emptyList(), onQueued)
+
+@UnstableApi
+internal fun enqueueMetadataDownloads(
+    context: Context,
+    songs: List<com.mochyy.mochymusic.models.MediaMetadata>,
+    onQueued: () -> Unit = {},
+) = enqueueDownloads(context, songs.map { it.id to it.title }, songs, onQueued)
+
+@UnstableApi
+private fun enqueueDownloads(
+    context: Context,
+    songs: List<Pair<String, String>>,
+    metadata: List<com.mochyy.mochymusic.models.MediaMetadata>,
+    onQueued: () -> Unit,
+) {
     if (songs.isEmpty()) return
     val app = context.applicationContext as com.mochyy.mochymusic.App
     app.applicationScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
@@ -96,6 +112,11 @@ internal fun enqueueSongDownloads(context: Context, songs: List<Pair<String, Str
         val manager = app.downloadRequests.get()
         val requests = songs.distinctBy { it.first }.map { (id, title) -> buildDownloadRequest(id, title, saved) }
         try {
+            if (metadata.isNotEmpty()) manager.database.withTransaction {
+                for (song in metadata.distinctBy { it.id }) {
+                    if (manager.database.getSongById(song.id) == null) insert(song)
+                }
+            }
             if (manager.enqueueRequests(requests) > 0) onQueued()
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error

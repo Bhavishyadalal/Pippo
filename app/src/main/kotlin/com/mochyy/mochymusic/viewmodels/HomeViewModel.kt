@@ -1131,7 +1131,7 @@ class HomeViewModel @Inject constructor(
         }
 
     private suspend fun publishDefaultFeed(source: HomePage, owner: Long) {
-        val preview = source.copy(sections = previewSections(source.sections))
+        val preview = source.copy(sections = previewSections(source.sections), continuation = null)
         val displayed = withContext(Dispatchers.Main.immediate) {
             if (owner != pageGeneration || desiredChip != null || selectedChip.value != null) false
             else {
@@ -1140,11 +1140,18 @@ class HomeViewModel @Inject constructor(
             }
         }
         if (!displayed) return
-        homeFeedCache.saveHomePage(preview)
-        val enriched = source.copy(sections = songVersionsOf(source.sections))
+        homeFeedCache.saveHomePage(preview.copy(continuation = source.continuation))
+        val enriched = try {
+            source.copy(sections = songVersionsOf(source.sections))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            reportException(error)
+            preview.copy(continuation = source.continuation)
+        }
         val published = withContext(Dispatchers.Main.immediate) {
             currentCoroutineContext().ensureActive()
-            if (pageGeneration == owner && homePage.value === preview && desiredChip == null) {
+            if (pageGeneration == owner && homePage.value == preview && desiredChip == null) {
                 homePage.value = enriched
                 true
             } else false
@@ -1164,12 +1171,12 @@ class HomeViewModel @Inject constructor(
             try {
                 val next = withContext(Dispatchers.IO) { YouTube.home(continuation).getOrNull() } ?: return@launch
                 currentCoroutineContext().ensureActive()
-                if (owner != pageGeneration || homePage.value !== page) return@launch
+                if (owner != pageGeneration || homePage.value != page) return@launch
                 val resolved = withContext(Dispatchers.IO) {
                     songVersionsOf(filteredHomeSections(next.sections, defaultFeed))
                 }
                 currentCoroutineContext().ensureActive()
-                if (owner != pageGeneration || homePage.value !== page) return@launch
+                if (owner != pageGeneration || homePage.value != page) return@launch
                 consumedTokens += continuation
                 homePage.value = next.copy(
                     chips = page.chips,
@@ -1192,9 +1199,11 @@ class HomeViewModel @Inject constructor(
         desiredChip = nextChip
         val owner = pageGeneration
         if (nextChip == null) {
-            previousHomePage.value?.let { homePage.value = it }
+            val previous = previousHomePage.value
+            previous?.let { homePage.value = it }
             previousHomePage.value = null
             selectedChip.value = null
+            if (previous == null || previous.continuation == null) viewModelScope.launch(Dispatchers.IO) { load() }
             return
         }
         if (context.dataStore.get(OfflineModeKey, false)) {
@@ -1209,12 +1218,19 @@ class HomeViewModel @Inject constructor(
                 if (owner != pageGeneration) return@launch
                 val filtered = filteredHomeSections(next.sections, false)
                 val source = next.copy(chips = homePage.value?.chips, sections = filtered)
-                val preview = source.copy(sections = previewSections(filtered))
+                val preview = source.copy(sections = previewSections(filtered), continuation = null)
                 homePage.value = preview
                 selectedChip.value = nextChip
-                val enriched = withContext(Dispatchers.IO) { source.copy(sections = songVersionsOf(filtered)) }
+                val enriched = try {
+                    withContext(Dispatchers.IO) { source.copy(sections = songVersionsOf(filtered)) }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    reportException(error)
+                    preview.copy(continuation = source.continuation)
+                }
                 currentCoroutineContext().ensureActive()
-                if (owner == pageGeneration && homePage.value === preview) homePage.value = enriched
+                if (owner == pageGeneration && homePage.value == preview) homePage.value = enriched
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1347,9 +1363,11 @@ class HomeViewModel @Inject constructor(
                 if (first) first = false
                 else {
                     invalidatePage()
+                    val previous = previousHomePage.value ?: homePage.value
                     desiredChip = null
                     selectedChip.value = null
                     previousHomePage.value = null
+                    homePage.value = previous?.copy(sections = filteredHomeSections(previous.sections, true), continuation = null)
                     // Queue a follow-up pass even if a refresh is already running.
                     viewModelScope.launch(Dispatchers.IO) { load() }
                 }

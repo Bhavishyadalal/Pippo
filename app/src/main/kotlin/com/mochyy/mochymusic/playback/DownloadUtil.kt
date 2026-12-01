@@ -437,6 +437,7 @@ constructor(
                         if (previous != null && !previous.ownership().isSameAttempt(download.ownership())) return
                         // A removal acknowledgement must not release a replacement queued behind it.
                         downloads.update { it - id }
+                        if (pendingDownloadRequests[id] != null) return
                         unavailableLossless.update { it - id }
                         _providerFailures.update { it - id }
                         _folderFailures.update { it - id }
@@ -721,7 +722,7 @@ constructor(
         // an imported file has no youtube id to download from
         if (song.song.isLocal) return
         val request = newSongDownload(context, songId, song.song.title) ?: return
-        submitDownload(request, known)
+        repairLock.withLock { submitDownload(request, known) }
     }
 
     // All ordinary admission is serialized on the DownloadManager application thread.
@@ -765,6 +766,10 @@ constructor(
                     continue
                 }
                 if (!needsPlaylistRepair(known)) continue
+                val eligible = withContext(Dispatchers.Main.immediate) {
+                    downloads.value[request.id] === known && request.id !in pendingDownloadRequests
+                }
+                if (!eligible) continue
                 val next = known?.request?.renewAttempt() ?: request
                 if (known?.state == Download.STATE_FAILED) forgetStream(request.id)
                 failedProviders.remove(request.id)
@@ -855,6 +860,12 @@ constructor(
             buildDownloadRequest(it.id, it.song.title, prefs)
         })
     }
+
+    internal fun displayDownloadState(songId: String): Flow<Int?> =
+        combine(downloads, readableDownloads) { current, readable ->
+            val state = current[songId]?.state
+            if (state == Download.STATE_COMPLETED && songId !in readable) Download.STATE_FAILED else state
+        }.distinctUntilChanged()
 
     fun getDownload(songId: String): Flow<Download?> =
         downloads.map { it[songId] }.distinctUntilChanged()

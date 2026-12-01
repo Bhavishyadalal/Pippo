@@ -564,7 +564,7 @@ fun YouTubePlaylistMenu(
                                             )
                                         },
                                         onClick = {
-                                            enqueueSongDownloads(context, songs.map { song -> song.id to song.title })
+                                            com.mochyy.mochymusic.playback.enqueueMetadataDownloads(context, songs.map { it.toMediaMetadata() })
                                         }
                                     )
                                 }

@@ -77,13 +77,16 @@ class PlayerMenuExtras internal constructor(
     private fun toggleDownload() {
         val song = song ?: return
         if (isActive(PlayerMenuAction.DOWNLOAD)) {
-            DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, song.id, false)
+            if (downloadState == Download.STATE_COMPLETED) {
+                DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, song.id, false)
+            } else {
+                (context.applicationContext as com.mochyy.mochymusic.App).downloadRequests.get().stopUnfinished(listOf(song.id))
+            }
             toast(context.getString(if (downloadState == Download.STATE_COMPLETED) R.string.ps_extras_download_removed else R.string.ps_extras_download_stopped))
             return
         }
         // the song has to be in the database for its download to be listed and played from there
-        database.transaction { insert(song) }
-        enqueueSongDownload(context, song.id, song.title) {
+        com.mochyy.mochymusic.playback.enqueueMetadataDownloads(context, listOf(song)) {
             toast(context.getString(R.string.ps_extras_downloading, song.title))
         }
     }
@@ -98,8 +101,8 @@ fun rememberPlayerMenuExtras(playerConnection: PlayerConnection, openLyrics: () 
     val database = LocalDatabase.current
     val downloadUtil = LocalDownloadUtil.current
     val song by playerConnection.mediaMetadata.collectAsState()
-    val download by remember(downloadUtil, song?.id) {
-        song?.id?.let(downloadUtil::getDownload) ?: flowOf(null)
+    val downloadState by remember(downloadUtil, song?.id) {
+        song?.id?.let(downloadUtil::displayDownloadState) ?: flowOf(null)
     }.collectAsState(initial = null)
     val (keepScreenOn, setKeepScreenOn) = rememberPreference(KeepScreenOn, defaultValue = false)
     val translating by LyricsTranslationHelper.translationOn.collectAsState()
@@ -125,7 +128,7 @@ fun rememberPlayerMenuExtras(playerConnection: PlayerConnection, openLyrics: () 
         keepScreenOn = keepScreenOn,
         setKeepScreenOn = setKeepScreenOn,
         translating = translating,
-        downloadState = download?.state,
+        downloadState = downloadState,
         openLyrics = openLyrics,
         showAddToPlaylist = { addingToPlaylist = true },
     )

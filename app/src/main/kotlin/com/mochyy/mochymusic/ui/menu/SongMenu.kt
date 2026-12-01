@@ -115,8 +115,8 @@ fun SongMenu(
     val song = songState.value ?: originalSong
     val downloadUtil = LocalDownloadUtil.current
 
-    val download by remember(downloadUtil, originalSong.id) {
-        downloadUtil.getDownload(originalSong.id)
+    val downloadState by remember(downloadUtil, originalSong.id) {
+        downloadUtil.displayDownloadState(originalSong.id)
     }.collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
     val syncUtils = LocalSyncUtils.current
@@ -301,12 +301,14 @@ fun SongMenu(
             // artist - and the rest.
             SheetActionCardRow {
                 SheetDownloadCard(
-                    downloadState = download?.state,
+                    downloadState = downloadState,
                     onDownload = {
                         enqueueSongDownload(context, song.id, song.song.title)
                     },
                     onRemove = {
-                        DownloadService.sendRemoveDownload(
+                        if (downloadState != androidx.media3.exoplayer.offline.Download.STATE_COMPLETED) {
+                            downloadUtil.stopUnfinished(listOf(song.id))
+                        } else DownloadService.sendRemoveDownload(
                             context,
                             ExoDownloadService::class.java,
                             song.id,

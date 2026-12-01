@@ -308,7 +308,7 @@ fun YouTubeSelectionSongMenu(
                                     )
                                 },
                                 onClick = {
-                                    enqueueSongDownloads(context, songSelection.map { song -> song.id to song.title })
+                                    com.mochyy.mochymusic.playback.enqueueMetadataDownloads(context, songSelection.map { it.toMediaMetadata() })
                                     clearAction()
                                     onDismiss()
                                 }
