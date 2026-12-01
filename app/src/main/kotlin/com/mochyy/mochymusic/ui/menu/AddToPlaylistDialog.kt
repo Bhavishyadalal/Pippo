@@ -122,15 +122,32 @@ internal suspend fun addToPlaylistKeepingSync(
 ) {
     if (ids.isEmpty()) return
     val browseId = playlist.playlist.browseId
-    val addedOccurrences = if (browseId != null) {
-        com.mochyy.mochymusic.importer.PlaylistAddedHere.add(context, playlist.id, ids)
-        database.addSongsToPlaylistTop(playlist, ids)
-        emptyList()
-    } else {
-        database.appendPlaylistSongs(playlist.id, ids)
+    if (browseId == null) {
+        val addedOccurrences = database.appendPlaylistSongs(playlist.id, ids)
+        announceAddedToPlaylist(database, playlist, ids, context, addedOccurrences)
+        return
     }
-    announceAddedToPlaylist(database, playlist, ids, context, addedOccurrences)
-    browseId?.let { ids.forEach { id -> YouTube.addToPlaylist(it, id) } }
+    val added = database.addSongsToPlaylistTop(playlist, ids)
+    com.mochyy.mochymusic.importer.PlaylistAddedHere.add(context, playlist.id, added.map { it.first })
+    announceAddedToPlaylist(database, playlist, ids, context, emptyList())
+    for ((songId, mappingId) in added) {
+        val remoteId = try {
+            com.mochyy.mochymusic.utils.addRemotePlaylistOccurrence(browseId, songId)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            continue
+        }
+        var acknowledged = false
+        database.withTransaction {
+            if (playlistEntity(playlist.id)?.browseId == browseId) {
+                acknowledged = bindPlaylistOccurrence(playlist.id, mappingId, remoteId) > 0
+            }
+        }
+        if (acknowledged) {
+            com.mochyy.mochymusic.importer.PlaylistAddedHere.acknowledge(context, playlist.id, songId)
+        }
+    }
 }
 
 @Composable

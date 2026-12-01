@@ -1233,12 +1233,16 @@ interface DatabaseDao {
 
     // songs added to a playlist that mirrors youtube go on top, where people look for what they just added
     @Transaction
-    fun addSongsToPlaylistTop(playlist: Playlist, songIds: List<String>) {
+    fun addSongsToPlaylistTop(playlist: Playlist, songIds: List<String>): List<Pair<String, Long>> {
         shiftPlaylistPositions(playlist.id, songIds.size)
-        songIds.forEachIndexed { index, id ->
-            insert(PlaylistSongMap(songId = id, playlistId = playlist.id, position = index))
+        return songIds.mapIndexedNotNull { index, id ->
+            val mappingId = insertPlaylistOccurrence(PlaylistSongMap(songId = id, playlistId = playlist.id, position = index))
+            (id to mappingId).takeIf { mappingId != -1L }
         }
     }
+
+    @Query("UPDATE playlist_song_map SET setVideoId = :remoteId WHERE playlistId = :playlistId AND id = :mappingId AND setVideoId IS NULL")
+    fun bindPlaylistOccurrence(playlistId: String, mappingId: Long, remoteId: String): Int
 
     @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_song_map WHERE playlistId = :playlistId")
     fun nextPlaylistPosition(playlistId: String): Int
@@ -2085,7 +2089,7 @@ interface DatabaseDao {
     fun playlistSongMaps(songId: String): List<PlaylistSongMap>
 
     @Transaction
-    @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId AND position >= :from ORDER BY position")
+    @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId AND position >= :from ORDER BY position, id")
     fun playlistSongMaps(
         playlistId: String,
         from: Int,

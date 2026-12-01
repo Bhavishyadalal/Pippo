@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.player.menu
 
+import com.mochyy.mochymusic.playback.newSongDownload
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -53,9 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -285,10 +284,7 @@ fun PlayerActionMenu(
                                 // The song has to be in the database for the download to be
                                 // listed and played back from there.
                                 database.transaction { insert(metadata) }
-                                val request = DownloadRequest.Builder(metadata.id, metadata.id.toUri())
-                                    .setCustomCacheKey(metadata.id)
-                                    .setData(metadata.title.toByteArray())
-                                    .build()
+                                val request = newSongDownload(context, metadata.id, metadata.title)
                                 DownloadService.sendAddDownload(
                                     context, ExoDownloadService::class.java, request, false,
                                 )

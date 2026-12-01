@@ -21,7 +21,6 @@ import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import com.mochyy.mochymusic.utils.followAppProxy
@@ -183,6 +182,9 @@ constructor(
             val mediaId = dataSpec.key ?: error("No media id")
             if (OfflineMode.isOn) throw com.music.innertube.OfflineModeException()
             val selection = selections.computeIfAbsent(mediaId) {
+                downloads.value[mediaId]?.request?.data?.downloadPolicy()?.let {
+                    return@computeIfAbsent DownloadSelection(it.quality, it.providerId)
+                }
                 val prefs = runBlocking(Dispatchers.IO) { context.dataStore.data.first() }
                 DownloadSelection(
                     prefs[DownloadQualityKey].toEnum(DownloadQuality.HIGH),
@@ -306,12 +308,15 @@ constructor(
             context,
             DefaultDownloadIndex(databaseProvider),
         ) { request ->
+            val policy = request.data.downloadPolicy()
+            if (policy != null) selections[request.id] = DownloadSelection(policy.quality, policy.providerId)
             folderDownloads.downloader(
                 request,
                 cachedDownloadFactory.createDownloader(request),
                 dataSourceFactory,
                 destination = {
-                    val folder = runBlocking(Dispatchers.IO) { context.dataStore.data.first()[DownloadFolderKey] }
+                    val folder = if (policy != null) policy.folder else
+                        runBlocking(Dispatchers.IO) { context.dataStore.data.first()[DownloadFolderKey] }
                     folder?.takeIf(String::isNotBlank)?.toUri()?.also {
                         // This request will use a complete file from byte zero in the chosen folder.
                         downloadCache.removeResource(request.customCacheKey ?: request.id)
@@ -357,7 +362,8 @@ constructor(
                                 when (download.state) {
                                     Download.STATE_COMPLETED -> {
                                         recordDownloadedLength(download)
-                                        database.updateDownloadedInfo(id, true, LocalDateTime.now())
+                                        val available = isAvailableOffline(download)
+                                        database.updateDownloadedInfo(id, available, LocalDateTime.now().takeIf { available })
                                         songUrlCache.remove(id)
                                         moduleDownloads.remove(id)
                                         failedProviders.remove(id)
@@ -669,10 +675,7 @@ constructor(
         val song = database.song(songId).first() ?: return
         // an imported file has no youtube id to download from
         if (song.song.isLocal) return
-        val request = androidx.media3.exoplayer.offline.DownloadRequest.Builder(songId, songId.toUri())
-            .setCustomCacheKey(songId)
-            .setData(song.song.title.toByteArray())
-            .build()
+        val request = newSongDownload(context, songId, song.song.title)
         kotlinx.coroutines.withContext(Dispatchers.Main) {
             val latest = downloads.value[songId]
             if (OfflineMode.isOn || (latest != null && latest.state != Download.STATE_FAILED) ||
@@ -703,7 +706,7 @@ constructor(
         TransferItem(
             key = id,
             title = song?.song?.title
-                ?: download?.request?.data?.takeIf { it.isNotEmpty() }?.decodeToString()
+                ?: download?.request?.data?.takeIf { it.isNotEmpty() }?.downloadTitle()
                 ?: "Song",
             subtitle = song?.artists?.joinToString { it.name }?.ifBlank { null },
             artworkUrl = song?.song?.thumbnailUrl,
@@ -753,10 +756,7 @@ constructor(
                     if (!canSubmit) continue
                     if (known?.state == Download.STATE_FAILED) forgetStream(song.id)
                     failedProviders.remove(song.id)
-                    val request = known?.request ?: DownloadRequest.Builder(song.id, song.id.toUri())
-                        .setCustomCacheKey(song.id)
-                        .setData(song.song.title.toByteArray())
-                        .build()
+                    val request = known?.request ?: newSongDownload(context, song.id, song.song.title)
                     kotlinx.coroutines.withContext(Dispatchers.Main) submit@{
                         if (OfflineMode.isOn || downloads.value[song.id] !== known ||
                             !pendingDownloadRequests.add(song.id)

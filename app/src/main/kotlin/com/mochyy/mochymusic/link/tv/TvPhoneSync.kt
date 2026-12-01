@@ -2,11 +2,11 @@
 
 package com.mochyy.mochymusic.link.tv
 
+import com.mochyy.mochymusic.playback.newSongDownload
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import com.mochyy.mochymusic.db.InternalDatabase
 import com.mochyy.mochymusic.db.MusicDatabase
@@ -469,10 +469,7 @@ class TvPhoneSync @Inject constructor(
 
     private suspend fun queueDownload(songId: String) {
         val title = withContext(Dispatchers.IO) { database.getSongByIdBlocking(songId)?.song?.title }.orEmpty()
-        val request = DownloadRequest.Builder(songId, songId.toUri())
-            .setCustomCacheKey(songId)
-            .setData(title.toByteArray())
-            .build()
+        val request = newSongDownload(context, songId, title)
         withContext(Dispatchers.Main) { DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false) }
     }
 
