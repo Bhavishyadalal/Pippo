@@ -10,10 +10,12 @@ internal fun mergePlaylistOccurrences(
     remote: List<RemotePlaylistOccurrence>,
     locallyAdded: List<String>,
     previouslySeen: Set<String>?,
+    pendingMappingIds: Set<Int> = emptySet(),
 ): List<PlaylistSongMap> {
     val pendingCounts = locallyAdded.groupingBy { it }.eachCount().toMutableMap()
     val pending = local.filter { row ->
         if (!row.setVideoId.isNullOrBlank()) return@filter false
+        if (row.id in pendingMappingIds) return@filter true
         val count = pendingCounts.getOrDefault(row.songId, 0)
         if (count == 0) return@filter false
         pendingCounts[row.songId] = count - 1

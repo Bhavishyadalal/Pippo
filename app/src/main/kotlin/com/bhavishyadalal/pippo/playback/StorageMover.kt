@@ -101,12 +101,15 @@ class StorageMover @Inject constructor(
     // copied next to where it goes and renamed in one step, so a move cut short never leaves a half folder in use
     private suspend fun copyDownloads(from: File, target: File, select: () -> Unit) =
         downloadUtil.withDownloadFilesPaused(keepPausedUntilRestart = true) {
+            val journal = DownloadMoveJournal(context)
+            check(journal.recover()) { "A previous download move needs recovery" }
             var moved = false
             val parent = checkNotNull(target.parentFile)
             val staging = createTemporaryDirectory(parent, "download-moving")
             var previous: File? = null
             var installed = false
             try {
+                journal.write(from, target, staging, displaced = null)
                 val files = from.walkTopDown().onFail { folder, error ->
                     throw IOException("Couldn't read ${folder.name}", error)
                 }.filter { it.isFile }.toList()
@@ -155,6 +158,7 @@ class StorageMover @Inject constructor(
                 if (target.exists()) {
                     val backup = createTemporaryDirectory(parent, "download-backup")
                     val saved = File(backup, target.name)
+                    journal.write(from, target, staging, displaced = saved)
                     if (!target.renameTo(saved)) {
                         backup.delete()
                         throw IOException("Couldn't retain the previous destination")
@@ -167,12 +171,16 @@ class StorageMover @Inject constructor(
                 moved = true
             } finally {
                 if (moved) {
-                    previous?.parentFile?.deleteRecursively()
+                    journal.clear()
                 } else {
-                    if (installed) target.deleteRecursively()
-                    previous?.let { if (it.renameTo(target)) it.parentFile?.delete() }
+                    val returnedToStaging = !installed || target.renameTo(staging)
+                    val restored = returnedToStaging && (previous?.let { it.renameTo(target) } != false)
+                    if (restored) {
+                        previous?.parentFile?.delete()
+                        staging.deleteRecursively()
+                        journal.clear()
+                    }
                 }
-                staging.deleteRecursively()
             }
         }
 

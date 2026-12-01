@@ -78,7 +78,9 @@ class App : Application(), SingletonImageLoader.Factory {
         com.bhavishyadalal.pippo.importer.transfer.TransferRestore.applyPending(this)
         // the folders a move to another drive left behind, cleared once nothing has them open
         if (com.bhavishyadalal.pippo.importer.transfer.TransferRestore.isMainProcess(this)) {
-            com.bhavishyadalal.pippo.playback.StoragePlaces.cleanUpLeftovers(this)
+            if (com.bhavishyadalal.pippo.playback.DownloadMoveJournal(this).recover()) {
+                com.bhavishyadalal.pippo.playback.StoragePlaces.cleanUpLeftovers(this)
+            }
         }
         super.onCreate()
 

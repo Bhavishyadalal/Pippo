@@ -140,6 +140,9 @@ constructor(
     private var downloadPauseHolds = 0
     private var resumeAfterHolds = false
     // DownloadManager commands and their callbacks are serialized on the application thread.
+    private fun Download.ownership() =
+        DownloadAttemptOwnership(request.data.downloadPolicy()?.attemptId, startTimeMs, updateTimeMs)
+
     private val pendingDownloadRequests = mutableSetOf<String>()
     private val unavailableLossless = MutableStateFlow<Set<String>>(emptySet())
     internal val losslessFailures = unavailableLossless.asStateFlow()
@@ -334,6 +337,9 @@ constructor(
                         finalException: Exception?,
                     ) {
                         val id = download.request.id
+                        val owner = download.ownership()
+                        val previous = downloads.value[id]?.ownership()
+                        if (previous != null && !owner.supersedes(previous)) return
                         if (download.state != Download.STATE_REMOVING) pendingDownloadRequests.remove(id)
                         downloads.update { it + (id to download) }
                         val causes = generateSequence<Throwable>(finalException) { it.cause }
@@ -368,6 +374,7 @@ constructor(
                                         moduleDownloads.remove(id)
                                         failedProviders.remove(id)
                                         selections.remove(id)
+                                        return@withLock available
                                     }
                                     Download.STATE_FAILED -> {
                                         database.updateDownloadedInfo(id, false, null)
@@ -382,7 +389,7 @@ constructor(
                                     Download.STATE_REMOVING,
                                     Download.STATE_RESTARTING -> database.updateDownloadedInfo(id, false, null)
                                 }
-                                download.state == Download.STATE_COMPLETED
+                                false
                             }
                             if (completed) saveLyrics(id)
                         }
@@ -390,6 +397,8 @@ constructor(
 
                     override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
                         val id = download.request.id
+                        val previous = downloads.value[id]
+                        if (previous != null && !previous.ownership().isSameAttempt(download.ownership())) return
                         pendingDownloadRequests.remove(id)
                         downloads.update { it - id }
                         unavailableLossless.update { it - id }
@@ -729,7 +738,12 @@ constructor(
         val length = download.contentLength.takeIf { it > 0 }
             ?: ContentMetadata.getContentLength(downloadCache.getContentMetadata(cacheKey)).takeIf { it > 0 }
             ?: download.bytesDownloaded
-        return length > 0 && downloadCache.isCached(cacheKey, 0, length)
+        if (length <= 0 || !downloadCache.isCached(cacheKey, 0, length)) return false
+        return hasReadableDownloadCoverage(length, downloadCache.getCachedSpans(cacheKey).asSequence().map { span ->
+            val file = span.file
+            val readableLength = if (file?.isFile == true && file.canRead()) minOf(span.length, file.length()) else 0L
+            span.position to readableLength
+        })
     }
 
     internal fun needsPlaylistRepair(download: Download?): Boolean = when (download?.state) {

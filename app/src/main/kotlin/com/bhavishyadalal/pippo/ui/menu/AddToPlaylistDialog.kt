@@ -54,6 +54,8 @@ import com.bhavishyadalal.pippo.ui.component.SheetLabel
 import com.bhavishyadalal.pippo.ui.component.SheetPillButton
 import com.bhavishyadalal.pippo.ui.component.SheetSearchField
 import com.bhavishyadalal.pippo.viewmodels.PlaylistsViewModel
+import com.bhavishyadalal.pippo.importer.PlaylistAddedHere
+import com.bhavishyadalal.pippo.utils.PlaylistMutationGate
 import com.music.innertube.YouTube
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
@@ -127,25 +129,33 @@ internal suspend fun addToPlaylistKeepingSync(
         announceAddedToPlaylist(database, playlist, ids, context, addedOccurrences)
         return
     }
-    val added = database.addSongsToPlaylistTop(playlist, ids)
-    com.bhavishyadalal.pippo.importer.PlaylistAddedHere.add(context, playlist.id, added.map { it.first })
-    announceAddedToPlaylist(database, playlist, ids, context, emptyList())
-    for ((songId, mappingId) in added) {
-        val remoteId = try {
-            com.bhavishyadalal.pippo.utils.addRemotePlaylistOccurrence(browseId, songId)
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            continue
-        }
-        var acknowledged = false
+    PlaylistMutationGate.run(playlist.id) {
+        var added = emptyList<Pair<String, Long>>()
         database.withTransaction {
-            if (playlistEntity(playlist.id)?.browseId == browseId) {
-                acknowledged = bindPlaylistOccurrence(playlist.id, mappingId, remoteId) > 0
-            }
+            if (playlistEntity(playlist.id)?.browseId != browseId) return@withTransaction
+            added = addSongsToPlaylistTop(playlist, ids)
+            PlaylistAddedHere.record(context, playlist.id, added.map { it.second })
         }
-        if (acknowledged) {
-            com.bhavishyadalal.pippo.importer.PlaylistAddedHere.acknowledge(context, playlist.id, songId)
+        if (added.isEmpty()) return@run
+        announceAddedToPlaylist(database, playlist, ids, context, emptyList())
+        for ((songId, mappingId) in added) {
+            val remoteId = try {
+                com.bhavishyadalal.pippo.utils.addRemotePlaylistOccurrence(browseId, songId)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                com.bhavishyadalal.pippo.ui.component.TopToaster.show(
+                    text = context.getString(R.string.playlist_sync_deferred),
+                )
+                continue
+            }
+            var acknowledged = false
+            database.withTransaction {
+                if (playlistEntity(playlist.id)?.browseId == browseId) {
+                    acknowledged = bindPlaylistOccurrence(playlist.id, mappingId, remoteId) > 0
+                }
+            }
+            if (acknowledged) PlaylistAddedHere.acknowledge(context, playlist.id, mappingId.toInt())
         }
     }
 }

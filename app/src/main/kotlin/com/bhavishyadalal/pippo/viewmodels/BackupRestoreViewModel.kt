@@ -7,8 +7,10 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.bhavishyadalal.pippo.utils.dataStore
 import com.bhavishyadalal.pippo.importer.transfer.TransferRestore
 import com.bhavishyadalal.pippo.importer.transfer.snapshotDatabase
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,7 +61,8 @@ class BackupRestoreViewModel @Inject constructor(
                         snapshotDatabase(File(requireNotNull(live.path)), snapshot, live::beginTransaction, live::endTransaction)
                         val stream = requireNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "Couldn't open backup destination" }
                         stream.buffered().zipOutputStream().use { zip ->
-                            val settings = File(app.filesDir, "datastore/$SETTINGS_FILENAME")
+                            app.dataStore.data.first()
+                            val settings = File(app.filesDir, "datastore/ordinary_settings_backup.preferences_pb")
                             if (settings.isFile) {
                                 zip.putNextEntry(ZipEntry(SETTINGS_FILENAME))
                                 settings.inputStream().use { it.copyTo(zip) }

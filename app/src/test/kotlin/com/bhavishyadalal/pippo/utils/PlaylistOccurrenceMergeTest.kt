@@ -47,4 +47,14 @@ class PlaylistOccurrenceMergeTest {
         assertEquals(listOf(20, 10, 0), merge(local, "A" to null, "A" to null, "A" to null).map { it.id })
         assertEquals(emptyList<PlaylistSongMap>(), merge(local, seen = setOf("A")))
     }
+    @Test
+    fun mappingOwnedPendingAdditionsDoNotExpireOrConsumeAnotherCopy() {
+        val local = (1..310).map { row(it, "A", null, it) } + row(311, "A", null, 311)
+        val result = mergePlaylistOccurrences(
+            "playlist", local, listOf(RemotePlaylistOccurrence("A", "remote")), emptyList(), null,
+            pendingMappingIds = (1..310).toSet(),
+        )
+        assertEquals((1..311).toList(), result.map { it.id })
+        assertEquals("remote", result.last().setVideoId)
+    }
 }

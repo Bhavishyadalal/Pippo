@@ -18,6 +18,7 @@ internal data class DownloadRequestPolicy(
     val quality: DownloadQuality,
     val providerId: String?,
     val folder: String?,
+    val attemptId: String?,
 )
 
 private const val Prefix = "\u0000pippo-download-v1\u0000"
@@ -26,6 +27,7 @@ private const val Prefix = "\u0000pippo-download-v1\u0000"
 internal fun newSongDownload(context: Context, songId: String, title: String): DownloadRequest {
     val prefs = PreferencesCache.current(context.dataStore)
     val data = JSONObject()
+        .put("attempt", java.util.UUID.randomUUID().toString())
         .put("title", title)
         .put("quality", prefs[DownloadQualityKey].toEnum(DownloadQuality.HIGH).name)
         .put("provider", prefs[DownloadProviderKey].orEmpty())
@@ -46,6 +48,7 @@ internal fun ByteArray.downloadPolicy(): DownloadRequestPolicy? {
             DownloadQuality.valueOf(data.getString("quality")),
             data.getString("provider").takeIf(String::isNotBlank),
             data.getString("folder").takeIf(String::isNotBlank),
+            data.optString("attempt").takeIf(String::isNotBlank),
         )
     }.getOrNull()
 }

@@ -287,10 +287,10 @@ class DiscordAuth @Inject constructor(
 
     private suspend fun signOutHere(expectedAccess: String? = null, expectedRefresh: String? = null) {
         if (expectedAccess == null) {
-            context.dataStore.editRemovingSecrets(DiscordAccessTokenKey, DiscordRefreshTokenKey) {
+            context.dataStore.editRemovingSecrets(
+                DiscordAccessTokenKey, DiscordRefreshTokenKey, DiscordLoginStateKey, DiscordLoginVerifierKey,
+            ) {
                 clearTokens(it)
-                it.remove(DiscordLoginStateKey)
-                it.remove(DiscordLoginVerifierKey)
             }
         } else {
             context.dataStore.edit {

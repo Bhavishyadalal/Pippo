@@ -1001,51 +1001,61 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    private val syncingPlaylists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal enum class PlaylistSyncResult { Applied, Deferred, Superseded, Failed }
 
-    private suspend fun executeSyncPlaylist(browseId: String, playlistId: String) = withContext(Dispatchers.IO) {
-        if (!syncingPlaylists.add(playlistId)) return@withContext
+    internal suspend fun executeSyncPlaylist(browseId: String, playlistId: String): PlaylistSyncResult =
+        withContext(Dispatchers.IO) {
+            PlaylistMutationGate.run(playlistId, wait = false) {
+                reconcilePlaylist(browseId, playlistId)
+            } ?: PlaylistSyncResult.Deferred
+        }
+
+    private suspend fun reconcilePlaylist(browseId: String, playlistId: String): PlaylistSyncResult =
         try {
-            var before: List<PlaylistSongMap>? = null
-            database.withTransaction {
-                if (playlistEntity(playlistId)?.browseId == browseId) {
-                    before = playlistSongMaps(playlistId, Int.MIN_VALUE)
-                }
-            }
-            val original = before ?: return@withContext
-            val page = withRetry { YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow() }.getOrThrow()
-            val songs = page.songs.map(SongItem::toMediaMetadata)
-            val remote = songs.map { RemotePlaylistOccurrence(it.id, it.setVideoId) }
-            var committed = false
-            database.withTransaction {
-                if (playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
-                val local = playlistSongMaps(playlistId, Int.MIN_VALUE)
-                // Defer reconciliation if a user edit arrived during this remote snapshot.
-                if (local != original) return@withTransaction
-                val seen = PlaylistAddedHere.remoteSeen(context, playlistId)
-                val rows = mergePlaylistOccurrences(
-                    playlistId, local, remote, PlaylistAddedHere.added(context, playlistId), seen,
-                )
-                val keptIds = rows.mapNotNull { it.id.takeIf { id -> id != 0 } }.toHashSet()
-                local.filterNot { it.id in keptIds }.map { it.id.toLong() }.chunked(900)
-                    .forEach { removePlaylistOccurrences(playlistId, it) }
-                if (rows.any { it.id == 0 }) songs.distinctBy { it.id }.forEach { song ->
-                    if (getSongByIdBlocking(song.id) == null) insert(song)
-                }
-                val previousRows = local.associateBy { it.id }
-                rows.forEach { row ->
-                    if (row.id == 0) insert(row) else if (previousRows[row.id] != row) update(row)
-                }
-                committed = true
-            }
-            if (committed) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
+            reconcilePlaylistSnapshot(browseId, playlistId)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             Timber.e(error, "Playlist synchronization did not complete")
-        } finally {
-            syncingPlaylists.remove(playlistId)
+            PlaylistSyncResult.Failed
         }
+
+    private suspend fun reconcilePlaylistSnapshot(browseId: String, playlistId: String): PlaylistSyncResult {
+        var before: List<PlaylistSongMap>? = null
+        database.withTransaction {
+            if (playlistEntity(playlistId)?.browseId == browseId) {
+                before = playlistSongMaps(playlistId, Int.MIN_VALUE)
+            }
+        }
+        val original = before ?: return PlaylistSyncResult.Superseded
+        val page = withRetry { YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow() }.getOrThrow()
+        val songs = page.songs.map(SongItem::toMediaMetadata)
+        val remote = songs.map { RemotePlaylistOccurrence(it.id, it.setVideoId) }
+        var committed = false
+        database.withTransaction {
+            if (playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
+            val local = playlistSongMaps(playlistId, Int.MIN_VALUE)
+            // Defer reconciliation if a user edit arrived during this remote snapshot.
+            if (local != original) return@withTransaction
+            val seen = PlaylistAddedHere.remoteSeen(context, playlistId)
+            val rows = mergePlaylistOccurrences(
+                playlistId, local, remote, PlaylistAddedHere.added(context, playlistId), seen,
+                PlaylistAddedHere.mappingIds(context, playlistId),
+            )
+            val keptIds = rows.mapNotNull { it.id.takeIf { id -> id != 0 } }.toHashSet()
+            local.filterNot { it.id in keptIds }.map { it.id.toLong() }.chunked(900)
+                .forEach { removePlaylistOccurrences(playlistId, it) }
+            if (rows.any { it.id == 0 }) songs.distinctBy { it.id }.forEach { song ->
+                if (getSongByIdBlocking(song.id) == null) insert(song)
+            }
+            val previousRows = local.associateBy { it.id }
+            rows.forEach { row ->
+                if (row.id == 0) insert(row) else if (previousRows[row.id] != row) update(row)
+            }
+            committed = true
+        }
+        if (committed) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
+        return if (committed) PlaylistSyncResult.Applied else PlaylistSyncResult.Superseded
     }
 
     private suspend fun executeCleanupDuplicatePlaylists() = withContext(Dispatchers.IO) {
