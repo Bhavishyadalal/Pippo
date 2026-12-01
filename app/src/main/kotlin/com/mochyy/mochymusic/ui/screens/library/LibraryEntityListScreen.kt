@@ -184,7 +184,7 @@ fun <T> LibraryEntityListScreen(
 
         if (!readLoading && sectionIndex.isNotEmpty()) {
             LibraryIndexRail(
-                sections = sections.map { it.first },
+                sections = sections.orEmpty().map { it.first },
                 onSectionSelected = { key ->
                     sectionIndex[key]?.let { index ->
                         scrollJob?.cancel()
