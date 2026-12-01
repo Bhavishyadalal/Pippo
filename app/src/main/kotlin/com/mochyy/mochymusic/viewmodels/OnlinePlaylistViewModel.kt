@@ -30,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -43,9 +44,14 @@ class OnlinePlaylistViewModel @Inject constructor(
     val playlistId = savedStateHandle.get<String>("playlistId")!!
 
     val playlist = MutableStateFlow<PlaylistItem?>(null)
-    private val rawSongs = MutableStateFlow<List<SongItem>>(emptyList())
-    val playlistSongs = combine(rawSongs, context.dataStore.data) { songs, settings ->
-        songs.filterVideoSongs(settings[HideVideoSongsKey] ?: false)
+    internal data class PlaybackPage(
+        val songs: List<SongItem>,
+        val continuation: String?,
+        val consumed: Set<String> = emptySet(),
+    )
+    private val page = MutableStateFlow(PlaybackPage(emptyList(), null))
+    val playlistSongs = combine(page, context.dataStore.data) { snapshot, settings ->
+        snapshot.songs.filterVideoSongs(settings[HideVideoSongsKey] ?: false)
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val relatedItems = MutableStateFlow<List<YTItem>>(emptyList())
 
@@ -68,6 +74,7 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     private var generation = 0
     private var loadJob: Job? = null
+    private var completeJob: Job? = null
     private val visited = mutableSetOf<String>()
     private val songIds = mutableSetOf<String>()
     private var incomplete = false
@@ -81,6 +88,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     fun retry() {
         val owner = ++generation
         loadJob?.cancel()
+        completeJob?.cancel()
         _isLoading.value = true
         _isLoadingMore.value = false
         _error.value = null
@@ -91,17 +99,16 @@ class OnlinePlaylistViewModel @Inject constructor(
         incomplete = false
         noProgress = 0
         loadingAll = false
-        rawSongs.value = emptyList()
+        page.value = PlaybackPage(emptyList(), null)
         playlist.value = null
         relatedItems.value = emptyList()
         loadJob = viewModelScope.launch {
             try {
-                val page = withContext(Dispatchers.IO) { YouTube.playlist(playlistId).getOrThrow() }
+                val result = withContext(Dispatchers.IO) { YouTube.playlist(playlistId).getOrThrow() }
                 if (owner != generation) return@launch
-                playlist.value = page.playlist
-                rawSongs.value = page.songs.filter { songIds.add(it.id) }
-                relatedItems.value = page.related.orEmpty()
-                _nextPage.value = page.songsContinuation
+                playlist.value = result.playlist
+                relatedItems.value = result.related.orEmpty()
+                publishPage(result.songs.filter { songIds.add(it.id) }, result.songsContinuation)
                 _isLoading.value = false
                 if (!OfflineMode.isOn && !DataSaver.isActive(context)) loadPages(owner, 2)
             } catch (error: CancellationException) {
@@ -117,11 +124,18 @@ class OnlinePlaylistViewModel @Inject constructor(
         }
     }
 
-    fun playbackSongs(): List<SongItem> =
-        rawSongs.value.filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
+    internal fun playbackPage(): PlaybackPage {
+        val snapshot = page.value
+        return snapshot.copy(songs = snapshot.songs.filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false)))
+    }
+
+    private fun publishPage(songs: List<SongItem>, next: String?) {
+        page.value = PlaybackPage(songs, next, visited.toSet())
+        _nextPage.value = next
+    }
 
     fun loadMoreSongs() {
-        if (loadJob?.isActive == true || _nextPage.value == null) return
+        if (loadJob?.isActive == true || loadingAll || _nextPage.value == null) return
         val owner = generation
         loadJob = viewModelScope.launch { loadPages(owner, 1) }
     }
@@ -131,15 +145,24 @@ class OnlinePlaylistViewModel @Inject constructor(
         loadingAll = true
         val owner = generation
         val previous = loadJob
-        loadJob = viewModelScope.launch {
+        completeJob = viewModelScope.launch {
             try {
                 previous?.join()
                 if (owner != generation || playlist.value == null) return@launch
                 if (_nextPage.value != null) loadPages(owner, 100)
                 if (owner == generation && _nextPage.value == null && !incomplete) {
-                    onReady(rawSongs.value.filterVideoSongs(context.dataStore.data.first()[HideVideoSongsKey] ?: false))
+                    val hideVideos = context.dataStore.data.first()[HideVideoSongsKey] ?: false
+                    currentCoroutineContext().ensureActive()
+                    if (owner == generation) onReady(page.value.songs.filterVideoSongs(hideVideos))
                 } else if (owner == generation) {
                     _pageError.value = true
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (owner == generation) {
+                    _pageError.value = true
+                    reportException(error)
                 }
             } finally {
                 if (owner == generation) loadingAll = false
@@ -156,25 +179,25 @@ class OnlinePlaylistViewModel @Inject constructor(
                 val token = _nextPage.value ?: return
                 if (token in visited) {
                     incomplete = true
-                    _nextPage.value = null
+                    publishPage(page.value.songs, null)
                     _pageError.value = true
                     return
                 }
-                val page = withContext(Dispatchers.IO) { YouTube.playlistContinuation(token).getOrThrow() }
+                val result = withContext(Dispatchers.IO) { YouTube.playlistContinuation(token).getOrThrow() }
                 currentCoroutineContext().ensureActive()
                 if (owner != generation) return
                 visited.add(token)
-                val added = page.songs.filter { songIds.add(it.id) }
-                if (added.isNotEmpty()) rawSongs.value += added
+                val added = result.songs.filter { songIds.add(it.id) }
+                val songs = if (added.isEmpty()) page.value.songs else page.value.songs + added
                 noProgress = if (added.isEmpty()) noProgress + 1 else 0
-                val next = page.continuation
+                val next = result.continuation
                 if (next != null && (next in visited || noProgress >= 2)) {
                     incomplete = true
-                    _nextPage.value = null
+                    publishPage(songs, null)
                     _pageError.value = true
                     return
                 }
-                _nextPage.value = next
+                publishPage(songs, next)
             }
         } catch (error: CancellationException) {
             throw error
