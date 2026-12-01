@@ -148,7 +148,12 @@ fun LibraryHomeScreen(
                     onSelect = { tab = it },
                     modifier = Modifier.padding(horizontal = SearchHorizontalPadding),
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            if (tab.shelf != null && shelfData == null) {
+                item(key = "shelf_loading") { LibraryLoadingState() }
+                return@LibraryScaffold
             }
 
             if (query.text.isNotBlank()) {
@@ -192,6 +197,7 @@ fun LibraryHomeScreen(
                         } else {
                             null
                         },
+                        onAddMusic = openImportSheet,
                         onOpen = { item -> openLibraryItem(item, navController, playerConnection, songs) },
                         onUnpin = viewModel::unpin,
                         navController = navController,
@@ -287,6 +293,7 @@ private fun LazyListScope.libraryAllTab(
     playlistCovers: List<String?>,
     likedSongs: List<Song>,
     importBanner: (@Composable () -> Unit)?,
+    onAddMusic: () -> Unit,
     onOpen: (YTItem) -> Unit,
     onUnpin: (String) -> Unit,
     navController: NavController,
@@ -301,8 +308,15 @@ private fun LazyListScope.libraryAllTab(
     }
 
     // A completely empty library gets one honest message instead of four zero-count cards.
-    if (songs.isEmpty() && albums == 0 && artists == 0 && playlists == 0 && pinnedItems.isEmpty()) {
-        item(key = "empty") { LibraryEmptyState(text = stringResource(R.string.library_empty_import)) }
+    if (songs.isEmpty() && albums == 0 && artists == 0 && playlists == 0 && pinnedItems.isEmpty() && likedSongs.isEmpty()) {
+        item(key = "empty") {
+            LibraryEmptyState(
+                title = stringResource(R.string.pippo_library_empty_title),
+                text = stringResource(R.string.pippo_library_empty_detail),
+                actionLabel = stringResource(R.string.lib_picker_add_music),
+                onAction = onAddMusic,
+            )
+        }
         return
     }
 
