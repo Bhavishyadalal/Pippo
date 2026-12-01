@@ -138,6 +138,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
         title = LabTitle(stringResource(R.string.aq_title_first), stringResource(R.string.aq_title_second), firstSize = 40.sp, secondSize = 64.sp),
         onBack = { navController.navigateUp() },
         subtitle = subtitle,
+        reservePlayerSpace = true,
     ) {
         LabSheetTitle(stringResource(R.string.quality_streaming_order))
         if (shownOrder.size > 1) {
@@ -173,6 +174,54 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
             onReorder = modules::setVisibleOrder,
         )
         Footnote(stringResource(R.string.quality_provider_automatic_footnote))
+
+        Spacer(Modifier.height(24.dp))
+        LabSheetTitle(stringResource(R.string.quality_download_order))
+        if (downloadProvider.isNotEmpty()) {
+            Footnote(stringResource(R.string.quality_download_order_pinned, modules.nameOf(downloadProvider)))
+            LabTextAction(stringResource(R.string.download_settings_use_automatic), R.drawable.refresh) {
+                setDownloadProvider("")
+            }
+        }
+        if (shownDownloadOrder.size > 1) {
+            Footnote(stringResource(R.string.quality_download_order_drag_hint), Modifier.padding(bottom = 10.dp))
+        }
+        val incompatibleQuality = stringResource(R.string.quality_download_order_youtube_skipped)
+        val youTubeForDownloads = stringResource(R.string.quality_download_order_youtube)
+        ProviderOrder(
+            order = shownDownloadOrder,
+            name = modules::nameOf,
+            logo = ::providerLogo,
+            usable = { id ->
+                SourceModules.supportsDownloadQuality(id, downloadQuality ?: DownloadQuality.HIGH) &&
+                    (id == SourceModules.YouTubeId || usable(id))
+            },
+            status = { id ->
+                when {
+                    !SourceModules.supportsDownloadQuality(id, downloadQuality ?: DownloadQuality.HIGH) -> incompatibleQuality
+                    id == SourceModules.YouTubeId -> youTubeForDownloads
+                    else -> shownModules.firstOrNull { it.id == id }?.let(moduleStatus) ?: statusNotInstalled
+                }
+            },
+            // youtube is always there for downloads, so only a module's row has somewhere to go
+            onTap = { id ->
+                if (id != SourceModules.YouTubeId) navController.navigate(com.bhavishyadalal.pippo.ui.screens.settings.modules.moduleRoute(id))
+            },
+            onReorder = {},
+            onCommit = modules::setVisibleDownloadOrder,
+            showMoveMenuOnTap = true,
+        )
+        Footnote(stringResource(R.string.quality_download_order_footnote))
+
+        Spacer(Modifier.height(24.dp))
+        LabSheetTitle(stringResource(R.string.aq_section_download))
+        LabGroup {
+            DownloadQualityChoices(downloadQuality, modules::setDownloadQuality, allowGrid = false)
+        }
+        Footnote(stringResource(R.string.download_settings_quality_note))
+        LabTextAction(stringResource(R.string.download_settings_title), R.drawable.download) {
+            navController.navigate(com.bhavishyadalal.pippo.ui.screens.settings.storage.DownloadSettingsRoute)
+        }
 
         Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.aq_streaming_quality))
@@ -214,54 +263,6 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
                 }
             }
         }
-
-        Spacer(Modifier.height(24.dp))
-        LabSheetTitle(stringResource(R.string.aq_section_download))
-        LabGroup {
-            DownloadQualityChoices(downloadQuality, modules::setDownloadQuality, allowGrid = false)
-        }
-        Footnote(stringResource(R.string.download_settings_quality_note))
-        LabTextAction(stringResource(R.string.download_settings_title), R.drawable.download) {
-            navController.navigate(com.bhavishyadalal.pippo.ui.screens.settings.storage.DownloadSettingsRoute)
-        }
-
-        Spacer(Modifier.height(24.dp))
-        LabSheetTitle(stringResource(R.string.quality_download_order))
-        if (downloadProvider.isNotEmpty()) {
-            Footnote(stringResource(R.string.quality_download_order_pinned, modules.nameOf(downloadProvider)))
-            LabTextAction(stringResource(R.string.download_settings_use_automatic), R.drawable.refresh) {
-                setDownloadProvider("")
-            }
-        }
-        if (shownDownloadOrder.size > 1) {
-            Footnote(stringResource(R.string.quality_download_order_drag_hint), Modifier.padding(bottom = 10.dp))
-        }
-        val incompatibleQuality = stringResource(R.string.quality_download_order_youtube_skipped)
-        val youTubeForDownloads = stringResource(R.string.quality_download_order_youtube)
-        ProviderOrder(
-            order = shownDownloadOrder,
-            name = modules::nameOf,
-            logo = ::providerLogo,
-            usable = { id ->
-                SourceModules.supportsDownloadQuality(id, downloadQuality ?: DownloadQuality.HIGH) &&
-                    (id == SourceModules.YouTubeId || usable(id))
-            },
-            status = { id ->
-                when {
-                    !SourceModules.supportsDownloadQuality(id, downloadQuality ?: DownloadQuality.HIGH) -> incompatibleQuality
-                    id == SourceModules.YouTubeId -> youTubeForDownloads
-                    else -> shownModules.firstOrNull { it.id == id }?.let(moduleStatus) ?: statusNotInstalled
-                }
-            },
-            // youtube is always there for downloads, so only a module's row has somewhere to go
-            onTap = { id ->
-                if (id != SourceModules.YouTubeId) navController.navigate(com.bhavishyadalal.pippo.ui.screens.settings.modules.moduleRoute(id))
-            },
-            onReorder = {},
-            onCommit = modules::setVisibleDownloadOrder,
-            showMoveMenuOnTap = true,
-        )
-        Footnote(stringResource(R.string.quality_download_order_footnote))
     }
 }
 

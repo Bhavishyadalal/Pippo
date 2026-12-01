@@ -10,9 +10,8 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,8 +39,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -290,67 +289,28 @@ internal fun ReorderableRows(
                                     }
                                 }
 
-                                if (showMoveMenuOnTap) {
-                                    // One recognizer owns both tap and hold-and-drag. Use Compose's
-                                    // standard long-press/drag primitives, leaving pre-hold scrolling
-                                    // to the parent. No separate clickable pointer handler.
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = true)
-                                        if (dragging != null || saveToken != null) return@awaitEachGesture
-                                        val initial = coordinates?.takeIf { it.isAttached }?.localToRoot(down.position)
-                                            ?: return@awaitEachGesture
-                                        val held = awaitLongPressOrCancellation(down.id)
-                                        if (held == null) {
-                                            val up = currentEvent.changes.singleOrNull()
-                                            if (up != null && up.id == down.id && up.changedToUp()) {
-                                                val root = coordinates?.takeIf { it.isAttached }?.localToRoot(up.position)
-                                                if (root != null && (root - initial).getDistance() <= viewConfiguration.touchSlop &&
-                                                    up.position.x >= 0f && up.position.x <= size.width.toFloat() &&
-                                                    up.position.y >= 0f && up.position.y <= size.height.toFloat() &&
-                                                    dragging == null && saveToken == null
-                                                ) {
-                                                    up.consume()
-                                                    showMoveMenu = true
-                                                }
-                                            }
-                                            return@awaitEachGesture
-                                        }
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { position ->
                                         start()
-                                        if (dragging != id) return@awaitEachGesture
-                                        trackFinger(held.position)
-                                        try {
-                                            val completed = drag(held.id) { change ->
-                                                val handle = coordinates?.takeIf { it.isAttached }
-                                                if (handle != null && dragging == id) {
-                                                    // Transform both samples using the same layout.
-                                                    // Auto-scroll already accounts for content movement.
-                                                    val root = handle.localToRoot(change.position)
-                                                    val previous = handle.localToRoot(change.previousPosition)
-                                                    fingerY = root.y
-                                                    if (root.y.isFinite() && previous.y.isFinite()) movePreview(root.y - previous.y)
-                                                }
-                                                change.consume()
-                                            }
-                                            if (completed) currentEvent.changes.forEach { if (it.changedToUp()) it.consume() }
-                                            finish(commitDrop = completed)
-                                        } finally {
-                                            finish(commitDrop = false)
-                                        }
-                                    }
-                                } else {
-                                    // Preserve the existing streaming and module-list gesture.
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { start() },
-                                        onDragEnd = { finish(commitDrop = true) },
-                                        onDragCancel = { finish(commitDrop = false) },
-                                        onDrag = { change, amount ->
-                                            if (dragging == id) {
-                                                change.consume()
+                                        if (dragging == id) trackFinger(position)
+                                    },
+                                    onDragEnd = { finish(commitDrop = true) },
+                                    onDragCancel = { finish(commitDrop = false) },
+                                    onDrag = { change, amount ->
+                                        if (dragging == id) {
+                                            change.consume()
+                                            val handle = coordinates?.takeIf { showMoveMenuOnTap && it.isAttached }
+                                            if (handle != null) {
+                                                val current = handle.localToRoot(change.position).y
+                                                val previous = handle.localToRoot(change.previousPosition).y
+                                                fingerY = current
+                                                if (current.isFinite() && previous.isFinite()) movePreview(current - previous)
+                                            } else {
                                                 movePreview(amount.y)
                                             }
-                                        },
-                                    )
-                                }
+                                        }
+                                    },
+                                )
                             },
                         )
                     }
@@ -389,6 +349,22 @@ private fun RowReorderHandle(
             .indication(interaction, RemoteFocus)
             .focusable(interactionSource = interaction)
         else Modifier
+        val activate by rememberUpdatedState(onTap)
+        val touchTap = if (onTap != null) Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                // Observe taps after the scroll and long-press handlers. Leave the down
+                // unconsumed so neither handler loses its chance to claim the gesture.
+                val down = awaitFirstDown(pass = PointerEventPass.Final)
+                val up = waitForUpOrCancellation(PointerEventPass.Final) ?: return@awaitEachGesture
+                if (up.id == down.id &&
+                    up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
+                    (up.position - down.position).getDistance() <= viewConfiguration.touchSlop &&
+                    up.position.x in 0f..size.width.toFloat() && up.position.y in 0f..size.height.toFloat()
+                ) {
+                    activate?.invoke()
+                }
+            }
+        } else Modifier
         Canvas(
             Modifier.size(48.dp)
                 .semantics {
@@ -396,7 +372,8 @@ private fun RowReorderHandle(
                     customActions = actions
                 }
                 .then(drag)
-                .then(tap),
+                .then(tap)
+                .then(touchTap),
         ) {
             val half = 11.dp.toPx()
             val gap = 4.dp.toPx()
