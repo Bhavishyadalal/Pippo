@@ -102,9 +102,10 @@ import com.mochyy.mochymusic.constants.PlaylistSortType
 import com.mochyy.mochymusic.constants.ProfilePicUriKey
 import com.mochyy.mochymusic.db.entities.PlaylistEvent
 import com.mochyy.mochymusic.db.entities.PlaylistSongMap
+import com.mochyy.mochymusic.utils.PlaylistMutationGate
+import com.mochyy.mochymusic.utils.SyncUtils.PlaylistSyncResult
 import com.mochyy.mochymusic.extensions.move
 import com.mochyy.mochymusic.extensions.toMediaItem
-import com.mochyy.mochymusic.models.toMediaMetadata
 import com.mochyy.mochymusic.playback.ExoDownloadService
 import com.mochyy.mochymusic.playback.queues.ListQueue
 import com.mochyy.mochymusic.ui.component.HomeCardHighlight
@@ -145,15 +146,11 @@ import com.mochyy.mochymusic.utils.rememberEnumPreference
 import com.mochyy.mochymusic.utils.rememberPreference
 import com.mochyy.mochymusic.viewmodels.LocalPlaylistViewModel
 import com.music.innertube.YouTube
-import com.music.innertube.models.SongItem
-import com.music.innertube.utils.completed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -229,7 +226,6 @@ fun LocalPlaylistScreen(
     var downloadState by remember { mutableIntStateOf(Download.STATE_STOPPED) }
 
     var syncJob by remember { mutableStateOf<Job?>(null) }
-    val changes = remember { Mutex() }
     val editable: Boolean = playlist?.playlist?.isEditable == true
     // unlocking from the menu turns the rows into drag handles; the bar's tick locks them again
     val isEditingOrder = sortType == PlaylistSongSortType.CUSTOM && !locked && !isSearching && editable && !inSelectMode
@@ -326,13 +322,13 @@ fun LocalPlaylistScreen(
                 TextButton(
                     onClick = {
                         showDeletePlaylistDialog = false
-                        database.query {
-                            playlist?.let { delete(it.playlist) }
-                        }
-                        viewModel.viewModelScope.launch(Dispatchers.IO) {
-                            playlist?.playlist?.browseId?.let { YouTube.deletePlaylist(it) }
-                            // Its generated or picked cover is no use to anyone now.
-                            PlaylistCoverStore.deleteStale(context.applicationContext, viewModel.playlistId, null)
+                        val selected = playlist?.playlist ?: return@TextButton
+                        (context.applicationContext as com.mochyy.mochymusic.App).applicationScope.launch(Dispatchers.IO) {
+                            PlaylistMutationGate.run(selected.id) {
+                                database.withTransaction { delete(selected) }
+                                selected.browseId?.let { YouTube.deletePlaylist(it) }
+                                PlaylistCoverStore.deleteStale(context.applicationContext, selected.id, null)
+                            }
                         }
                         navController.popBackStack()
                     }
@@ -376,11 +372,11 @@ fun LocalPlaylistScreen(
 
         viewModel.viewModelScope.launch {
             try {
-                changes.withLock {
+                PlaylistMutationGate.run(viewModel.playlistId) {
                     var remoteMove: Triple<String, String, String?>? = null
                     database.withTransaction {
                         val browseId = this.playlist(viewModel.playlistId).first()?.playlist?.browseId
-                        val rows = playlistSongMaps(viewModel.playlistId, 0)
+                        val rows = playlistSongMaps(viewModel.playlistId, Int.MIN_VALUE)
                         val from = rows.indexOfFirst { it.id == pending.movedId }
                         val anchor = rows.indexOfFirst { it.id == pending.anchorId }
                         if (from < 0 || anchor < 0) return@withTransaction
@@ -457,37 +453,10 @@ fun LocalPlaylistScreen(
                         val browseId = currentPlaylist.playlist.browseId
                         if (browseId != null && !reorderableState.isAnyItemDragging && syncJob?.isActive != true) {
                             syncJob = coroutineScope.launch {
-                                val message = try {
-                                    changes.withLock {
-                                        val page = withContext(Dispatchers.IO) {
-                                            YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow()
-                                        }
-                                        val remoteSongs = page.songs.map(SongItem::toMediaMetadata)
-                                        val remoteIds = remoteSongs.mapTo(hashSetOf()) { it.id }
-                                        database.withTransaction {
-                                            val current = this.playlist(currentPlaylist.id).first()?.playlist
-                                            check(current?.browseId == browseId)
-                                            val kept = playlistSongMaps(currentPlaylist.id, 0)
-                                                .filter { it.setVideoId == null && it.songId !in remoteIds }
-                                            clearPlaylist(currentPlaylist.id)
-                                            kept.forEachIndexed { index, row -> insert(row.copy(position = index)) }
-                                            remoteSongs.forEachIndexed { index, song ->
-                                                insert(song)
-                                                insert(PlaylistSongMap(
-                                                    songId = song.id,
-                                                    playlistId = currentPlaylist.id,
-                                                    position = kept.size + index,
-                                                    setVideoId = song.setVideoId,
-                                                ))
-                                            }
-                                        }
-                                    }
-                                    R.string.playlist_synced
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    com.mochyy.mochymusic.utils.reportException(error)
-                                    R.string.playlist_sync_failed
+                                val message = when (viewModel.syncNow(browseId)) {
+                                    PlaylistSyncResult.Applied -> R.string.playlist_synced
+                                    PlaylistSyncResult.Deferred, PlaylistSyncResult.Superseded -> R.string.playlist_sync_deferred
+                                    PlaylistSyncResult.Failed -> R.string.playlist_sync_failed
                                 }
                                 snackbarHostState.showSnackbar(context.getString(message))
                             }
@@ -678,30 +647,32 @@ fun LocalPlaylistScreen(
                     if (!pendingRemovals.add(removed.map.id)) return
                     coroutineScope.launch {
                         try {
-                            val current = withContext(Dispatchers.IO) {
-                                database.playlistSongMaps(removed.map.playlistId, Int.MIN_VALUE)
-                                    .firstOrNull { it.id == removed.map.id }
-                            } ?: return@launch
-                            val browseId = withContext(Dispatchers.IO) {
-                                database.playlistEntity(current.playlistId)?.browseId
-                            }
-                            val remoteId = current.setVideoId
-                            if (browseId != null && remoteId != null) {
-                                withContext(Dispatchers.IO) {
-                                    val response = YouTube.removeFromPlaylist(browseId, current.songId, remoteId).getOrThrow()
-                                    check(response.status.value in 200..299)
+                            val (row, browseId, remoteId) = PlaylistMutationGate.run(removed.map.playlistId) {
+                                val current = withContext(Dispatchers.IO) {
+                                    database.playlistSongMaps(removed.map.playlistId, Int.MIN_VALUE)
+                                        .firstOrNull { it.id == removed.map.id }
+                                } ?: return@run null
+                                val browseId = withContext(Dispatchers.IO) {
+                                    database.playlistEntity(current.playlistId)?.browseId
                                 }
-                            }
-                            var removedMap: com.mochyy.mochymusic.db.entities.PlaylistSongMap? = null
-                            database.withTransaction {
-                                if (playlistEntity(current.playlistId)?.browseId != browseId) return@withTransaction
-                                val row = playlistSongMaps(current.playlistId, Int.MIN_VALUE).firstOrNull { it.id == current.id }
-                                    ?: return@withTransaction
-                                if (row.setVideoId != remoteId) return@withTransaction
-                                delete(row)
-                                removedMap = row
-                            }
-                            val row = removedMap ?: return@launch
+                                val remoteId = current.setVideoId
+                                if (browseId != null && remoteId != null) {
+                                    withContext(Dispatchers.IO) {
+                                        val response = YouTube.removeFromPlaylist(browseId, current.songId, remoteId).getOrThrow()
+                                        check(response.status.value in 200..299)
+                                    }
+                                }
+                                var removedMap: PlaylistSongMap? = null
+                                database.withTransaction {
+                                    if (playlistEntity(current.playlistId)?.browseId != browseId) return@withTransaction
+                                    val row = playlistSongMaps(current.playlistId, Int.MIN_VALUE).firstOrNull { it.id == current.id }
+                                        ?: return@withTransaction
+                                    if (row.setVideoId != remoteId) return@withTransaction
+                                    delete(row)
+                                    removedMap = row
+                                }
+                                removedMap?.let { Triple(it, browseId, remoteId) }
+                            } ?: return@launch
                             com.mochyy.mochymusic.ui.component.TopToaster.show(
                                 text = context.getString(
                                     R.string.playlist_removed_song_from,
@@ -714,23 +685,25 @@ fun LocalPlaylistScreen(
                                 onAction = {
                                     coroutineScope.launch {
                                         try {
-                                            val newRemoteId = if (browseId != null && remoteId != null) {
-                                                withContext(Dispatchers.IO) {
-                                                    check(database.playlistEntity(row.playlistId)?.browseId == browseId)
-                                                    com.mochyy.mochymusic.utils.addRemotePlaylistOccurrence(browseId, row.songId)
-                                                        .also { check(it != remoteId) }
-                                                }
-                                            } else null
-                                            database.withTransaction {
-                                                if (playlistEntity(row.playlistId)?.browseId != browseId) return@withTransaction
-                                                val entries = playlistSongMaps(row.playlistId, Int.MIN_VALUE)
-                                                if (newRemoteId != null && entries.any { it.setVideoId == newRemoteId }) return@withTransaction
-                                                if (newRemoteId != null) {
-                                                    // The remote service appends a restored occurrence.
-                                                    insert(row.copy(id = 0, setVideoId = newRemoteId, position = nextPlaylistPosition(row.playlistId)))
-                                                } else if (entries.none { it.id == row.id }) {
-                                                    insert(row.copy(position = Int.MAX_VALUE))
-                                                    move(row.playlistId, Int.MAX_VALUE, row.position)
+                                            PlaylistMutationGate.run(row.playlistId) {
+                                                val newRemoteId = if (browseId != null && remoteId != null) {
+                                                    withContext(Dispatchers.IO) {
+                                                        check(database.playlistEntity(row.playlistId)?.browseId == browseId)
+                                                        com.mochyy.mochymusic.utils.addRemotePlaylistOccurrence(browseId, row.songId)
+                                                            .also { check(it != remoteId) }
+                                                    }
+                                                } else null
+                                                database.withTransaction {
+                                                    if (playlistEntity(row.playlistId)?.browseId != browseId) return@withTransaction
+                                                    val entries = playlistSongMaps(row.playlistId, Int.MIN_VALUE)
+                                                    if (newRemoteId != null && entries.any { it.setVideoId == newRemoteId }) return@withTransaction
+                                                    if (newRemoteId != null) {
+                                                        // The remote service appends a restored occurrence.
+                                                        insert(row.copy(id = 0, setVideoId = newRemoteId, position = nextPlaylistPosition(row.playlistId)))
+                                                    } else if (entries.none { it.id == row.id }) {
+                                                        insert(row.copy(position = Int.MAX_VALUE))
+                                                        move(row.playlistId, Int.MAX_VALUE, row.position)
+                                                    }
                                                 }
                                             }
                                         } catch (error: kotlinx.coroutines.CancellationException) {

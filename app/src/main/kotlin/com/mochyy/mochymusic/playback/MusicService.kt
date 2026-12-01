@@ -543,8 +543,13 @@ class MusicService :
     }
 
     private var lastAudioRoute: AudioRouteIdentity? = null
-    private val bluetoothOutput = MutableStateFlow(false)
-    private var outputRouteKnown = false
+    private val outputRoute = MutableStateFlow(0L to (null as AudioRouteIdentity?))
+
+    private fun publishOutputRoute(route: AudioRouteIdentity?) {
+        outputRoute.update { (generation, current) ->
+            if (current == route) generation to current else (generation + 1) to route
+        }
+    }
     private val offloadFailed = MutableStateFlow(false)
     private var useAudioOffload = false
     private var lastPreferredRouteId: Int? = null
@@ -592,7 +597,8 @@ class MusicService :
             audioPass.onOutputRouteChanged()
         }
         if (route == null) {
-            outputRouteKnown = false
+            publishOutputRoute(null)
+            if (::player.isInitialized) setPlaybackOffload(false)
             if (!externalRouteWasMissing && previous?.external == true) {
                 externalRouteWasMissing = true
                 outputRouteGeneration++
@@ -607,13 +613,7 @@ class MusicService :
             (preferenceChanged && (previous?.external == true || route.external))
         externalRouteWasMissing = false
         lastAudioRoute = route
-        val wasUnknown = !outputRouteKnown
-        outputRouteKnown = true
-        val previousBluetooth = bluetoothOutput.value
-        bluetoothOutput.value = route.bluetooth
-        if (wasUnknown && previousBluetooth == route.bluetooth && ::player.isInitialized) {
-            setPlaybackOffload(useAudioOffload)
-        }
+        publishOutputRoute(route)
         if (changed) {
             outputRouteGeneration++
             outputMonitorJob?.cancel()
@@ -1526,11 +1526,11 @@ class MusicService :
             dataStore.data.map { it[AudioOffload] ?: false },
             dataStore.data.map { transitionModeOf(it) != CrossmixMode.OFF },
             audioLab.shapesSound,
-            bluetoothOutput,
+            outputRoute,
             offloadFailed,
-        ) { offloadPref, transitions, shapesSound, bluetooth, failed ->
-            shouldUseAudioOffload(offloadPref && !failed, transitions, shapesSound, bluetooth)
-        }.distinctUntilChanged()
+        ) { offloadPref, transitions, shapesSound, route, failed ->
+            shouldUseAudioOffloadForRoute(offloadPref && !failed, transitions, shapesSound, route.second)
+        }
             .collect(scope) { setPlaybackOffload(it) }
 
         // Discord needs the artist's picture (from the library) and the codec (from the decoder),
@@ -1694,8 +1694,9 @@ class MusicService :
     }
 
     private fun setPlaybackOffload(enabled: Boolean) {
-        useAudioOffload = enabled && !offloadFailed.value && !bluetoothOutput.value
-        if (!outputRouteKnown && useAudioOffload) return
+        val effective = enabled && !offloadFailed.value && outputRoute.value.second?.bluetooth == false
+        if (useAudioOffload == effective) return
+        useAudioOffload = effective
         (playerCrossmixProcessors.keys.filterIsInstance<ExoPlayer>() + listOf(player)).distinct()
             .forEach { it.setOffloadEnabled(useAudioOffload) }
     }
@@ -1834,7 +1835,7 @@ class MusicService :
         player.addAnalyticsListener(inspector)
         player.setPreferredAudioDevice(audioOutputs.preferredDevice())
 
-        player.setOffloadEnabled(outputRouteKnown && useAudioOffload && !bluetoothOutput.value && !offloadFailed.value)
+        player.setOffloadEnabled(useAudioOffload && outputRoute.value.second?.bluetooth == false && !offloadFailed.value)
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this))
         if (publish) _playerFlow.value = player
@@ -5185,7 +5186,7 @@ class MusicService :
                         SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
                         SonicAudioProcessor(),
                     ),
-                ).build(), audioOutputs, inspector), PassSink(audioPass), audioPass) { bluetoothOutput.value }.also { router = it }, crossmixProcessor, audioFx, replayGain, spectrum)
+                ).build(), audioOutputs, inspector), PassSink(audioPass), audioPass) { outputRoute.value.second?.bluetooth ?: lastAudioRoute?.bluetooth ?: false }.also { router = it }, crossmixProcessor, audioFx, replayGain, spectrum)
 
             // media3's own audio renderer, built the same way, that hands the router each song's file format before its decoder starts
             override fun buildAudioRenderers(

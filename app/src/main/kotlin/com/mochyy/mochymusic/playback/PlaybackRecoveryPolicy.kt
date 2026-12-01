@@ -29,3 +29,10 @@ internal fun needsOutputRecovery(stalled: Int, wrongRoute: Int, missing: Int): B
 /** Use PCM16 on unverified wireless routes and phone speakers; leave USB/wired policy intact. */
 internal fun permitsRouteFloat(phone: Boolean, bluetooth: Boolean, advertisesFloat: Boolean, known: Boolean): Boolean =
     known && !phone && (!bluetooth || advertisesFloat)
+
+internal fun shouldUseAudioOffloadForRoute(
+    enabled: Boolean,
+    transitions: Boolean,
+    effects: Boolean,
+    route: AudioRouteIdentity?,
+): Boolean = route != null && shouldUseAudioOffload(enabled, transitions, effects, route.bluetooth)
