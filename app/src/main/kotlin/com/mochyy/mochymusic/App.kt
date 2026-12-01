@@ -16,7 +16,6 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.svg.SvgDecoder
-import coil3.request.CachePolicy
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.music.innertube.YouTube
@@ -42,9 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectIndexed
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
@@ -347,21 +344,26 @@ class App : Application(), SingletonImageLoader.Factory {
         }
     }
 
+    @Volatile private var appImageLoader: ImageLoader? = null
+
     // the screen went to the background: covers decoded for it were the most the app held while music played on, so most of them go; the latest stay for coming back
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            SingletonImageLoader.get(this).memoryCache?.let { cache -> cache.trimToSize(cache.size / 4) }
+            appImageLoader?.memoryCache?.let { cache -> cache.trimToSize(cache.size / 4) }
         }
     }
 
+    @Inject
+    lateinit var downloadRequests: dagger.Lazy<com.mochyy.mochymusic.playback.DownloadUtil>
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = runBlocking {
-            dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
-        }
+        val imageNetwork = com.mochyy.mochymusic.utils.imageHttpClient()
         return ImageLoader.Builder(this).apply {
             components {
                 add(SvgDecoder.Factory())
+                add(coil3.network.okhttp.OkHttpNetworkFetcherFactory(imageNetwork))
+                add(com.mochyy.mochymusic.utils.ArtworkCacheSettings)
                 add(com.mochyy.mochymusic.utils.ImageRetry)
             }
             // covers ease in as they arrive; coil skips the fade for ones already in memory, so scrolling back never flickers
@@ -370,20 +372,18 @@ class App : Application(), SingletonImageLoader.Factory {
 
             memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.30)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
-            if (cacheSize == 0) {
-                diskCachePolicy(CachePolicy.DISABLED)
-            } else {
-                diskCache(
-                    DiskCache.Builder()
-                        .directory(cacheDir.resolve("coil"))
-                        .maxSizeBytes(cacheSize * 1024 * 1024L)
-                        .build()
-                )
+            diskCache {
+                val cacheSize = (com.mochyy.mochymusic.utils.PreferencesCache.loaded()?.get(MaxImageCacheSizeKey) ?: 512)
+                    .takeIf { it > 0 } ?: 512
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil"))
+                    .maxSizeBytes(cacheSize * 1024 * 1024L)
+                    .build()
             }
-        }.build()
+        }.build().also { appImageLoader = it }
     }
 
     companion object {
