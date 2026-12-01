@@ -36,8 +36,15 @@ internal fun LazyListScope.libraryCachedTab(
 ) {
     if (data.songs.isEmpty()) {
         item(key = "cached_empty") {
-            LibraryEmptyState(text = stringResource(R.string.lib_cached_empty))
+            LibraryEmptyState(
+                title = stringResource(R.string.pippo_library_cache_title),
+                text = stringResource(R.string.pippo_library_cache_detail),
+                icon = R.drawable.cached,
+                actionLabel = stringResource(R.string.lib_manage_cache_pill),
+                onAction = onManage,
+            )
         }
+        return
     } else {
         libraryShelfCards(data, navController, spaceAbove = 0.dp)
     }
@@ -47,8 +54,6 @@ internal fun LazyListScope.libraryCachedTab(
         Spacer(modifier = Modifier.height(12.dp))
         LibraryManagePill(text = stringResource(R.string.lib_manage_cache_pill), onClick = onManage)
     }
-
-    if (data.songs.isEmpty()) return
 
     item(key = "cached_songs_header") {
         Spacer(modifier = Modifier.height(24.dp))

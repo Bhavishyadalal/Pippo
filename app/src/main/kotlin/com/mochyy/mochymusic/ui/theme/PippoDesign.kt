@@ -3,6 +3,8 @@ package com.mochyy.mochymusic.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.Composable
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 
 /** Shared visual vocabulary. Artwork palettes and look-module rendering remain independent. */
@@ -25,6 +27,24 @@ object PippoColors {
     val Error = Color(0xFFFFB4AB)
 
     fun page(pureBlack: Boolean): Color = if (pureBlack) Color.Black else Background
+}
+
+/** Scoped navigation/filter chrome. Keep album artwork, status and non-AMOLED accents independent. */
+object PippoFilterColors {
+    val track: Color
+        @Composable get() = if (LocalPureBlack.current) MaterialTheme.colorScheme.surfaceContainerHigh else PippoColors.Surface
+    val border: Color
+        @Composable get() = if (LocalPureBlack.current) Color(0xFF252525) else PippoColors.Divider
+    val selected: Color
+        @Composable get() = if (LocalPureBlack.current) Color(0xFFF1F1F1) else PippoColors.Accent
+    val onSelected: Color
+        @Composable get() = if (LocalPureBlack.current) Color(0xFF101010) else PippoColors.OnAccent
+    val inactive: Color
+        @Composable get() = if (LocalPureBlack.current) Color(0xFFADADAD) else PippoColors.SecondaryText
+    val primary: Color
+        @Composable get() = if (LocalPureBlack.current) Color(0xFFF4F4F4) else PippoColors.Text
+    val secondary: Color
+        @Composable get() = if (LocalPureBlack.current) Color(0xFFA0A0A0) else PippoColors.SecondaryText
 }
 
 object PippoSpacing {

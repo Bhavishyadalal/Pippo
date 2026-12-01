@@ -128,4 +128,14 @@
     <string name="lib_manage_clear_cache_msg">Every cached song is deleted from this phone and streams again the next time you play it. Your library and your downloads stay as they are.</string>
     <string name="lib_manage_remove_songs">Remove songs</string>
     <string name="lib_action_failed">Couldn’t complete that library action. Try again.</string>
+    <string name="pippo_library_empty_title">Your library is empty</string>
+    <string name="pippo_library_empty_detail">Add music from your device or import it from a supported source.</string>
+    <string name="pippo_library_cache_title">Nothing cached yet</string>
+    <string name="pippo_library_cache_detail">Music cached during playback can appear here. Cached audio is not a permanent download.</string>
+    <string name="pippo_library_local_title">No local music yet</string>
+    <string name="pippo_library_local_detail">Add files from your phone or download music for offline listening.</string>
+    <string name="pippo_library_import_hint">Choose a source to bring music into your library.</string>
+    <string name="pippo_library_loading">Loading your library…</string>
+    <string name="pippo_library_no_results">No matching music</string>
+    <string name="pippo_library_clear_search">Clear library search</string>
 </resources>
