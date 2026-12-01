@@ -104,7 +104,11 @@ class SourceModules @Inject constructor(
     }
 
     @Synchronized
-    internal fun commitVisibleDownloadOrder(visible: List<String>): Boolean {
+    internal fun commitVisibleDownloadOrder(visible: List<String>, deadlineElapsedMs: Long): Boolean {
+        // Check after acquiring this monitor: a queued request must not start a
+        // disk write after its UI intent has expired. An already-running commit
+        // cannot be interrupted safely; publish its real result.
+        if (android.os.SystemClock.elapsedRealtime() >= deadlineElapsedMs) return false
         val next = reorderVisible(_downloadOrder.value, visible)
         if (next == _downloadOrder.value) return true
         if (!prefs.edit().putString("download_order", next.joinToString(",")).commit()) {
