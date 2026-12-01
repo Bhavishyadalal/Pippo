@@ -1,16 +1,20 @@
 package com.mochyy.mochymusic.ui.screens.update
 
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,38 +28,31 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -66,7 +63,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -77,7 +79,6 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.ui.component.PopupSheetHandle
 import com.mochyy.mochymusic.ui.component.PopupSheetState
 import com.mochyy.mochymusic.ui.component.RemoteFocus
-import com.mochyy.mochymusic.ui.component.TopToaster
 import com.mochyy.mochymusic.ui.component.pressBounce
 import com.mochyy.mochymusic.ui.utils.AppMotion
 import java.io.IOException
@@ -90,379 +91,420 @@ private data class AboutLink(
     val url: String,
     @DrawableRes val icon: Int,
     val accent: Color,
+    val tint: Color,
+    val edge: Color,
 )
 
 private val aboutLinks = listOf(
     AboutLink(
         R.string.pippo_about_instagram, "@bhavishya_dalal_",
-        "https://www.instagram.com/bhavishya_dalal_/", R.drawable.pippo_instagram, Color(0xFFFFBBD9),
+        "https://www.instagram.com/bhavishya_dalal_/", R.drawable.pippo_instagram,
+        Color(0xFFFFAB80), Color(0xFF22140F), Color(0xFF65402D),
     ),
     AboutLink(
-        R.string.pippo_about_github, "Bhavishyadalal",
-        "https://github.com/Bhavishyadalal", R.drawable.github, Color(0xFFC9C3F6),
+        R.string.pippo_monument_github, "Bhavishyadalal",
+        "https://github.com/Bhavishyadalal", R.drawable.github,
+        Color(0xFFF0F0F0), Color(0xFF191919), Color(0xFF555555),
     ),
     AboutLink(
-        R.string.pippo_about_source, "Bhavishyadalal/Pippo",
-        "https://github.com/Bhavishyadalal/Pippo", R.drawable.pippo_source_code, Color(0xFFBCDCCA),
+        R.string.pippo_monument_source, "Bhavishyadalal/Pippo",
+        "https://github.com/Bhavishyadalal/Pippo", R.drawable.pippo_source_code,
+        Color(0xFFB3E2BB), Color(0xFF101E14), Color(0xFF355D40),
     ),
 )
 
+// Deliberately independent of the selectable app/look font: Monument is a fixed
+// brand composition, using the Inter weights already bundled in every APK.
+private val MonumentFont = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+    Font(R.font.inter_black, FontWeight.Black),
+)
+private val MonumentEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val MonumentExitEase = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+private const val EntranceDuration = 1090
+private const val ExitDuration = 230
+private const val CreditNoticeUrl = "https://github.com/Bhavishyadalal/Pippo/blob/main/NOTICE.md"
+
+@Suppress("UNUSED_PARAMETER")
 fun PopupSheetState.showAboutSheet(onOpenDevSpace: (Int) -> Unit = {}) {
     var handle: PopupSheetHandle? = null
     handle = showWithHandle(fullBleed = true, surface = Color.Black) {
-        val closing = handle?.isClosing == true
-        if (!closing) {
+        if (handle?.isClosing != true) {
             AboutCredits(onDone = { handle?.dismiss() })
         }
     }
 }
 
-private val SceneDurations = listOf(3_200, 3_650, 3_850)
-private val SceneColors = listOf(Color(0xFFAA73FF), Color(0xFF78D9EE), Color(0xFFD8A8FF))
-private const val EndCard = 3
-private const val CreditNoticeUrl = "https://github.com/Bhavishyadalal/Pippo/blob/main/NOTICE.md"
-
 @Composable
 private fun AboutCredits(onDone: () -> Unit) {
-    val motion = AppMotion.durationScale.scaleFactor
-    var stage by rememberSaveable { mutableIntStateOf(0) }
-    var replay by rememberSaveable { mutableIntStateOf(0) }
+    val reducedMotion = AppMotion.durationScale.scaleFactor <= 0f
+    val finish by rememberUpdatedState(onDone)
     var showLicense by rememberSaveable { mutableStateOf(false) }
-    val timeline = remember { Animatable(0f) }
-    val landing = remember { Animatable(0f) }
-    val currentStage = if (motion <= 0f) EndCard else stage
-    val finalScroll = rememberScrollState()
-
-    LaunchedEffect(motion, replay, stage == EndCard) {
-        if (motion <= 0f) {
-            stage = EndCard
-            return@LaunchedEffect
+    var closing by remember { mutableStateOf(false) }
+    val entrance = remember { Animatable(if (reducedMotion || showLicense) 1f else 0f) }
+    val departure = remember { Animatable(1f) }
+    val phase = { if (reducedMotion) 1f else entrance.value }
+    val close: () -> Unit = {
+        if (!closing) {
+            if (showLicense) showLicense = false
+            else closing = true
         }
-        if (stage == EndCard) return@LaunchedEffect
-        landing.snapTo(0f)
-        for (index in stage until EndCard) {
-            timeline.snapTo(0f)
-            stage = index
-            timeline.animateTo(1f, tween(SceneDurations[index], easing = LinearEasing))
-            if (stage == EndCard) return@LaunchedEffect
-        }
-        stage = EndCard
     }
-    LaunchedEffect(currentStage, motion) {
-        if (currentStage == EndCard && motion > 0f) {
-            landing.snapTo(0f)
-            landing.animateTo(1f, tween(820, easing = LinearEasing))
+
+    // A single bounded timeline drives the stagger. No per-frame composition,
+    // repeated scene timers, endless canvas animations or replay while open.
+    LaunchedEffect(reducedMotion, closing) {
+        if (!closing) {
+            if (reducedMotion) entrance.snapTo(1f)
+            else if (entrance.value < 1f) {
+                entrance.animateTo(1f, tween(
+                    durationMillis = (EntranceDuration * (1f - entrance.value)).toInt().coerceAtLeast(1),
+                    easing = LinearEasing,
+                ))
+            }
+        }
+    }
+    LaunchedEffect(closing, reducedMotion) {
+        if (closing) {
+            if (reducedMotion) departure.snapTo(0f)
+            else departure.animateTo(0f, tween(ExitDuration, easing = MonumentExitEase))
+            finish()
         }
     }
 
     Dialog(
-        onDismissRequest = { if (showLicense) showLicense = false else onDone() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF050407))) {
-            if (!showLicense) {
-                val accent = SceneColors[currentStage.coerceAtMost(SceneColors.lastIndex)]
-                CreditGrooves(
-                    accent = accent,
-                    final = currentStage == EndCard,
-                    phase = { if (currentStage == EndCard) 0.65f else timeline.value },
-                )
-            }
-            Column(
-                Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(
-                    Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Pippo.", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = {
-                        when {
-                            showLicense -> showLicense = false
-                            currentStage < EndCard -> stage = EndCard
-                            else -> onDone()
-                        }
-                    }) {
-                        val label = when {
-                            showLicense -> R.string.yt_login_back
-                            currentStage < EndCard -> R.string.pippo_credits_skip
-                            else -> R.string.done
-                        }
-                        Text(stringResource(label), color = Color.White)
-                    }
-                }
-
-                if (currentStage < EndCard) {
-                    val heading = stringResource(
-                        when (currentStage) {
-                            0 -> R.string.pippo_credits_intro_title
-                            1 -> R.string.pippo_credits_origin_title
-                            else -> R.string.pippo_credits_creator_title
-                        },
-                    )
-                    val detail = stringResource(
-                        when (currentStage) {
-                            0 -> R.string.pippo_credits_open
-                            1 -> R.string.pippo_credits_origin
-                            else -> R.string.pippo_credits_work
-                        },
-                    )
-                    val label = if (currentStage == 2) stringResource(R.string.pippo_credits_by) else null
-                    key(currentStage) {
-                        Box(
-                            Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth(),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Column(
-                                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 20.dp)
-                                    .graphicsLayer {
-                                        val out = creditRamp(timeline.value, 0.83f, 1f)
-                                        alpha = 1f - out
-                                        translationY = -28.dp.toPx() * out
-                                    },
-                            ) {
-                                CreditTitle(heading, label, SceneColors[currentStage]) { timeline.value }
-                                Spacer(Modifier.height(19.dp))
-                                CreditDetail(detail, Modifier.creditRise(0.27f, 0.52f) { timeline.value })
-                            }
-                        }
-                    }
-                    CreditProgress(currentStage) { timeline.value }
-                } else if (showLicense) {
-                    AboutLicense(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth())
-                } else {
-                    val uriHandler = LocalUriHandler.current
-                    val error = stringResource(R.string.pippo_about_link_error)
-                    val arrival = { if (motion > 0f) landing.value else 1f }
-                    Column(
-                        Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth()
-                            .verticalScroll(finalScroll).padding(top = 26.dp, bottom = 20.dp),
-                    ) {
-                        CreditTitle(
-                            stringResource(R.string.pippo_credits_creator_title),
-                            stringResource(R.string.pippo_credits_by),
-                            SceneColors.last(),
-                            arrival,
-                        )
-                        Spacer(Modifier.height(19.dp))
-                        CreditDetail(
-                            stringResource(R.string.pippo_credits_work),
-                            Modifier.creditRise(0.24f, 0.72f, arrival),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            stringResource(R.string.pippo_credits_origin),
-                            modifier = Modifier.creditRise(0.28f, 0.77f, arrival),
-                            color = Color(0xFFC0B3CF),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Spacer(Modifier.height(15.dp))
-                        Text(
-                            stringResource(R.string.pippo_about_version, BuildConfig.VERSION_NAME),
-                            modifier = Modifier.creditRise(0.32f, 0.82f, arrival),
-                            color = Color(0xFFE0C8FF),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Spacer(Modifier.height(22.dp))
-                        aboutLinks.forEachIndexed { index, link ->
-                            if (index > 0) Spacer(Modifier.height(8.dp))
-                            AboutLinkBadge(link, Modifier.creditRise(0.38f + index * 0.06f, 0.84f + index * 0.06f, arrival))
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            TextButton(onClick = {
-                                runCatching { uriHandler.openUri(CreditNoticeUrl) }.onFailure { TopToaster.error(error) }
-                            }) { Text(stringResource(R.string.pippo_credits_full), color = Color.White) }
-                            TextButton(onClick = { showLicense = true }) {
-                                Text(stringResource(R.string.pippo_credits_license), color = Color.White)
-                            }
-                        }
-                        if (motion > 0f) {
-                            TextButton(onClick = {
-                                stage = 0
-                                replay++
-                            }) { Text(stringResource(R.string.pippo_credits_replay), color = Color(0xFFE0C8FF)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun creditRamp(value: Float, start: Float, end: Float): Float =
-    FastOutSlowInEasing.transform(((value - start) / (end - start)).coerceIn(0f, 1f))
-
-private fun Modifier.creditRise(start: Float, end: Float, phase: () -> Float): Modifier = graphicsLayer {
-    val reveal = creditRamp(phase(), start, end)
-    alpha = reveal
-    translationY = (1f - reveal) * 26.dp.toPx()
-}
-
-@Composable
-private fun CreditTitle(title: String, label: String?, accent: Color, phase: () -> Float) {
-    val density = LocalDensity.current
-    val cleanTitle = title.replace('\n', ' ')
-    Column {
-        if (label != null) {
-            Text(
-                label,
-                modifier = Modifier.creditRise(0f, 0.22f, phase).padding(bottom = 10.dp),
-                color = accent,
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().clearAndSetSemantics {
-                heading()
-                contentDescription = cleanTitle
-            },
-        ) {
-            val typeSize = (maxWidth.value * 0.177f / density.fontScale.coerceAtLeast(1f)).coerceIn(27f, 88f)
-            val headline = MaterialTheme.typography.displaySmall.copy(
-                fontSize = typeSize.sp,
-                lineHeight = (typeSize * 1.02f).sp,
-                letterSpacing = (-0.057f).em,
-            )
-            val polish = remember(accent) { Brush.linearGradient(listOf(Color.White, Color(0xFFF7F0FF), accent)) }
-            Column {
-                title.lines().forEachIndexed { index, line ->
-                    Box(Modifier.fillMaxWidth().clipToBounds()) {
-                        Text(
-                            text = line,
-                            style = headline.copy(brush = polish),
-                            modifier = Modifier.graphicsLayer {
-                                val inPoint = index * 0.075f
-                                val reveal = creditRamp(phase(), inPoint, inPoint + 0.34f)
-                                alpha = reveal
-                                translationY = size.height * 0.95f * (1f - reveal)
-                                scaleX = 0.96f + 0.04f * reveal
-                                transformOrigin = TransformOrigin(0f, 1f)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CreditDetail(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        modifier = modifier.widthIn(max = 440.dp),
-        color = Color(0xFFE1D7EE),
-        style = MaterialTheme.typography.titleMedium,
-    )
-}
-
-@Composable
-private fun CreditProgress(stage: Int, phase: () -> Float) {
-    Canvas(Modifier.widthIn(max = 560.dp).fillMaxWidth().height(3.dp)) {
-        val gap = 6.dp.toPx()
-        val width = ((size.width - gap * (EndCard - 1)) / EndCard).coerceAtLeast(0f)
-        repeat(EndCard) { index ->
-            val x = index * (width + gap)
-            val segment = when {
-                index < stage -> 1f
-                index == stage -> phase()
-                else -> 0f
-            }
-            val topLeft = Offset(x, 0f)
-            val corner = CornerRadius(size.height / 2)
-            drawRoundRect(Color(0xFF2C2335), topLeft, Size(width, size.height), corner)
-            if (segment > 0f) drawRoundRect(SceneColors[index], topLeft, Size(width * segment, size.height), corner)
-        }
-    }
-}
-
-@Composable
-private fun CreditGrooves(accent: Color, final: Boolean, phase: () -> Float) {
-    Canvas(Modifier.fillMaxSize()) {
-        val t = phase()
-        val scale = minOf(size.width, size.height)
-        if (scale <= 0f) return@Canvas
-        val center = Offset(size.width * (if (final) 0.87f else 0.73f), size.height * (if (final) 0.29f else 0.49f))
-        val strike = if (final) 0f else 1f - creditRamp(t, 0.03f, 0.38f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                0f to accent.copy(alpha = if (final) 0.12f else 0.21f + 0.13f * strike),
-                0.62f to accent.copy(alpha = 0.07f),
-                1f to Color.Transparent,
-                center = center,
-                radius = scale * 0.92f,
-            ),
-            radius = scale * 0.92f,
-            center = center,
-        )
-        rotate(-32f, pivot = center) {
-            repeat(10) { index ->
-                val radius = scale * (0.26f + index * 0.066f - 0.035f * strike)
-                val oval = Size(radius * 2f, radius * 1.15f)
-                val topLeft = center - Offset(oval.width / 2, oval.height / 2)
-                drawOval(accent.copy(alpha = if (index % 3 == 0) 0.21f else 0.095f), topLeft, oval, style = Stroke(1.dp.toPx()))
-                if (index % 3 == 1) {
-                    drawArc(
-                        color = accent.copy(alpha = if (final) 0.27f else 0.56f),
-                        startAngle = 45f + t * 292f + index * 21f,
-                        sweepAngle = 34f + 20f * t,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = oval,
-                        style = Stroke((1.5f + strike).dp.toPx(), cap = StrokeCap.Round),
-                    )
-                    if (!final) {
-                        val angle = Math.toRadians((79f + t * 312f + index * 21f).toDouble())
-                        val tip = center + Offset(
-                            radius * kotlin.math.cos(angle).toFloat(),
-                            oval.height / 2 * kotlin.math.sin(angle).toFloat(),
-                        )
-                        drawCircle(Color.White.copy(alpha = 0.46f + 0.34f * strike), (1.5f + 1.3f * strike).dp.toPx(), tip)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AboutLinkBadge(link: AboutLink, modifier: Modifier = Modifier) {
-    val uriHandler = LocalUriHandler.current
-    val openError = stringResource(R.string.pippo_about_link_error)
-    val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(19.dp)
-    Row(
-        modifier.fillMaxWidth()
-            .heightIn(min = 66.dp)
-            .pressBounce(interaction, pressedScale = 0.974f)
-            .clip(shape)
-            .background(Brush.horizontalGradient(listOf(Color(0xFF1C1C1C), Color(0xFF101010))))
-            .border(1.dp, Color.White.copy(alpha = .09f), shape)
-            .clickable(interactionSource = interaction, indication = RemoteFocus, role = Role.Button) {
-                runCatching { uriHandler.openUri(link.url) }.onFailure { TopToaster.error(openError) }
-            }
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(13.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        onDismissRequest = close,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Box(
-            Modifier.size(42.dp).clip(CircleShape).background(link.accent.copy(alpha = .14f))
-                .border(1.dp, link.accent.copy(alpha = .22f), CircleShape),
-            contentAlignment = Alignment.Center,
+            Modifier.fillMaxSize().background(Color.Black),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Icon(painterResource(link.icon), contentDescription = null, tint = link.accent, modifier = Modifier.size(20.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(stringResource(link.label), style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.Bold)
-            Text(link.account, style = MaterialTheme.typography.bodySmall, color = link.accent)
-        }
-        Box(Modifier.size(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.pippo_open_link), contentDescription = null, tint = Color(0xFFD6D6D6), modifier = Modifier.size(16.dp))
+            BoxWithConstraints(
+                Modifier.fillMaxSize().safeDrawingPadding().graphicsLayer {
+                    alpha = if (reducedMotion) 1f else departure.value
+                    translationY = (1f - departure.value) * 8.dp.toPx()
+                    val scale = 0.985f + 0.015f * departure.value
+                    scaleX = scale
+                    scaleY = scale
+                },
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                val availableHeight = maxHeight
+                val availableWidth = maxWidth.coerceAtMost(560.dp)
+                val compact = availableHeight < 560.dp
+                val side = if (availableWidth < 340.dp) 16.dp else 24.dp
+                val vertical = if (compact) 10.dp else 16.dp
+                val innerWidth = (availableWidth - side * 2).coerceAtLeast(0.dp)
+                val fontScale = LocalDensity.current.fontScale
+                val creditsScroll = rememberScrollState()
+
+                if (showLicense) {
+                    Column(
+                        Modifier.widthIn(max = 560.dp).fillMaxWidth().height(availableHeight)
+                            .padding(horizontal = side, vertical = vertical),
+                    ) {
+                        MonumentHeader(true, !closing, reducedMotion, close)
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            stringResource(R.string.pippo_about_license),
+                            color = Color.White, fontFamily = MonumentFont,
+                            fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        AboutLicense(Modifier.weight(1f).fillMaxWidth())
+                    }
+                } else {
+                    Column(
+                        Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                            .verticalScroll(creditsScroll)
+                            .heightIn(min = availableHeight)
+                            .padding(horizontal = side, vertical = vertical),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.fillMaxWidth().monumentReveal(phase, 0, 480, 7.dp)) {
+                            MonumentHeader(false, !closing, reducedMotion, close)
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().padding(
+                                top = if (compact) 22.dp else 40.dp,
+                                bottom = if (compact) 10.dp else 28.dp,
+                            ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 27.dp else 44.dp),
+                        ) {
+                            MonumentName(phase, availableWidth, compact, fontScale)
+                            val openLink = rememberLinkOpener()
+                            val iconSize = if (availableWidth < 340.dp) 54.dp else 60.dp
+                            // Avoid narrow, truncated hit targets at large accessibility scales.
+                            if (innerWidth < 210.dp || fontScale > 1.6f) {
+                                Column(
+                                    Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    aboutLinks.forEachIndexed { index, link ->
+                                        MonumentSocialLink(
+                                            link, iconSize, !closing, reducedMotion,
+                                            Modifier.fillMaxWidth().monumentReveal(phase, 460 + index * 65, 980 + index * 65, 13.dp, 0.94f),
+                                        ) { openLink(link.url) }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    aboutLinks.forEachIndexed { index, link ->
+                                        MonumentSocialLink(
+                                            link, iconSize, !closing, reducedMotion,
+                                            Modifier.weight(1f).monumentReveal(phase, 460 + index * 65, 980 + index * 65, 13.dp, 0.94f),
+                                        ) { openLink(link.url) }
+                                    }
+                                }
+                            }
+                        }
+                        MonumentFooter(
+                            phase = phase, enabled = !closing,
+                            stacked = innerWidth < 280.dp || fontScale > 1.3f,
+                            onLicense = { if (!closing) showLicense = true },
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun rememberLinkOpener(): (String) -> Unit {
+    val context = LocalContext.current
+    val handler = LocalUriHandler.current
+    val error = stringResource(R.string.pippo_about_link_error)
+    return { url ->
+        runCatching { handler.openUri(url) }.onFailure {
+            // A toast is visible above the full-screen dialog as well.
+            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+@Composable
+private fun MonumentHeader(license: Boolean, enabled: Boolean, reducedMotion: Boolean, onClose: () -> Unit) {
+    val label = stringResource(if (license) R.string.pippo_monument_back else R.string.pippo_monument_close)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val fill by animateColorAsState(
+        if (pressed || focused) Color(0xFF1B1B1B) else Color(0xFF0C0C0C),
+        animationSpec = tween(if (reducedMotion) 0 else 180), label = "credits close fill",
+    )
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            "pippo.", fontFamily = MonumentFont, fontWeight = FontWeight.Black,
+            color = Color.White, fontSize = 23.sp, letterSpacing = (-0.075f).em,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier.size(48.dp)
+                .then(if (reducedMotion) Modifier else Modifier.pressBounce(interaction, pressedScale = 0.92f))
+                .clip(CircleShape).background(fill)
+                .border(1.dp, if (focused) Color.White else Color(0xFF292929), CircleShape)
+                .semantics { contentDescription = label }
+                .clickable(interactionSource = interaction, indication = RemoteFocus, enabled = enabled, role = Role.Button, onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(20.dp)) {
+                val a = size.width * 0.25f
+                val b = size.width * 0.75f
+                if (license) {
+                    drawLine(Color.White, Offset(b, a), Offset(a, size.height / 2f), 1.7.dp.toPx(), StrokeCap.Round)
+                    drawLine(Color.White, Offset(a, size.height / 2f), Offset(b, b), 1.7.dp.toPx(), StrokeCap.Round)
+                } else {
+                    drawLine(Color.White, Offset(a, a), Offset(b, b), 1.7.dp.toPx(), StrokeCap.Round)
+                    drawLine(Color.White, Offset(b, a), Offset(a, b), 1.7.dp.toPx(), StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonumentName(phase: () -> Float, width: Dp, compact: Boolean, fontScale: Float) {
+    val name = stringResource(R.string.pippo_credits_creator_title)
+    // The original prototype scales with page width. Preserve wrapping at very
+    // narrow widths rather than forcing text outside the viewport.
+    val size = ((width.value * if (compact) 0.12f else 0.154f) /
+        fontScale.coerceAtLeast(1f)).coerceIn(24f, if (compact) 62f else 82f)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            stringResource(R.string.pippo_monument_role),
+            modifier = Modifier.monumentReveal(phase, 80, 550, 7.dp),
+            color = Color(0xFFA6A6A6), fontFamily = MonumentFont, fontWeight = FontWeight.SemiBold,
+            fontSize = 10.sp, lineHeight = 16.sp, letterSpacing = 0.19.em,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            Modifier.fillMaxWidth().clearAndSetSemantics {
+                heading()
+                contentDescription = name.replace('\n', ' ')
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            name.lines().forEachIndexed { index, line ->
+                val start = if (index == 0) 130 else 220
+                Box(Modifier.fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
+                    Text(
+                        line,
+                        color = Color.White, fontFamily = MonumentFont, fontWeight = FontWeight.Black,
+                        fontSize = size.sp, lineHeight = (size * 1.03f).sp,
+                        letterSpacing = (-0.065f).em, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().graphicsLayer {
+                            val reveal = monumentRamp(phase(), start, start + 660)
+                            alpha = reveal
+                            translationY = this.size.height * 1.05f * (1f - reveal)
+                            scaleX = 0.98f + 0.02f * reveal
+                            scaleY = scaleX
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(if (compact) 16.dp else 24.dp))
+        Box(
+            Modifier.width(32.dp).height(2.dp).graphicsLayer {
+                val reveal = monumentRamp(phase(), 400, 920)
+                scaleX = reveal
+                alpha = reveal
+            }.background(Color.White),
+        )
+    }
+}
+
+@Composable
+private fun MonumentSocialLink(
+    link: AboutLink,
+    iconSize: Dp,
+    enabled: Boolean,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val label = stringResource(link.label)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val fill by animateColorAsState(
+        if (pressed || focused) link.tint else Color(0xFF0C0C0C),
+        animationSpec = tween(if (reducedMotion) 0 else 220), label = "credits social fill",
+    )
+    val borderColor by animateColorAsState(
+        if (focused) link.accent else if (pressed) link.edge else Color(0xFF303030),
+        animationSpec = tween(if (reducedMotion) 0 else 220), label = "credits social border",
+    )
+    Column(
+        modifier.heightIn(min = 85.dp)
+            .semantics { contentDescription = "${label} — ${link.account}" }
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(interactionSource = interaction, indication = RemoteFocus, enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Box(
+            Modifier.size(iconSize)
+                .then(if (reducedMotion) Modifier else Modifier.pressBounce(interaction, pressedScale = 0.90f))
+                .clip(CircleShape).background(fill).border(1.dp, borderColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(link.icon), contentDescription = null, tint = link.accent, modifier = Modifier.size(25.dp))
+        }
+        Text(
+            label, color = Color(0xFFE6E6E6), fontFamily = MonumentFont,
+            fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 17.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun MonumentFooter(phase: () -> Float, enabled: Boolean, stacked: Boolean, onLicense: () -> Unit) {
+    val openLink = rememberLinkOpener()
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.fillMaxWidth().height(1.dp).graphicsLayer {
+                val reveal = monumentRamp(phase(), 530, 1090)
+                scaleX = reveal
+                alpha = reveal
+            }.background(Color(0xFF252525)),
+        )
+        val version = stringResource(R.string.pippo_about_version, BuildConfig.VERSION_NAME)
+        val footer = Modifier.fillMaxWidth().monumentReveal(phase, 590, 1050, 7.dp).padding(top = 10.dp)
+        if (stacked) {
+            Column(footer, horizontalAlignment = Alignment.CenterHorizontally) {
+                MonumentVersion(version)
+                MonumentLegalLinks(enabled, { openLink(CreditNoticeUrl) }, onLicense)
+            }
+        } else {
+            Row(footer, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Box(Modifier.weight(1f)) { MonumentVersion(version) }
+                MonumentLegalLinks(enabled, { openLink(CreditNoticeUrl) }, onLicense)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonumentVersion(version: String) {
+    Text(version, color = Color(0xFFA0A0A0), fontFamily = MonumentFont, fontSize = 11.sp)
+}
+
+@Composable
+private fun MonumentLegalLinks(enabled: Boolean, onNotices: () -> Unit, onLicense: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        MonumentLegalAction(stringResource(R.string.pippo_monument_notices), enabled, onNotices)
+        Text("/", color = Color(0xFF777777), fontSize = 11.sp, fontFamily = MonumentFont)
+        MonumentLegalAction(stringResource(R.string.pippo_credits_license), enabled, onLicense)
+    }
+}
+
+@Composable
+private fun MonumentLegalAction(label: String, enabled: Boolean, action: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(interactionSource = interaction, indication = RemoteFocus, enabled = enabled, role = Role.Button, onClick = action)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color(0xFFA0A0A0), fontFamily = MonumentFont, fontSize = 11.sp)
+    }
+}
+
+private fun monumentRamp(phase: Float, start: Int, end: Int): Float =
+    MonumentEase.transform(((phase * EntranceDuration - start) / (end - start)).coerceIn(0f, 1f))
+
+private fun Modifier.monumentReveal(
+    phase: () -> Float, start: Int, end: Int, travel: Dp, fromScale: Float = 1f,
+): Modifier = graphicsLayer {
+    val reveal = monumentRamp(phase(), start, end)
+    alpha = reveal
+    translationY = (1f - reveal) * travel.toPx()
+    scaleX = fromScale + (1f - fromScale) * reveal
+    scaleY = scaleX
 }
 
 @Composable
@@ -480,7 +522,7 @@ private fun AboutLicense(modifier: Modifier = Modifier) {
     Text(
         text = license ?: stringResource(R.string.pippo_about_license_unavailable),
         modifier = modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
-        style = MaterialTheme.typography.bodySmall,
+        fontFamily = MonumentFont, fontSize = 12.sp, lineHeight = 18.sp,
         color = Color.White,
     )
 }

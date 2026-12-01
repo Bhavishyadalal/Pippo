@@ -26,4 +26,10 @@
     <string name="pippo_credits_skip">Skip to credits</string>
     <string name="pippo_credits_full">Full credits</string>
     <string name="pippo_credits_license">License</string>
+    <string name="pippo_monument_role">DESIGN &amp; DEVELOPMENT</string>
+    <string name="pippo_monument_github">GitHub</string>
+    <string name="pippo_monument_source">Source code</string>
+    <string name="pippo_monument_notices">Notices</string>
+    <string name="pippo_monument_close">Close credits</string>
+    <string name="pippo_monument_back">Back to credits</string>
 </resources>
