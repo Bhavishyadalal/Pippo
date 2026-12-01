@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import android.os.SystemClock
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
@@ -27,7 +28,7 @@ class YouTubePlaylistQueue(
     private val hideVideos: Boolean = false,
 ) : Queue {
     private var continuation: String? = initialContinuation
-    private var failedPageLoads = 0
+    private var retryPageAfter = 0L
     private val consumedContinuations = mutableSetOf<String>()
 
     override suspend fun getInitialStatus(): Queue.Status {
@@ -35,7 +36,7 @@ class YouTubePlaylistQueue(
             if (initialSongs.isNotEmpty() || initialContinuation != null || initialConsumedContinuations.isNotEmpty()) {
                 consumedContinuations.clear()
                 consumedContinuations.addAll(initialConsumedContinuations)
-                failedPageLoads = 0
+                retryPageAfter = 0
                 continuation = initialContinuation
                 Queue.Status(
                     title = playlistTitle,
@@ -47,7 +48,7 @@ class YouTubePlaylistQueue(
                 val items = playlistPage.songs.filterVideoSongs(hideVideos).map { it.toMediaItem() }
                 currentCoroutineContext().ensureActive()
                 consumedContinuations.clear()
-                failedPageLoads = 0
+                retryPageAfter = 0
                 continuation = playlistPage.songsContinuation
                 Queue.Status(
                     title = playlistPage.playlist.title,
@@ -62,6 +63,7 @@ class YouTubePlaylistQueue(
 
     override suspend fun nextPage(): List<MediaItem> {
         return withContext(IO) {
+            if (SystemClock.elapsedRealtime() < retryPageAfter) return@withContext emptyList()
             var remaining = 6
             while (remaining-- > 0) {
                 val currentContinuation = continuation ?: return@withContext emptyList()
@@ -82,7 +84,7 @@ class YouTubePlaylistQueue(
                 currentCoroutineContext().ensureActive()
                 consumedContinuations.add(currentContinuation)
                 continuation = continuationPage.continuation?.takeUnless { it in consumedContinuations }
-                failedPageLoads = 0
+                retryPageAfter = 0
                 return items
             } catch (e: CancellationException) {
                 throw e
@@ -95,15 +97,13 @@ class YouTubePlaylistQueue(
                 if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
             }
         }
-        if (++failedPageLoads >= MAX_FAILED_PAGE_LOADS) {
-            continuation = null
-        }
+        retryPageAfter = SystemClock.elapsedRealtime() + PAGE_BACKOFF_MS
         throw lastException ?: Exception("Failed to get next page")
     }
 
     companion object {
         private const val MAX_RETRIES = 2
-        private const val MAX_FAILED_PAGE_LOADS = 3
+        private const val PAGE_BACKOFF_MS = 5_000L
         private const val RETRY_DELAY_MS = 750L
     }
 }

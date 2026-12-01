@@ -108,7 +108,11 @@ private fun enqueueDownloads(
                 android.widget.Toast.LENGTH_LONG).show()
             return@launch
         }
-        if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return@launch
+        fun show(message: Int) = android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_SHORT).show()
+        if (com.mochyy.mochymusic.utils.OfflineMode.isOn) {
+            show(com.mochyy.mochymusic.R.string.pippo_download_offline)
+            return@launch
+        }
         val manager = app.downloadRequests.get()
         val requests = songs.distinctBy { it.first }.map { (id, title) -> buildDownloadRequest(id, title, saved) }
         try {
@@ -117,13 +121,20 @@ private fun enqueueDownloads(
                     if (manager.database.getSongById(song.id) == null) insert(song)
                 }
             }
-            if (manager.enqueueRequests(requests) > 0) onQueued()
+            val results = manager.enqueueRequests(requests).values
+            if (DownloadUtil.Admission.Accepted in results) onQueued()
+            when {
+                DownloadUtil.Admission.Inaccessible in results -> show(com.mochyy.mochymusic.R.string.pippo_download_folder_unavailable)
+                DownloadUtil.Admission.Offline in results -> show(com.mochyy.mochymusic.R.string.pippo_download_offline)
+                DownloadUtil.Admission.Deferred in results -> show(com.mochyy.mochymusic.R.string.pippo_download_service_deferred)
+                DownloadUtil.Admission.Rejected in results -> show(com.mochyy.mochymusic.R.string.pippo_download_not_queued)
+                DownloadUtil.Admission.Accepted !in results -> show(com.mochyy.mochymusic.R.string.pippo_download_already_handled)
+            }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
             android.util.Log.w("PippoDownloads", "Download admission failed", error)
-            android.widget.Toast.makeText(app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed,
-                android.widget.Toast.LENGTH_LONG).show()
+            show(com.mochyy.mochymusic.R.string.pippo_download_not_queued)
         }
     }
 }

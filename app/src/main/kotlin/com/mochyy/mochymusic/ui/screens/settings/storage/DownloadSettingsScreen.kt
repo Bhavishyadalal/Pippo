@@ -155,6 +155,7 @@ fun DownloadSettingsScreen(
                 )
                 setFolder(result.toString())
                 permissionRefresh++
+                (context.applicationContext as com.mochyy.mochymusic.App).downloadRequests.get().storageChanged()
             }.isFailure
         }
     }

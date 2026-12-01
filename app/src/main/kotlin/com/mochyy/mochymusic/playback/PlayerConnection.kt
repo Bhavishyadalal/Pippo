@@ -880,13 +880,16 @@ class PlayerConnection(
     val uiState: com.mochyy.mochymusic.ui.player.PlayerUiState by lazy { com.mochyy.mochymusic.ui.player.PlayerUiState(this) }
 
     fun dispose() {
-        try {
-            attachedPlayer?.removeListener(this)
-            attachedPlayer = null
-            scope.cancel()
-            Timber.tag(TAG).d("PlayerConnection disposed successfully")
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Error during PlayerConnection disposal")
+        scope.cancel()
+        val player = attachedPlayer
+        attachedPlayer = null
+        if (player != null) {
+            val detach = Runnable {
+                runCatching { player.removeListener(this) }
+                    .onFailure { Timber.tag(TAG).w(it, "Could not remove player listener") }
+            }
+            if (android.os.Looper.myLooper() == player.applicationLooper) detach.run()
+            else android.os.Handler(player.applicationLooper).post(detach)
         }
     }
 }

@@ -5428,57 +5428,77 @@ class MusicService :
         destroying = true
         isRunning = false
         providerHandoff = null
-        providerSwitch.cancel()
 
-        routeRefreshJob?.cancel()
-        outputMonitorJob?.cancel()
-        bufferingRecoveryJob?.cancel()
-        moduleEndRecoveryJob?.cancel()
-        retryJob?.cancel()
-        clearStreamFailure()
-        stopWidgetUpdates()
-        widgetRenderJob?.cancel()
-        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-        audioOutputs.release()
-        audioPass.release()
-        castConnectionHandler?.release()
-        if (dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
+        fun release(label: String, action: () -> Unit) {
+            try {
+                action()
+            } catch (error: Exception) {
+                Timber.tag(TAG).w(error, "Could not release %s", label)
+            }
         }
-        discordPresence.update(null)
-        // sends the last stretch of the song that was playing while the player can still say where it stopped
-        playReporter.onSongStop()
-        connectivityObserver.unregister()
-        callWatcher.stop()
-        abandonAudioFocus()
-        releaseLoudnessEnhancer()
-        transport.cancel()
-        crossmixDirector.release()
-        scope.cancel()
-        // A plain crossfade can still own a second decoder when the service is stopped.
-        listOfNotNull(secondaryPlayer, fadingPlayer).distinct().forEach { deck ->
-            deck.removeListener(secondaryPlayerListener)
-            unregisterEqualizer(deck)
-            deck.release()
-        }
-        secondaryPlayer = null
-        fadingPlayer = null
-        fadingLoudnessEnhancer?.runCatching { release() }
-        fadingLoudnessEnhancer = null
-        carLyrics?.stop()
-        carLyrics = null
-        floatingLyrics?.stop()
-        floatingLyrics = null
-        mediaSession.release()
-        player.removeListener(this)
-        player.removeListener(sleepTimer)
-        playerCrossmixProcessors.remove(player)
-        playerSilenceProcessors.remove(player)
-        playerReplayGain.remove(player)
-        unregisterEqualizer(player)
 
-        player.release()
-        super.onDestroy()
+        try {
+            release("queue checkpoint") {
+                if (::player.isInitialized && dataStore.get(PersistentQueueKey, true)) saveQueueToDisk()
+            }
+            release("play report") { if (::player.isInitialized) playReporter.onSongStop() }
+            release("player jobs") {
+                providerSwitch.cancel()
+                routeRefreshJob?.cancel()
+                outputMonitorJob?.cancel()
+                bufferingRecoveryJob?.cancel()
+                moduleEndRecoveryJob?.cancel()
+                retryJob?.cancel()
+                widgetRenderJob?.cancel()
+            }
+            release("stream failure") { clearStreamFailure() }
+            release("widget updates") { stopWidgetUpdates() }
+            release("transport") { transport.cancel() }
+            release("crossmix") { crossmixDirector.release() }
+            scope.cancel()
+
+            release("audio device callback") {
+                if (::audioManager.isInitialized) audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            }
+            release("audio outputs") { audioOutputs.release() }
+            release("audio pass") { audioPass.release() }
+            release("casting") { castConnectionHandler?.release() }
+            release("Discord presence") { discordPresence.update(null) }
+            release("network observer") { if (::connectivityObserver.isInitialized) connectivityObserver.unregister() }
+            release("call watcher") { callWatcher.stop() }
+            release("audio focus") { if (::audioManager.isInitialized) abandonAudioFocus() }
+            release("loudness enhancer") { releaseLoudnessEnhancer() }
+
+            val decks = listOfNotNull(secondaryPlayer, fadingPlayer).distinct()
+            secondaryPlayer = null
+            fadingPlayer = null
+            for (deck in decks) {
+                release("secondary listener") { deck.removeListener(secondaryPlayerListener) }
+                release("secondary equalizer") { unregisterEqualizer(deck) }
+                release("secondary player") { deck.release() }
+            }
+            release("secondary loudness enhancer") { fadingLoudnessEnhancer?.release() }
+            fadingLoudnessEnhancer = null
+            release("car lyrics") { carLyrics?.stop() }
+            carLyrics = null
+            release("floating lyrics") { floatingLyrics?.stop() }
+            floatingLyrics = null
+            release("media session") { if (::mediaSession.isInitialized) mediaSession.release() }
+            if (::player.isInitialized) {
+                release("primary listeners") {
+                    player.removeListener(this)
+                    player.removeListener(sleepTimer)
+                }
+                playerCrossmixProcessors.remove(player)
+                playerSilenceProcessors.remove(player)
+                playerReplayGain.remove(player)
+                release("primary equalizer") { unregisterEqualizer(player) }
+                release("primary player") { player.release() }
+            }
+        } finally {
+            scope.cancel()
+            super.onDestroy()
+        }
     }
 
     override fun onBind(intent: Intent?) = super.onBind(intent) ?: binder
