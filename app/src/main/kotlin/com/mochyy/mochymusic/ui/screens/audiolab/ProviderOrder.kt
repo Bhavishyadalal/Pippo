@@ -40,6 +40,7 @@ fun ProviderOrder(
     /** the small line under a provider's name */
     status: (String) -> String? = { null },
     onTap: (String) -> Unit = {},
+    onCommit: ((List<String>, (Boolean) -> Unit) -> Unit)? = null,
 ) {
     val rowHeight = 68.dp + 26.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
 
@@ -51,7 +52,7 @@ fun ProviderOrder(
             .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(30.dp))
             .padding(8.dp),
     ) {
-        ReorderableRows(order, rowHeight, RowGap, name, onReorder, dragFromHandle = dragFromHandle) { id, index, isDragged, rowModifier, handle ->
+        ReorderableRows(order, rowHeight, RowGap, name, onReorder, dragFromHandle = dragFromHandle, onCommit = onCommit) { id, index, isDragged, rowModifier, handle ->
             val on = usable(id)
             val rowShape = RoundedCornerShape(22.dp)
             Row(

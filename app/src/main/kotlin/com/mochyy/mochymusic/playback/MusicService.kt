@@ -3364,18 +3364,7 @@ class MusicService :
 
                     if (dataStore.get(AutoDownloadOnLikeKey, false) && song.liked) {
 
-                        val downloadRequest =
-                            androidx.media3.exoplayer.offline.DownloadRequest
-                                .Builder(song.id, song.id.toUri())
-                                .setCustomCacheKey(song.id)
-                                .setData(song.title.toByteArray())
-                                .build()
-                        androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
-                            this@MusicService,
-                            ExoDownloadService::class.java,
-                            downloadRequest,
-                            false
-                        )
+                        enqueueSongDownload(this@MusicService, song.id, song.title)
                     }
                 }
                 currentMediaMetadata.value = player.currentMetadata
@@ -5827,14 +5816,15 @@ class MusicService :
                     artworkAheadUrl = null
                     return@launch
                 }
-                withContext(Dispatchers.IO) {
-                    try {
-                        ArtworkLoader.prefetch(applicationContext, nextCover)
-                    } catch (error: Exception) {
-                        ensureActive()
-                        Timber.tag(TAG).d(error, "Couldn't prepare upcoming artwork")
-                    }
+                val warmed = try {
+                    withContext(Dispatchers.IO) { ArtworkLoader.prefetch(applicationContext, nextCover) }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Timber.tag(TAG).d(error, "Couldn't prepare upcoming artwork")
+                    false
                 }
+                if (!warmed && artworkAheadUrl == nextCover) artworkAheadUrl = null
             }
         }
 

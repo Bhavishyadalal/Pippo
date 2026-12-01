@@ -104,10 +104,19 @@ class SourceModules @Inject constructor(
     }
 
     @Synchronized
-    fun setVisibleDownloadOrder(visible: List<String>) = setDownloadOrder(reorderVisible(_downloadOrder.value, visible))
+    internal fun commitVisibleDownloadOrder(visible: List<String>): Boolean {
+        val next = reorderVisible(_downloadOrder.value, visible)
+        if (next == _downloadOrder.value) return true
+        if (!prefs.edit().putString("download_order", next.joinToString(",")).commit()) {
+            prefs.edit { putString("download_order", _downloadOrder.value.joinToString(",")) }
+            return false
+        }
+        _downloadOrder.value = next
+        return true
+    }
 
     private fun reorderVisible(current: List<String>, visible: List<String>): List<String> {
-        val shown = visible.toSet()
+        val shown = visible.filter { it in current }.toSet()
         val reordered = ArrayDeque(shown)
         return current.map { if (it in shown && reordered.isNotEmpty()) reordered.removeFirst() else it } + reordered
     }
