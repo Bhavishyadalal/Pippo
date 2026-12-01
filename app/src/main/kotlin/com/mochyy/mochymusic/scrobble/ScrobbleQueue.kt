@@ -65,7 +65,23 @@ internal class ScrobbleQueue(file: File, private val scope: CoroutineScope) {
     suspend fun nextFor(site: ScrobbleSite, owner: String, max: Int): List<PendingScrobble> = edit { plays ->
         val oldest = System.currentTimeMillis() / 1000 - MAX_AGE_SECONDS
         plays.removeAll { it.startedAt < oldest }
-        plays.filter { site in it.sites && (it.owners[site] == null || it.owners[site] == owner) }.take(max)
+        plays.filter { site in it.sites && it.owners[site] == owner }.take(max)
+    }
+
+    /** Migrate only records demonstrably owned by the authenticated previous session.
+     * Never assign unowned legacy history to the currently signed-in account.
+     */
+    suspend fun rebind(site: ScrobbleSite, previousOwner: String, accountOwner: String) {
+        edit(requireDurable = true) { plays ->
+            if (previousOwner != accountOwner) {
+                plays.replaceAll { play ->
+                    if (site in play.sites && play.owners[site] == previousOwner)
+                        play.copy(owners = play.owners + (site to accountOwner))
+                    else play
+                }
+            }
+            Unit
+        }
     }
 
     /** [sent] reached [site]. A play no other service is waiting for is done with. */
@@ -85,14 +101,18 @@ internal class ScrobbleQueue(file: File, private val scope: CoroutineScope) {
         plays.removeAll { it.sites.isEmpty() }
     }
 
-    private suspend fun <T> edit(change: (MutableList<PendingScrobble>) -> T): T =
+    private suspend fun <T> edit(requireDurable: Boolean = false, change: (MutableList<PendingScrobble>) -> T): T =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val plays = this@ScrobbleQueue.plays ?: read().also { this@ScrobbleQueue.plays = it }
                 val before = plays.toList()
                 val result = change(plays)
                 dirty = dirty || plays != before
-                if (dirty && !persist(plays)) retryPersistence()
+                if (dirty && !persist(plays)) {
+                    retryPersistence()
+                    _size.value = plays.size
+                    if (requireDurable) throw java.io.IOException("Could not persist scrobble ownership")
+                }
                 _size.value = plays.size
                 result
             }
