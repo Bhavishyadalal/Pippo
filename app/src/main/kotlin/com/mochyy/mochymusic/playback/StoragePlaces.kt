@@ -161,6 +161,9 @@ object StoragePlaces {
         return path?.takeIf { it.isNotEmpty() }?.let(::File)
     }
 
+    internal fun configuredDirectory(context: Context, kind: StoredKind): File =
+        File(chosenRoot(context, kind) ?: context.filesDir, kind.folder)
+
     // remembers where [kind] lives from the next start on, and that the old folder can go once that start is here
     fun choose(context: Context, kind: StoredKind, place: StoragePlace, oldDir: File) {
         val destination = File(place.root, kind.folder).canonicalFile

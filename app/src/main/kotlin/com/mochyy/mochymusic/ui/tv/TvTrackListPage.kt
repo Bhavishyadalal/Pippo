@@ -56,6 +56,8 @@ internal data class TvTrack(
     val thumbnailUrl: String?,
     val durationSeconds: Int,
     val ref: TvSongRef,
+    val occurrenceKey: String? = null,
+    val remoteOccurrenceId: String? = null,
 )
 
 // the album and playlist page from the concept: the cover down the left melting into the dark, the songs on the right
@@ -75,6 +77,7 @@ internal fun TvTrackListPage(
     val actions = LocalTvActions.current
     val player = LocalPlayerConnection.current
     val playingId by remember(player) { player?.mediaMetadata ?: MutableStateFlow<MediaMetadata?>(null) }.collectAsState()
+    val repeatedTracks = remember(tracks) { tracks.groupingBy { it.id }.eachCount() }
     val firstSong = remember { FocusRequester() }
     LaunchedEffect(tracks.isNotEmpty()) { if (tracks.isNotEmpty()) runCatching { firstSong.requestFocus() } }
 
@@ -123,12 +126,16 @@ internal fun TvTrackListPage(
                 if (loading && tracks.isEmpty()) {
                     item { Text(stringResource(R.string.tv_loading), style = TvText.Body) }
                 }
-                itemsIndexed(tracks, key = { index, track -> "${track.id}#$index" }, contentType = { _, _ -> "track" }) { index, track ->
+                itemsIndexed(tracks, key = { index, track -> track.occurrenceKey ?: "${track.id}#$index" }, contentType = { _, _ -> "track" }) { index, track ->
                     TvSongRow(
                         title = track.title,
                         subtitle = track.subtitle,
                         thumbnailUrl = track.thumbnailUrl,
-                        isCurrent = playingId?.id == track.id,
+                        isCurrent = playingId?.id == track.id && when {
+                            track.remoteOccurrenceId != null -> track.remoteOccurrenceId == playingId?.setVideoId
+                            track.occurrenceKey != null -> repeatedTracks[track.id] == 1
+                            else -> true
+                        },
                         modifier = if (index == 0) Modifier.focusRequester(firstSong) else Modifier,
                         onMenu = { actions.openMenu(track.ref) },
                         onClick = { onPlay(index, false) },

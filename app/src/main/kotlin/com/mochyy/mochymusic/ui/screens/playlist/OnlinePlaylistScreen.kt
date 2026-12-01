@@ -124,7 +124,8 @@ fun OnlinePlaylistScreen(
     val queueTitle by playerConnection.queueTitle.collectAsState()
 
     val playlist by viewModel.playlist.collectAsState()
-    val songs by viewModel.playlistSongs.collectAsState()
+    val occurrences by viewModel.visibleOccurrences.collectAsState()
+    val songs = remember(occurrences) { occurrences.map { it.song } }
     val dbPlaylist by viewModel.dbPlaylist.collectAsState()
     val relatedItems by viewModel.relatedItems.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
@@ -163,13 +164,13 @@ fun OnlinePlaylistScreen(
         }
     }
 
-    val filteredSongs = remember(songs, query) {
-        if (query.text.isEmpty()) songs.mapIndexed { i, s -> i to s }
-        else songs.mapIndexed { i, s -> i to s }.filter {
-            it.second.title.contains(query.text, true) ||
-                    it.second.artists.fastAny { a -> a.name.contains(query.text, true) }
+    val filteredSongs = remember(occurrences, query.text) {
+        if (query.text.isEmpty()) occurrences
+        else occurrences.filter { (_, song) ->
+            song.title.contains(query.text, true) || song.artists.fastAny { it.name.contains(query.text, true) }
         }
     }
+    val trackCounts = remember(songs) { songs.groupingBy { it.id }.eachCount() }
 
     var inSelectMode by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(
@@ -191,11 +192,8 @@ fun OnlinePlaylistScreen(
     }
 
     LaunchedEffect(filteredSongs) {
-        selection.fastForEachReversed { songId ->
-            if (filteredSongs.find { it.second.id == songId } == null) {
-                selection.remove(songId)
-            }
-        }
+        val visibleKeys = filteredSongs.mapTo(HashSet()) { it.key }
+        selection.retainAll(visibleKeys)
     }
 
     if (isSearching) {
@@ -259,12 +257,12 @@ fun OnlinePlaylistScreen(
                 onToggleAll = {
                     val selectAll = selection.size != filteredSongs.size
                     selection.clear()
-                    if (selectAll) selection.addAll(filteredSongs.map { it.second.id })
+                    if (selectAll) selection.addAll(filteredSongs.map { it.key })
                 },
                 onMore = {
                     menuState.show {
                         YouTubeSelectionSongMenu(
-                            songSelection = filteredSongs.filter { it.second.id in selection }.map { it.second },
+                            songSelection = filteredSongs.filter { it.key in selection }.map { it.song },
                             onDismiss = menuState::dismiss,
                             clearAction = onExitSelectionMode
                         )
@@ -353,11 +351,11 @@ fun OnlinePlaylistScreen(
 
         itemsIndexed(
             items = filteredSongs,
-            key = { _, (index, song) -> "${index}_${song.id}" },
+            key = { _, row -> row.key },
             contentType = { _, _ -> "track" },
-        ) { position, (_, songItem) ->
+        ) { position, (rowKey, songItem) ->
             val onCheckedChange: (Boolean) -> Unit = {
-                if (it) selection.add(songItem.id) else selection.remove(songItem.id)
+                if (it && rowKey !in selection) selection.add(rowKey) else if (!it) selection.remove(rowKey)
             }
 
             SongSwipeBox(
@@ -366,7 +364,10 @@ fun OnlinePlaylistScreen(
                 library = { librarySwipeAction(songItem) },
                 queue = { queueSwipeAction { songItem.toMediaItem() } },
             ) {
-                val active = mediaMetadata?.id == songItem.id
+                val playing = mediaMetadata
+                val active = playing?.id == songItem.id &&
+                    if (!songItem.setVideoId.isNullOrBlank()) songItem.setVideoId == playing?.setVideoId
+                    else trackCounts[songItem.id] == 1
                 PlaylistTrackRow(
                     thumbnailUrl = songItem.thumbnail,
                     songId = songItem.id,
@@ -375,27 +376,24 @@ fun OnlinePlaylistScreen(
                     isActive = active,
                     isPlaying = active && isPlaying,
                     modifier = Modifier.revealOnAppear(
-                        key = "track_${songItem.id}",
+                        key = "track_$rowKey",
                         seenState = revealSeen,
                         delayMillis = minOf(position, 8) * 28,
                     ),
                     onClick = {
                         if (inSelectMode) {
-                            onCheckedChange(songItem.id !in selection)
-                        } else if (songItem.id == mediaMetadata?.id) {
+                            onCheckedChange(rowKey !in selection)
+                        } else if (active) {
                             playerConnection.togglePlayPause()
                         } else {
                             val page = viewModel.playbackPage()
-                            val queueSongs = if (query.text.isEmpty()) page.songs else filteredSongs.map { it.second }
-                            val clicked = queueSongs.indexOfFirst { it === songItem }
-                            val start = if (clicked >= 0) clicked else queueSongs.indexOfFirst {
-                                it.id == songItem.id && it.setVideoId == songItem.setVideoId
-                            }
+                            val queueRows = if (query.text.isEmpty()) page.occurrences else filteredSongs
+                            val start = queueRows.indexOfFirst { it.key == rowKey }
                             if (start >= 0) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
-                                    initialSongs = queueSongs,
+                                    initialSongs = queueRows.map { it.song },
                                     initialContinuation = page.continuation.takeIf { query.text.isEmpty() },
                                     startIndex = start,
                                     initialConsumedContinuations = page.consumed,
@@ -416,9 +414,9 @@ fun OnlinePlaylistScreen(
                             YouTubeSongMenu(songItem, navController, menuState::dismiss)
                         }
                     },
-                    selected = inSelectMode && songItem.id in selection,
+                    selected = inSelectMode && rowKey in selection,
                     trailing = if (inSelectMode) {
-                        { PlaylistSelectTick(checked = songItem.id in selection) }
+                        { PlaylistSelectTick(checked = rowKey in selection) }
                     } else null,
                 )
             }

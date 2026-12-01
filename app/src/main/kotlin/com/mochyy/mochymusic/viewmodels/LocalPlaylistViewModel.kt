@@ -92,6 +92,8 @@ constructor(
             }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    internal suspend fun syncNow(browseId: String) = syncUtils.executeSyncPlaylist(browseId, playlistId)
+
     init {
         viewModelScope.launch {
 

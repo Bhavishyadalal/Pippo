@@ -78,7 +78,9 @@ class App : Application(), SingletonImageLoader.Factory {
         com.mochyy.mochymusic.importer.transfer.TransferRestore.applyPending(this)
         // the folders a move to another drive left behind, cleared once nothing has them open
         if (com.mochyy.mochymusic.importer.transfer.TransferRestore.isMainProcess(this)) {
-            com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this)
+            if (com.mochyy.mochymusic.playback.DownloadMoveJournal(this).recover()) {
+                com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this)
+            }
         }
         super.onCreate()
 
