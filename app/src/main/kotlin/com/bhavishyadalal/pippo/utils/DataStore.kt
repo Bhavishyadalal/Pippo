@@ -27,6 +27,7 @@ import java.io.IOException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.properties.ReadOnlyProperty
 
 private val Context.settingsFile: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -100,6 +101,7 @@ object PreferencesCache {
 
     fun <T> set(
         store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context? = null,
+        deadlineElapsedMs: Long? = null,
         onCommitted: (() -> Unit)? = null, onFailure: (() -> Unit)? = null,
     ) {
         val app = context?.applicationContext
@@ -115,7 +117,15 @@ object PreferencesCache {
         // Continuous float controls replace only consecutive writes to the same setting.
         val replaceKey = if (value is Float) store to key else null
         if (!writer.submit(replaceKey, write = {
-            store.edit { it[key] = value }
+            if (deadlineElapsedMs == null) {
+                store.edit { it[key] = value }
+            } else {
+                // Include queue wait in the deadline. A stale command must not write
+                // after its caller has recovered and offered another selection.
+                val remaining = deadlineElapsedMs - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0L) throw IOException("Settings write expired")
+                withTimeout(remaining) { store.edit { it[key] = value } }
+            }
             onCommitted?.invoke()
         }, failed = failed)) {
             failed(IllegalStateException("Settings write unavailable"))

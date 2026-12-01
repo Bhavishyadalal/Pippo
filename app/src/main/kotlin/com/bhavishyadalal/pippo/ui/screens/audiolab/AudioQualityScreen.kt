@@ -14,7 +14,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
-import com.bhavishyadalal.pippo.ui.component.RemoteFocus
+import com.bhavishyadalal.pippo.ui.component.RoundedHighlight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -274,7 +274,7 @@ internal fun DownloadQualityGroup(
                 stringResource(option.downloadTitleRes),
                 stringResource(option.downloadDetailRes),
                 selected = quality == option,
-                enabled = quality != null,
+                enabled = true,
             ) {
                 onQuality(option)
             }
@@ -393,6 +393,6 @@ internal fun Modifier.qualityChoiceInput(
     source: MutableInteractionSource,
     onClick: () -> Unit,
 ): Modifier = selectable(
-    selected = selected, enabled = enabled, interactionSource = source, indication = RemoteFocus,
+    selected = selected, enabled = enabled, interactionSource = source, indication = RoundedHighlight(18.dp),
     role = Role.RadioButton, onClick = onClick,
 )

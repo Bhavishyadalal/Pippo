@@ -304,7 +304,7 @@ private fun DownloadQualityChoices(quality: DownloadQuality?, onPick: (DownloadQ
                                 .clip(shape)
                                 .background(fill)
                                 .border(1.dp, if (selected) Color.White.copy(alpha = 0.28f) else LabColors.StageLine, shape)
-                                .qualityChoiceInput(selected, quality != null, press) { onPick(option) }
+                                .qualityChoiceInput(selected, true, press) { onPick(option) }
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
