@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -105,6 +106,7 @@ fun AudioLabPage(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     art: (@Composable BoxScope.(hidden: State<Boolean>) -> Unit)? = null,
+    reservePlayerSpace: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -121,7 +123,8 @@ fun AudioLabPage(
         // on a tablet the title lines up with the sheet's content, not the screen's edge
         val inset = if (wide) (maxWidth - ContentMaxWidth) / 2 + SideMargin else SideMargin
         val titleScale = (maxWidth / 400.dp).coerceIn(1f, 1.6f)
-        val viewport = maxHeight
+        val reservedBottom = if (reservePlayerSpace) bottomInset else 0.dp
+        val viewport = (maxHeight - reservedBottom).coerceAtLeast(0.dp)
 
         SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
             val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
@@ -158,15 +161,23 @@ fun AudioLabPage(
                     reorderViewport.top = bounds.top + top
                     reorderViewport.bottom = (bounds.bottom - bottom).coerceAtLeast(reorderViewport.top)
                 }) {
-                    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                    // Bound hit testing to the visible scroll area above the player chrome.
+                    val scrollBounds = if (reservePlayerSpace) {
+                        Modifier.padding(bottom = reservedBottom).clipToBounds()
+                    } else Modifier
+                    Column(Modifier.fillMaxSize().then(scrollBounds).verticalScroll(scroll)) {
                         Spacer(Modifier.height(headerDp))
+                        val sheetShape = RoundedCornerShape(topStart = SheetCorner, topEnd = SheetCorner)
+                        // Paint the corners without clipping the hit region of the entire tall sheet.
+                        val sheetBackground = if (reservePlayerSpace) {
+                            Modifier.background(SheetColor, sheetShape)
+                        } else Modifier.clip(sheetShape).background(SheetColor)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 // black to the bottom even when there's little on the page
                                 .heightIn(min = viewport - headerDp + SheetCorner)
-                                .clip(RoundedCornerShape(topStart = SheetCorner, topEnd = SheetCorner))
-                                .background(SheetColor),
+                                .then(sheetBackground),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Column(
@@ -174,7 +185,7 @@ fun AudioLabPage(
                                     .widthIn(max = ContentMaxWidth)
                                     .fillMaxWidth()
                                     .padding(horizontal = SideMargin)
-                                    .padding(top = 30.dp, bottom = bottomInset + 32.dp),
+                                    .padding(top = 30.dp, bottom = bottomInset - reservedBottom + 32.dp),
                             ) {
                                 CompositionLocalProvider(
                                     com.mochyy.mochymusic.ui.component.LocalReorderViewport provides reorderViewport,
