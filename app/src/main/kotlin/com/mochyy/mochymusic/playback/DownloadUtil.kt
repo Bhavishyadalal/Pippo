@@ -809,19 +809,28 @@ constructor(
         // an imported file has no youtube id to download from
         if (song.song.isLocal) return
         val request = newSongDownload(context, songId, song.song.title) ?: return
-        repairLock.withLock { submitDownload(request, known) }
+        repairLock.withLock {
+            if (!replacements.contains(songId)) submitDownload(request, known)
+        }
     }
 
     internal enum class Admission { Accepted, Deferred, Available, Pending, Offline, Inaccessible, Rejected }
 
     private fun scheduleReplacement(request: DownloadRequest) {
         scope.launch {
-            repairLock.withLock {
-                if (replacements.pending().none { it.id == request.id && it.data.contentEquals(request.data) }) return@withLock
-                if (submitDownload(request, expected = null) == Admission.Rejected) {
-                    android.util.Log.w(LOG_TAG, "Replacement remains pending for recovery")
+            var wait = 1_000L
+            repeat(5) { attempt ->
+                val retry = repairLock.withLock {
+                    if (OfflineMode.isOn || replacements.pending().none {
+                            it.id == request.id && it.data.contentEquals(request.data)
+                        }) return@withLock false
+                    submitDownload(request, expected = null) == Admission.Rejected
                 }
+                if (!retry) return@launch
+                if (attempt < 4) delay(wait)
+                wait *= 2
             }
+            android.util.Log.w(LOG_TAG, "Replacement recovery exhausted; manual retry remains available")
         }
     }
 
@@ -832,6 +841,12 @@ constructor(
                 for (request in replacements.pending()) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val indexed = downloadManager.downloadIndex.getDownload(request.id)
+                    val reserved = withContext(Dispatchers.Main.immediate) {
+                        request.id in pendingDownloadRequests
+                    }
+                    // Do not clear an active remove/add reservation just because its
+                    // previous row is still visible in the asynchronously updated index.
+                    if (reserved) continue
                     when {
                         indexed?.request?.data?.contentEquals(request.data) == true -> replacements.clear(request)
                         indexed == null && downloads.value[request.id] == null -> submitDownload(request, expected = null)
@@ -924,8 +939,16 @@ constructor(
                         Admission.Pending
                     else -> {
                         val reserved = withContext(Dispatchers.Main.immediate) { id in pendingDownloadRequests }
-                        if (reserved || replacements.contains(id)) {
+                        if (reserved) {
                             results[id] = Admission.Pending
+                            continue
+                        }
+                        val replacement = replacements.pending().firstOrNull { it.id == id }
+                        if (replacement != null) {
+                            val indexed = downloadManager.downloadIndex.getDownload(id)
+                            results[id] = if (known == null && indexed == null)
+                                submitDownload(replacement, expected = null)
+                            else Admission.Pending
                             continue
                         }
                         val next = if (keepExistingPolicy) known?.request?.renewAttempt() ?: request else request
@@ -941,10 +964,18 @@ constructor(
 
     // Stop unfinished requests rather than deleting bytes, even if completion races the command.
     internal fun stopUnfinished(ids: Collection<String>) {
-        scope.launch(Dispatchers.Main.immediate) {
-            for (id in ids.distinct()) {
-                if (downloads.value[id]?.isUnderWay == true || id in pendingDownloadRequests) {
-                    downloadManager.setStopReason(id, 1)
+        scope.launch {
+            repairLock.withLock {
+                for (id in ids.distinct()) {
+                    if (!replacements.cancel(id)) {
+                        android.util.Log.w(LOG_TAG, "Could not durably cancel replacement")
+                        continue
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (downloads.value[id]?.isUnderWay == true || id in pendingDownloadRequests) {
+                            downloadManager.setStopReason(id, 1)
+                        }
+                    }
                 }
             }
         }
