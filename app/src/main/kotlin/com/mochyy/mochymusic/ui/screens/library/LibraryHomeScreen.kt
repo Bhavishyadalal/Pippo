@@ -125,7 +125,7 @@ fun LibraryHomeScreen(
     // Use an identity token so previous query results cannot be shown under a new query.
     val searchRequest = remember(query.text, songs, artists, albums, playlists, tab, shelfData, importedSongs, playlistSources, reading, readFailed) { Any() }
     val searchResponse by produceState<Pair<Any, List<YTItem>>?>(null, searchRequest) {
-        if (query.text.isBlank() || reading || readFailed) return@produceState
+        if (query.text.isBlank() || reading) return@produceState
         val q = query.text.trim()
         val activeTab = tab
         delay(100)
@@ -197,7 +197,7 @@ fun LibraryHomeScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            if (readFailed || reading) {
+            if (reading) {
                 if (tab == LibraryTab.All || tab == LibraryTab.Local) {
                     libraryProgressCards(downloads, localImports, openTransfer)
                 }
@@ -208,6 +208,7 @@ fun LibraryHomeScreen(
                 return@LibraryScaffold
             }
 
+            if (readFailed) item(key = "library_stale_warning") { LibraryEmptyState(text = stringResource(R.string.pippo_library_read_failed)) }
             if (query.text.isNotBlank()) {
                 if (results == null) {
                     item(key = "search_loading") { LibraryLoadingState() }

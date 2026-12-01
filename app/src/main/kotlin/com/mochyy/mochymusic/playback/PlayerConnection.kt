@@ -674,13 +674,18 @@ class PlayerConnection(
     }
 
     fun seekTo(position: Long) {
+        val requested = position.coerceAtLeast(0L)
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {
-                castHandler.seekTo(position)
+                castHandler.seekTo(requested)
             } else {
+                val owner = player
+                if (!owner.isCurrentMediaItemSeekable || owner.mediaItemCount == 0) return
+                val duration = owner.duration
                 service.transport.cancel()
-                player.seekTo(position)
+                if (owner !== player) return
+                owner.seekTo(if (duration > 0L) requested.coerceAtMost(duration) else requested)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in seekTo")

@@ -188,7 +188,7 @@ constructor(
      */
     val local = LibraryShelf(
         source = database.onDeviceSongs(SongSortType.CREATE_DATE, true),
-        libraryPlaylists = playlistsRead.mapNotNull { it.value },
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
     )
@@ -200,7 +200,7 @@ constructor(
      */
     val cached = LibraryShelf(
         source = cachedSongs.songs,
-        libraryPlaylists = playlistsRead.mapNotNull { it.value },
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
         refreshArtists = ::refreshArtistImages,

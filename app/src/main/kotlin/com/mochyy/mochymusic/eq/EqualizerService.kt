@@ -17,16 +17,19 @@ class EqualizerService @Inject constructor() {
 
     @Volatile private var current: ParametricEQ? = null
 
+    @Synchronized
     fun addAudioProcessor(processor: CustomEqualizerAudioProcessor) {
-        audioProcessors.add(processor)
+        audioProcessors.addIfAbsent(processor)
         current?.let(processor::applyProfile) ?: processor.disable()
     }
 
+    @Synchronized
     fun removeAudioProcessor(processor: CustomEqualizerAudioProcessor) {
         audioProcessors.remove(processor)
     }
 
     /** null switches the equalizer off; either way the change is live and click-free */
+    @Synchronized
     fun apply(eq: ParametricEQ?) {
         current = eq
         audioProcessors.forEach { processor ->
@@ -38,6 +41,7 @@ class EqualizerService @Inject constructor() {
 
     fun isEnabled(): Boolean = current != null
 
+    @Synchronized
     fun release() {
         audioProcessors.clear()
     }

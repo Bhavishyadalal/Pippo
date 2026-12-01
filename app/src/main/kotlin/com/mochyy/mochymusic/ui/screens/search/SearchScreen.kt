@@ -465,6 +465,8 @@ internal fun SearchActiveContent(
 ) {
     val playerConnection = LocalPlayerConnection.current
     val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
+    val visibleState = state.takeIf { it.requestQuery == query && it.offline == offlineMode }
+        ?: com.mochyy.mochymusic.viewmodels.SearchSuggestionViewState(loading = true, requestQuery = query, offline = offlineMode)
     val bottomInset = LocalPlayerAwareWindowInsets.current
         .asPaddingValues()
         .calculateBottomPadding()
@@ -478,12 +480,13 @@ internal fun SearchActiveContent(
         ),
     ) {
         if (query.isEmpty()) {
-            if (state.history.isNotEmpty()) {
+            if (visibleState.failed && onRetry != null) item(key = "history_retry") { androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.try_again)) } }
+            if (visibleState.history.isNotEmpty()) {
                 item(key = "history_header") {
                     SearchSectionHeader(title = stringResource(R.string.search_history))
                 }
                 items(
-                    items = state.history,
+                    items = visibleState.history,
                     key = { "history_${it.query}" },
                     contentType = { "history" },
                 ) { entry ->
@@ -502,12 +505,12 @@ internal fun SearchActiveContent(
                 }
             }
         } else {
-            if (state.suggestions.isNotEmpty()) {
+            if (visibleState.suggestions.isNotEmpty()) {
                 item(key = "suggestion_header") {
                     SearchSectionHeader(title = stringResource(R.string.suggestions))
                 }
                 items(
-                    items = state.suggestions,
+                    items = visibleState.suggestions,
                     key = { "suggestion_$it" },
                     contentType = { "suggestion" },
                 ) { suggestion ->
@@ -520,13 +523,13 @@ internal fun SearchActiveContent(
                 }
             }
 
-            if (state.items.isNotEmpty()) {
+            if (visibleState.items.isNotEmpty()) {
                 item(key = "top_result_header") {
                     Spacer(modifier = Modifier.height(10.dp))
                     SearchSectionHeader(title = stringResource(R.string.search_top_result))
                 }
                 items(
-                    items = state.items,
+                    items = visibleState.items,
                     key = { "item_${it.id}" },
                     contentType = { "ytItem" },
                 ) { item ->
@@ -547,26 +550,26 @@ internal fun SearchActiveContent(
                 }
             }
 
-            if (state.suggestions.isEmpty() && state.items.isEmpty()) {
+            if (visibleState.suggestions.isEmpty() && visibleState.items.isEmpty()) {
                 item(key = "suggest_loading") {
                     Box(
                         modifier = Modifier.fillMaxWidth().height(180.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         // offline there's nothing on its way: the library just has no match
-                        if (offlineMode) {
+                        if (visibleState.loading) {
+                            SearchLoadingDots()
+                        } else if (visibleState.failed && onRetry != null) {
+                            androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
+                        } else if (offlineMode) {
                             Text(
                                 text = stringResource(R.string.search_offline_no_matches),
                                 color = SearchColors.Secondary,
                                 fontSize = 13.sp,
                             )
-                        } else if (state.loading) {
-                            SearchLoadingDots()
-                        } else if (state.failed && onRetry != null) {
-                            androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
                         } else {
                             Text(
-                                text = stringResource(if (state.failed) R.string.try_again else R.string.genre_nothing_here),
+                                text = stringResource(if (visibleState.failed) R.string.try_again else R.string.genre_nothing_here),
                                 color = SearchColors.Secondary,
                                 fontSize = 13.sp,
                             )

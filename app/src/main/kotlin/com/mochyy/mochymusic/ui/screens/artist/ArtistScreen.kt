@@ -266,9 +266,12 @@ fun ArtistScreen(
 
     val liked = libraryArtist?.artist?.bookmarkedAt != null
 
+    var playJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun playTopSongs() {
-        coroutineScope.launch {
+        playJob?.cancel()
+        playJob = coroutineScope.launch {
             val top = if (page != null) viewModel.topSongs() else emptyList()
+            kotlinx.coroutines.currentCoroutineContext().let { if (it[kotlinx.coroutines.Job]?.isActive != true) return@launch }
             when {
                 top.isNotEmpty() -> playerConnection.playQueue(
                     ListQueue(title = name, items = top.map { it.toMediaItem() })
@@ -287,6 +290,7 @@ fun ArtistScreen(
     }
 
     fun playSong(song: SongItem) {
+        playJob?.cancel()
         if (song.id == mediaMetadataState.value?.id) {
             playerConnection.togglePlayPause()
         } else {

@@ -50,6 +50,7 @@ constructor(
 
     /** YouTube couldn't be reached and nothing was saved to show instead: the page offers a retry */
     val loadFailed = MutableStateFlow(false)
+    val loading = MutableStateFlow(true)
 
     private var loadJob: Job? = null
     private var relatedJob: Job? = null
@@ -67,9 +68,11 @@ constructor(
 
     private fun load() {
         val owner = ++generation
+        loading.value = true
         loadJob?.cancel()
         relatedJob?.cancel()
         loadJob = viewModelScope.launch {
+            try {
             val album = database.album(albumId).first()
             // a local album only lives on this phone, youtube would answer not found and the album would get deleted below
             if (album?.album?.isLocal == true) return@launch
@@ -179,6 +182,14 @@ constructor(
                     }
                     // A remote refresh failure is not a user-authorized deletion.
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (owner == generation) loadFailed.value = true
+                reportException(error)
+            } finally {
+                if (owner == generation) loading.value = false
+            }
         }
     }
 

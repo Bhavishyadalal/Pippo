@@ -39,6 +39,7 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectIndexed
+import com.mochyy.mochymusic.utils.retryPreferenceReads
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -203,7 +204,7 @@ class App : Application(), SingletonImageLoader.Factory {
     }
 
     private suspend fun initializeSettings() {
-        val settings = dataStore.data.first()
+        val settings = dataStore.data.retryPreferenceReads().first()
         com.mochyy.mochymusic.utils.OfflineMode.set(settings[OfflineModeKey] ?: false)
         com.mochyy.mochymusic.utils.DataSaver.attach(this)
         val locale = AppLanguage.systemLocale(this)
@@ -246,21 +247,23 @@ class App : Application(), SingletonImageLoader.Factory {
 
     private fun observeSettingsChanges() {
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[OfflineModeKey] ?: false }
                 .distinctUntilChanged()
                 .collect { com.mochyy.mochymusic.utils.OfflineMode.set(it) }
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[VisitorDataKey] }
                 .distinctUntilChanged()
                 .collect { visitorData ->
                     YouTube.visitorData = visitorData?.takeIf { it != "null" }
                         ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
                             try {
-                                dataStore.edit { settings -> settings[VisitorDataKey] = newVisitorData }
+                                dataStore.edit { settings ->
+                                    if (settings[VisitorDataKey] == visitorData) settings[VisitorDataKey] = newVisitorData
+                                }
                             } catch (_: SecretStorageException) {
                                 Timber.w("Couldn't securely persist the visitor session")
                             }
@@ -269,7 +272,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[DataSyncIdKey] }
                 .distinctUntilChanged()
                 .collect { dataSyncId ->
@@ -282,7 +285,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[InnerTubeCookieKey] }
                 .distinctUntilChanged()
                 .collect { cookie ->
@@ -296,7 +299,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[ContentCountryKey] to it[ContentLanguageKey] }
                 .distinctUntilChanged()
                 .collect { (contentCountry, contentLanguage) ->
@@ -315,7 +318,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { AppProxy.configFrom(it) }
                 .distinctUntilChanged()
                 .collect { config ->
@@ -325,7 +328,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[IpVersionKey] }
                 .distinctUntilChanged()
                 .collect { ipVersion ->
@@ -334,7 +337,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[StreamBackendKey]?.toEnum(defaultValue = StreamBackend.INNERTUBEX) ?: StreamBackend.INNERTUBEX }
                 .distinctUntilChanged()
                 .collectIndexed { index, backend ->

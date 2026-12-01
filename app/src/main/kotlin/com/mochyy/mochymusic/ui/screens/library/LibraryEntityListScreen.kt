@@ -126,6 +126,7 @@ fun <T> LibraryEntityListScreen(
         ) {
             item(key = "top_rule") {
                 LibraryRule()
+                if (readFailed && rows.isNotEmpty()) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.pippo_library_read_failed))
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
@@ -136,7 +137,9 @@ fun <T> LibraryEntityListScreen(
                 return@LibraryScaffold
             }
             if (rows.isEmpty()) {
-                item(key = "empty") { LibraryEmptyState() }
+                item(key = "empty") {
+                    if (query.text.isNotBlank()) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.search_no_results)) else LibraryEmptyState()
+                }
                 return@LibraryScaffold
             }
 

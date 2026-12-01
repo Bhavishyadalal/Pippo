@@ -152,7 +152,9 @@ object PreferencesCache {
         }
         if (!writer.submit(null, write = {
                 app.dataStore.edit { change(it) }
-                onCommitted?.invoke()
+                try { onCommitted?.invoke() } catch (error: Exception) {
+                    android.util.Log.w("PippoSettings", "Post-commit callback failed", error)
+                }
             }, failed = failed)) {
             failed(IllegalStateException("Settings write unavailable"))
         }
@@ -174,7 +176,7 @@ object PreferencesCache {
             }
         }
         // Continuous float controls replace only consecutive writes to the same setting.
-        val replaceKey = if (value is Float) store to key else null
+        val replaceKey = if (value is Float && onCommitted == null && onFailure == null && deadlineElapsedMs == null) store to key else null
         if (!writer.submit(replaceKey, write = {
             if (deadlineElapsedMs == null) {
                 store.edit { it[key] = value }
@@ -185,7 +187,9 @@ object PreferencesCache {
                 if (remaining <= 0L) throw IOException("Settings write expired")
                 withTimeout(remaining) { store.edit { it[key] = value } }
             }
-            onCommitted?.invoke()
+            try { onCommitted?.invoke() } catch (error: Exception) {
+                android.util.Log.w("PippoSettings", "Post-commit callback failed", error)
+            }
         }, failed = failed)) {
             failed(IllegalStateException("Settings write unavailable"))
         }

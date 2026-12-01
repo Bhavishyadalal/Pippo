@@ -93,28 +93,10 @@ internal const val HoldSlowFactor = 0.5f
  * Temporary speed while a skip button is held. Relative to the speed the user set (and keeping
  * their pitch), and always put back exactly as it was on release.
  */
-internal class HoldSpeed(private val player: androidx.media3.exoplayer.ExoPlayer) {
-    private var saved: androidx.media3.common.PlaybackParameters? = null
-    private var applied: androidx.media3.common.PlaybackParameters? = null
-
-    fun start(factor: Float) {
-        val current = player.playbackParameters
-        val base = saved?.takeIf { current == applied } ?: current.also { saved = it }
-        val temporary = androidx.media3.common.PlaybackParameters(
-            (base.speed * factor).coerceIn(0.25f, 4f),
-            base.pitch,
-        )
-        applied = temporary
-        player.playbackParameters = temporary
-    }
-
-    fun end() {
-        val base = saved ?: return
-        val temporary = applied
-        saved = null
-        applied = null
-        if (player.playbackParameters == temporary) player.playbackParameters = base
-    }
+internal class HoldSpeed(private val service: com.mochyy.mochymusic.playback.MusicService) {
+    private val token = Any()
+    fun start(factor: Float) = service.beginTemporarySpeed(token, factor)
+    fun end() = service.endTemporarySpeed(token)
 }
 
 @Composable
@@ -126,7 +108,7 @@ fun PlayerTransportRow(
     val playerConnection = LocalPlayerConnection.current ?: return
     val transportState by playerConnection.uiState.transportState.collectAsState()
 
-    val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.player) }
+    val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.service) }
     // A hold that outlives the row (the player closed under the finger) still lets go.
     androidx.compose.runtime.DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
     val hold = remember(holdSpeed) {

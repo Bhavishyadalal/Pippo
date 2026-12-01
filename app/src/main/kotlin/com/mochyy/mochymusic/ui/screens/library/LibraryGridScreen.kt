@@ -114,6 +114,7 @@ fun LibraryGridScreen(
     ) {
         item(key = "rule") {
             LibraryRule()
+            if (readFailed && rows.isNotEmpty()) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(R.string.pippo_library_read_failed))
             Spacer(modifier = Modifier.height(16.dp))
         }
 
@@ -124,7 +125,9 @@ fun LibraryGridScreen(
             return@LibraryScaffold
         }
         if (rows.isEmpty()) {
-            item(key = "empty") { LibraryEmptyState() }
+            item(key = "empty") {
+                if (query.text.isNotBlank()) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(R.string.search_no_results)) else LibraryEmptyState()
+            }
             return@LibraryScaffold
         }
 

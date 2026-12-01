@@ -483,7 +483,9 @@ constructor(
                                     Download.STATE_COMPLETED -> {
                                         recordDownloadedLength(download)
                                         val available = isAvailableOffline(download)
+                                        if (downloads.value[id] !== download) return@withLock false
                                         database.updateDownloadedInfo(id, available, LocalDateTime.now().takeIf { available })
+                                        if (downloads.value[id] !== download) return@withLock false
                                         songUrlCache.remove(id)
                                         moduleDownloads.remove(id)
                                         failedProviders.remove(id)
@@ -492,6 +494,7 @@ constructor(
                                     }
                                     Download.STATE_FAILED -> {
                                         database.updateDownloadedInfo(id, false, null)
+                                        if (downloads.value[id] !== download) return@withLock false
                                         forgetStream(id)
                                         if (folderFailed) failedProviders.remove(id)
                                         folderDownloads.clearDestination(id)

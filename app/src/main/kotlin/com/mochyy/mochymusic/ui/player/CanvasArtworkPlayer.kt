@@ -314,6 +314,8 @@ internal class CanvasVideoSession(
     private val handler = CanvasVideoThread.handler
     private var player: ExoPlayer? = null
     @Volatile private var surface: Surface? = null
+    private var attachedTexture: SurfaceTexture? = null
+    private var released = false
 
     // what the decoder draws into, for reading its colours off the main thread
     val frameSurface: Surface? get() = surface
@@ -369,23 +371,34 @@ internal class CanvasVideoSession(
     fun restart() = handler.post { player?.seekTo(0L) }
 
     fun attach(texture: SurfaceTexture) = handler.post {
-        surface?.release()
+        if (released || player == null || attachedTexture === texture) return@post
+        clearAttachedSurface()
+        attachedTexture = texture
         surface = Surface(texture).also { player?.setVideoSurface(it) }
+    }
+
+    private fun clearAttachedSurface() {
+        surface?.let { player?.clearVideoSurface(it); it.release() }
+        surface = null
+        attachedTexture = null
+    }
+
+    fun unbind(texture: SurfaceTexture) = handler.post {
+        if (attachedTexture === texture) clearAttachedSurface()
     }
 
     // waits here, off the main thread, until the decoder lets go of the texture, then hands it back to be freed
     fun detach(texture: SurfaceTexture) = handler.post {
-        surface?.let { player?.clearVideoSurface(it) }
-        surface?.release()
-        surface = null
+        if (attachedTexture === texture) clearAttachedSurface()
         mainHandler.post { texture.release() }
     }
 
     fun release() = handler.post {
+        if (released) return@post
+        released = true
+        clearAttachedSurface()
         player?.release()
         player = null
-        surface?.release()
-        surface = null
     }
 
     private companion object {
@@ -399,6 +412,8 @@ internal class CanvasTexture : TextureView.SurfaceTextureListener {
 
     var session: CanvasVideoSession? = null
         set(value) {
+            if (field === value) return
+            available?.let { field?.unbind(it) }
             field = value
             available?.let { value?.attach(it) }
         }
@@ -409,7 +424,7 @@ internal class CanvasTexture : TextureView.SurfaceTextureListener {
     }
 
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-        available = null
+        if (available === texture) available = null
         val current = session
         if (current == null) return true
         current.detach(texture)

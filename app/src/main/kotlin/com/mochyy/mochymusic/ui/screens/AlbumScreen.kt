@@ -121,6 +121,7 @@ fun AlbumScreen(
     val moreByArtist by viewModel.moreByArtist.collectAsState()
     val description by viewModel.description.collectAsState()
     val loadFailed by viewModel.loadFailed.collectAsState()
+    val loading by viewModel.loading.collectAsState()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
     val hideVideoSongs by rememberPreference(key = HideVideoSongsKey, defaultValue = false)
 
@@ -261,12 +262,12 @@ fun AlbumScreen(
             )
         } else null,
     ) {
-        if (album == null || album.songs.isEmpty()) {
+        if (album == null || (album.songs.isEmpty() && (loading || loadFailed))) {
             item(key = "loading_header") {
                 Spacer(Modifier.height(playlistCoverHeight() * 0.975f))
             }
             item(key = "loading_tracks") {
-                if (loadFailed) AlbumRetry(onRetry = viewModel::retry) else PlaylistTrackBones()
+                if (loadFailed || !loading) AlbumRetry(onRetry = viewModel::retry) else PlaylistTrackBones()
             }
             return@PlaylistDetailScaffold
         }

@@ -457,6 +457,8 @@ class MusicService :
 
     // Bumped whenever the queue is replaced, so in-flight loads for an old queue don't append to the new one.
     private var queueGeneration = 0
+    private var startupQueueJob: Job? = null
+    private var queueIntentRevision = 0L
     private var initialQueueLoading = false
     private var initialQueueJob: Job? = null
     private var runwayJob: Job? = null
@@ -976,6 +978,30 @@ class MusicService :
     private val playerInitialized = MutableStateFlow(false)
     val isPlayerReady: kotlinx.coroutines.flow.StateFlow<Boolean> = playerInitialized.asStateFlow()
 
+    private data class TemporarySpeed(val token: Any, val player: ExoPlayer, val base: PlaybackParameters, val applied: PlaybackParameters)
+    private var temporarySpeed: TemporarySpeed? = null
+
+    internal fun beginTemporarySpeed(token: Any, factor: Float) {
+        if (destroying || !::player.isInitialized || !factor.isFinite() || factor <= 0f) return
+        if (castConnectionHandler?.isCasting?.value == true) return
+        cancelTemporarySpeed()
+        val owner = player
+        val base = owner.playbackParameters
+        val applied = PlaybackParameters((base.speed * factor).coerceIn(0.25f, 4f), base.pitch)
+        temporarySpeed = TemporarySpeed(token, owner, base, applied)
+        owner.playbackParameters = applied
+    }
+
+    internal fun endTemporarySpeed(token: Any) {
+        if (temporarySpeed?.token === token) cancelTemporarySpeed()
+    }
+
+    private fun cancelTemporarySpeed() {
+        val hold = temporarySpeed ?: return
+        temporarySpeed = null
+        if (hold.player === player && hold.player.playbackParameters == hold.applied) hold.player.playbackParameters = hold.base
+    }
+
     private val _playerFlow = MutableStateFlow<ExoPlayer?>(null)
     val playerFlow = _playerFlow.asStateFlow()
 
@@ -1270,15 +1296,19 @@ class MusicService :
         // nothing here: the store hands them to the processors live, with no seek or reload.
         scope.launch {
             // a song with its own speed and pitch plays at those, every other song at audio lab's
-            combine(audioLab.playback, songTuning.all, currentMediaMetadata) { settings, tunings, metadata ->
-                tunings[metadata?.id]?.let { PlaybackParameters(it.speed, it.pitch) }
+            combine(audioLab.playback, songTuning.all, currentMediaMetadata, playerFlow) { settings, tunings, metadata, owner ->
+                val params = tunings[metadata?.id]?.let { PlaybackParameters(it.speed, it.pitch) }
                     ?: PlaybackParameters(settings.speed, settings.pitch)
+                owner to params
             }
                 .distinctUntilChanged()
                 // a dragged slider sends dozens of steps a second; the player takes the latest one at most every SpeedApplyGapMs
                 .conflate()
-                .collect { params ->
-                    if (player.playbackParameters != params) player.playbackParameters = params
+                 .collect { (owner, params) ->
+                    if (owner != null && owner === player) {
+                        cancelTemporarySpeed()
+                        if (owner.playbackParameters != params) owner.playbackParameters = params
+                    }
                     delay(SpeedApplyGapMs)
                 }
         }
@@ -1631,6 +1661,7 @@ class MusicService :
 
         if (dataStore.get(PersistentQueueKey, true)) {
             val restoreGeneration = queueGeneration
+            val restoreIntent = queueIntentRevision
             val initialVolume = playerVolume.value
             scope.launch {
                 val (restoredQueue, restoredAutomix, restoredVolume) = withContext(Dispatchers.IO) {
@@ -1652,7 +1683,7 @@ class MusicService :
                             val resume = state?.takeIf { it.currentMediaItemIndex == index && it.currentPosition >= 0L }
                             runCatching {
                                 saved.copy(mediaItemIndex = index, position = resume?.currentPosition ?: saved.position)
-                                    .toQueue().withRestoredManualSongs(manual)
+                                    .toQueue().withRestoredManualSongs(manual, snapshot?.collectionId)
                             }.onFailure { Timber.tag(TAG).w(it, "Failed to restore persisted queue") }.getOrNull()
                         }
                         val savedAutomix = if (readLegacy) readQueueFile<PersistQueue>(PERSISTENT_AUTOMIX_FILE)
@@ -1664,7 +1695,7 @@ class MusicService :
                         Triple(queue, automix, state?.volume)
                     }
                 }
-                if (destroying || restoreGeneration != queueGeneration || player.mediaItemCount != 0 ||
+                if (destroying || restoreGeneration != queueGeneration || restoreIntent != queueIntentRevision || startupQueueJob?.isActive == true || player.mediaItemCount != 0 ||
                     !dataStore.get(PersistentQueueKey, true)
                 ) return@launch
                 if (restoredAutomix != null && automixItems.value.isEmpty()) automixItems.value = restoredAutomix
@@ -2046,15 +2077,16 @@ class MusicService :
     }
 
     /** Marks the songs the user had queued by hand when the queue was saved, so a restart doesn't turn them into ordinary ones. */
-    private fun Queue.withRestoredManualSongs(indices: IntArray?): Queue {
+    private fun Queue.withRestoredManualSongs(indices: IntArray?, restoredCollectionId: String?): Queue {
         if (this !is ListQueue) return this
         val manual = indices?.toSet().orEmpty()
-        if (manual.isEmpty()) return this
+        if (manual.isEmpty() && restoredCollectionId == null) return this
         return ListQueue(
             title = title,
             items = items.mapIndexed { i, item -> if (i in manual) item.withManualQueued(true) else item },
             startIndex = startIndex,
             position = position,
+            collectionId = restoredCollectionId ?: collectionId,
         )
     }
 
@@ -2471,11 +2503,16 @@ class MusicService :
         playWhenReady: Boolean = true,
     ) {
         if (destroying) return
+        val intent = ++queueIntentRevision
+        startupQueueJob?.cancel()
+        startupQueueJob = null
 
         if (!playerInitialized.value) {
             Timber.tag(TAG).w("playQueue called before player initialization, queuing request")
-            scope.launch {
+            startupQueueJob = scope.launch {
                 playerInitialized.first { it }
+                if (destroying || intent != queueIntentRevision) return@launch
+                startupQueueJob = null
                 playQueue(queue, playWhenReady)
             }
             return
@@ -2530,10 +2567,13 @@ class MusicService :
         read: Queue.Status? = null,
         manual: List<MediaItem> = upcomingManualItems(),
     ) {
-        currentQueue = queue
-        queueTitle = null
-        _queueCollectionId.value = null
         resetQueueRunway()
+        // Keep the installed queue's identity until the replacement is actually installed.
+        if (queue.preloadItem != null) {
+            currentQueue = queue
+            queueTitle = null
+            _queueCollectionId.value = null
+        }
         val generation = queueGeneration
         initialQueueLoading = true
         // on by default, like spotify: a new playlist keeps shuffling until shuffle is turned off
@@ -2542,7 +2582,7 @@ class MusicService :
             player.shuffleModeEnabled = false
         }
 
-        originalQueueSize = 0
+        if (queue.preloadItem != null) originalQueueSize = 0
         if (queue.preloadItem != null && !blend) {
             // the songs the user queued stay: they follow the song picked, and the rest of its queue lands behind them
             player.setMediaItems(listOf(queue.preloadItem!!.toMediaItem()) + manual)
@@ -2588,11 +2628,6 @@ class MusicService :
         if (preloadId != null && player.currentMediaItem?.mediaId != preloadId) return
 
         if (initialStatus.items.isEmpty()) return
-        if (initialStatus.title != null) {
-            queueTitle = initialStatus.title
-        }
-        _queueCollectionId.value = queue.collectionId
-
         if (preloadId != null) {
             val items = initialStatus.items
             val preloadIndex = initialStatus.mediaItemIndex.takeIf { items.getOrNull(it)?.mediaId == preloadId }
@@ -2632,6 +2667,9 @@ class MusicService :
             }
         }
 
+        currentQueue = queue
+        queueTitle = initialStatus.title
+        _queueCollectionId.value = queue.collectionId
         if (player.shuffleModeEnabled) {
             val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
             applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
@@ -3519,6 +3557,7 @@ class MusicService :
         mediaItem: MediaItem?,
         reason: Int,
     ) {
+        cancelTemporarySpeed()
         // The same ID can occupy two queue entries or loop back to the start.
         bufferingRecoveryJob?.cancel()
         bufferingRecoveryJob = null
@@ -5261,6 +5300,7 @@ class MusicService :
         val manualIndices: IntArray,
         val automix: PersistQueue,
         val state: PersistPlayerState,
+        val collectionId: String? = null,
     ) : Serializable {
         private companion object { const val serialVersionUID = 1L }
     }
@@ -5292,11 +5332,21 @@ class MusicService :
 
     // a cheap fingerprint of everything in the queue and automix files: the songs, where in them we are, and how they play
     private fun queueKey(): Int {
-        var key = java.util.Objects.hash(queueTitle, player.currentMediaItemIndex, player.shuffleModeEnabled, player.repeatMode, player.playWhenReady, playerVolume.value)
+        var key = java.util.Objects.hash(queueTitle, _queueCollectionId.value, player.currentMediaItemIndex, player.shuffleModeEnabled, player.repeatMode, player.playWhenReady, playerVolume.value)
         for (i in 0 until player.mediaItemCount) {
             val item = player.getMediaItemAt(i)
             key = 31 * key + item.mediaId.hashCode()
             key = 31 * key + (if (item.isManualQueued) 1 else 0) + (if (item.isAutoplay) 2 else 0)
+        }
+        if (player.shuffleModeEnabled) {
+            val timeline = player.currentTimeline
+            var index = timeline.getFirstWindowIndex(true)
+            repeat(timeline.windowCount) {
+                if (index != C.INDEX_UNSET) {
+                    key = 31 * key + index
+                    index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, true)
+                }
+            }
         }
         automixItems.value.forEach { key = 31 * key + it.mediaId.hashCode() }
         return key
@@ -5306,7 +5356,13 @@ class MusicService :
     fun persistDismissedQueue() {
         if (player.mediaItemCount != 0) return
         // Invalidate a startup restore and stop in-flight queue loading before persisting empty.
+        queueIntentRevision++
+        startupQueueJob?.cancel()
+        startupQueueJob = null
         resetQueueRunway()
+        currentQueue = EmptyQueue
+        queueTitle = null
+        _queueCollectionId.value = null
         queueEditSaveJob?.cancel()
         if (!dataStore.get(PersistentQueueKey, true)) return
         dismissalPending = true
@@ -5380,6 +5436,7 @@ class MusicService :
             if (persistQueue != null && manualIndices != null && persistAutomix != null) {
                 val snapshot = QueueDiskSnapshot(
                     java.util.UUID.randomUUID().toString(), persistQueue, manualIndices, persistAutomix, persistPlayerState,
+                    collectionId = _queueCollectionId.value,
                 )
                 val generation = fullQueueWriteGeneration.incrementAndGet()
                 if (!empty) dismissalPending = false
@@ -5462,6 +5519,7 @@ class MusicService :
             }
             release("stream failure") { clearStreamFailure() }
             release("widget updates") { stopWidgetUpdates() }
+            release("temporary speed") { cancelTemporarySpeed() }
             release("transport") { transport.cancel() }
             release("crossmix") { crossmixDirector.release() }
             scope.cancel()
@@ -6096,6 +6154,7 @@ class MusicService :
         isCrossfading = true
         val currentPlayer = player
 
+        cancelTemporarySpeed()
         fadingPlayer = currentPlayer
         player = nextPlayer
         _playerFlow.value = player
@@ -6913,6 +6972,7 @@ class MusicService :
         }
 
         override fun promote(incoming: ExoPlayer, outgoing: ExoPlayer) {
+            cancelTemporarySpeed()
             fadingPlayer = outgoing
             player = incoming
             _playerFlow.value = incoming

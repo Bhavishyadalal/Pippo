@@ -45,8 +45,7 @@ object SongEditSaver {
         draft: SongEditDraft,
     ): Boolean = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        val song = database.getSongById(songId) ?: return@withContext false
-        val entity = song.song
+        if (database.getSongById(songId) == null) return@withContext false
         val cover = when (val pick = draft.cover) {
             null -> null
             is CoverPick.Link -> pick.url
@@ -54,7 +53,11 @@ object SongEditSaver {
             is CoverPick.Picture -> SongCoverFiles.save(appContext, songId, pick.uri)
         }
 
-        val before = database.songEditBlocking(songId)
+        var saved = false
+        database.withTransaction {
+        val song = getSongById(songId) ?: return@withTransaction
+        val entity = song.song
+        val before = songEditBlocking(songId)
         val title = draft.title.trim().ifBlank { entity.title }
         val album = draft.album.trim().ifBlank { null }
         val oldArtists = song.artists.map { it.id to it.name }
@@ -68,7 +71,6 @@ object SongEditSaver {
             cover = cover ?: before?.cover,
         )
 
-        database.withTransaction {
             upsert(edit)
             update(
                 entity.copy(
@@ -81,7 +83,9 @@ object SongEditSaver {
             )
             if (artistsChanged) replaceArtists(songId, draft.artists)
             draft.customLyrics?.let { upsert(LyricsEntity(id = songId, lyrics = it, provider = LyricsMenuViewModel.USER_EDITED)) }
+            saved = true
         }
+        if (!saved) return@withContext false
 
         // the picture that's the cover now stays, every older one of this song goes
         if (cover != null) SongCoverFiles.deleteStale(appContext, songId, cover)

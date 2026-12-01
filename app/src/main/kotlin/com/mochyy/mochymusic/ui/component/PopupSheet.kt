@@ -576,8 +576,8 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
     }
 
     // A locked front sheet still swallows back, so back can't navigate the app away underneath it.
-    BackHandler(enabled = isFront) {
-        if (!frame.locked) close()
+    BackHandler(enabled = state.frames.lastOrNull() === frame) {
+        if (!frame.locked && !frame.closing) close()
     }
 
     val dragHandle = Modifier.draggable(
