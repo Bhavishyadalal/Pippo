@@ -70,6 +70,15 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
 
     /** Publish a completed file once without replacing a document already in the chosen folder. */
     fun writeNew(parentId: String, name: String, block: (OutputStream) -> Unit) {
+        val directoryKey = tree.authority to parentId
+        val lock = exportLocks[(directoryKey.hashCode() and Int.MAX_VALUE) % exportLocks.size]
+        synchronized(lock) {
+            listed.remove(parentId)
+            writeNewInDirectory(parentId, name, block)
+        }
+    }
+
+    private fun writeNewInDirectory(parentId: String, name: String, block: (OutputStream) -> Unit) {
         val children = childrenOf(parentId)
         children[name]?.let { existing ->
             // A retry can reuse the existing document only if it contains the exact intended bytes.
@@ -100,6 +109,7 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
         val temp = DocumentsContract.createDocument(
             resolver, documentUri(parentId), "application/octet-stream", temporaryName,
         ) ?: throw IOException("Couldn't create a temporary document")
+        var owned = temp
         var published = false
         try {
             val output = resolver.openOutputStream(temp, "w") ?: throw IOException("Couldn't open the document")
@@ -112,10 +122,18 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
             }
             val result = DocumentsContract.renameDocument(resolver, temp, name)
                 ?: throw IOException("This folder cannot publish a completed file")
+            owned = result
+            val actualName = resolver.query(
+                result, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            if (actualName != name) throw IOException("The folder provider changed the export name")
             published = true
             currentChildren[name] = DocumentsContract.getDocumentId(result)
         } finally {
-            if (!published) runCatching { DocumentsContract.deleteDocument(resolver, temp) }
+            if (!published) {
+                listed.remove(parentId)
+                runCatching { DocumentsContract.deleteDocument(resolver, owned) }
+            }
         }
     }
 
@@ -158,6 +176,8 @@ class DocumentTree(private val resolver: ContentResolver, private val tree: Uri)
     }
 
     companion object {
+        private val exportLocks = Array(32) { Any() }
+
         // a name any drive takes: no slashes or colons, no trailing dots, not too long
         fun safeName(raw: String, fallback: String): String {
             val cleaned = raw.replace(BadNameChars, " ").replace(Regex("\\s+"), " ").trim().trimEnd('.', ' ')

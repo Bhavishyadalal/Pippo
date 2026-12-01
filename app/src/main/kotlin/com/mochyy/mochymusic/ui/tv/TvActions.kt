@@ -24,6 +24,7 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.models.toMediaMetadata
 import com.mochyy.mochymusic.playback.PlayerConnection
 import com.mochyy.mochymusic.playback.queues.ListQueue
+import com.mochyy.mochymusic.playback.queues.YouTubePlaylistQueue
 import com.mochyy.mochymusic.playback.queues.YouTubeQueue
 
 // a song as the tv's menu needs it, whether it came from the library or from youtube
@@ -95,6 +96,23 @@ internal class TvActions(
         if (songs.isEmpty()) return
         val list = if (shuffled) songs.shuffled() else songs
         player()?.playQueue(ListQueue(title = title, items = list.map { it.toMediaItem() }, startIndex = if (shuffled) 0 else startIndex))
+    }
+
+    fun playOnlinePlaylist(
+        playlist: PlaylistItem, songs: List<SongItem>, continuation: String?,
+        consumed: Set<String>, index: Int, shuffled: Boolean,
+    ) {
+        if (index !in songs.indices) return
+        player()?.playQueue(
+            YouTubePlaylistQueue(
+                playlistId = playlist.id,
+                playlistTitle = playlist.title,
+                initialSongs = if (shuffled) songs.shuffled() else songs,
+                initialContinuation = continuation,
+                startIndex = if (shuffled) 0 else index,
+                initialConsumedContinuations = consumed,
+            ),
+        )
     }
 
     fun playNext(song: TvSongRef) = player()?.playNext(song.mediaItem())

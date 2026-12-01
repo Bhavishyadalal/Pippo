@@ -18,6 +18,7 @@ import coil3.size.Precision
 import coil3.size.Scale
 import com.mochyy.mochymusic.modules.SharedLookups
 import com.mochyy.mochymusic.ui.utils.resize
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,39 +62,52 @@ internal object ArtworkLoader {
             return
         }
 
+        var bestEdge = 0
+        fun consider(image: Image?) {
+            if (image == null) return
+            val edge = maxOf(image.width, image.height)
+            if (edge <= bestEdge) return
+            bestEdge = edge
+            show(image)
+        }
+
         val cachedPreferred = load(context, preferred, ArtworkResolution.Preferred, cachedOnly = true).image
-        cachedPreferred?.let(show)
-        if (cachedPreferred != null && maxOf(cachedPreferred.width, cachedPreferred.height) > ArtworkResolution.Fallback) return
+        consider(cachedPreferred)
+        if (bestEdge > ArtworkResolution.Fallback) return
+
         val legacy = url.resize(ArtworkResolution.Preferred, ArtworkResolution.Preferred)
         if (legacy != preferred) {
-            val cachedLegacy = load(context, legacy, ArtworkResolution.Preferred, cachedOnly = true).image
-            if (cachedLegacy != null && maxOf(cachedLegacy.width, cachedLegacy.height) > ArtworkResolution.Fallback) {
-                show(cachedLegacy)
-                return
-            }
+            consider(load(context, legacy, ArtworkResolution.Preferred, cachedOnly = true).image)
+            if (bestEdge > ArtworkResolution.Fallback) return
         }
 
         val alternatives = listOf(fallback, url).distinct().filter { it != preferred }
         val previousFallback = url.resize(ArtworkResolution.Fallback, ArtworkResolution.Fallback)
-        val preview = cachedPreferred ?: (alternatives + previousFallback).distinct().filter { it != preferred }.firstNotNullOfOrNull {
-            load(context, it, ArtworkResolution.Fallback, cachedOnly = true).image
+        for (candidate in (alternatives + previousFallback).distinct()) {
+            if (candidate == preferred) continue
+            consider(load(context, candidate, ArtworkResolution.Fallback, cachedOnly = true).image)
+            if (bestEdge >= ArtworkResolution.Fallback) break
         }
-        if (preview !== cachedPreferred) preview?.let(show)
         if (!online) return
 
-        prefetches.awaitPending(preferred)
+        try {
+            prefetches.awaitPending(preferred)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Speculative disk warming may fail. Foreground loading still gets its own attempt.
+        }
         val first = if (cachedPreferred == null) load(context, preferred, ArtworkResolution.Preferred) else Attempt(cachedPreferred)
-        first.image?.let(show)
-        if (first.image != null && (maxOf(first.image.width, first.image.height) > ArtworkResolution.Fallback || alternatives.isEmpty())) return
-        val fallbackImage = if (preview == null && (first.image == null || maxOf(first.image.width, first.image.height) < ArtworkResolution.Fallback)) {
-            alternatives.firstNotNullOfOrNull { load(context, it, ArtworkResolution.Fallback).image }?.also(show)
-        } else null
-        val available = preview ?: first.image ?: fallbackImage
-        if (first.retryable && (available != null || alternatives.isEmpty())) {
-            delay(RetryDelayMs)
-            if (canRetryUpgrade(context)) {
-                load(context, preferred, ArtworkResolution.Preferred).image?.let(show)
+        consider(first.image)
+        if (bestEdge < ArtworkResolution.Fallback) {
+            for (candidate in alternatives) {
+                consider(load(context, candidate, ArtworkResolution.Fallback).image)
+                if (bestEdge >= ArtworkResolution.Fallback) break
             }
+        }
+        if (first.retryable) {
+            delay(RetryDelayMs)
+            if (canRetryUpgrade(context)) consider(load(context, preferred, ArtworkResolution.Preferred).image)
         }
     }
 

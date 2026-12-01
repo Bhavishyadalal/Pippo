@@ -1225,9 +1225,8 @@ interface DatabaseDao {
         songIds: List<String>,
     ): List<String>
 
-    /** Takes back songs just appended to a playlist (they sit at [fromPosition] or later). */
-    @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId AND songId IN (:songIds) AND position >= :fromPosition")
-    fun removeAddedSongs(playlistId: String, songIds: List<String>, fromPosition: Int)
+    @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId AND id IN (:mappingIds)")
+    fun removePlaylistOccurrences(playlistId: String, mappingIds: List<Long>)
 
     @Query("UPDATE playlist_song_map SET position = position + :by WHERE playlistId = :playlistId")
     fun shiftPlaylistPositions(playlistId: String, by: Int)
@@ -1244,19 +1243,20 @@ interface DatabaseDao {
     @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_song_map WHERE playlistId = :playlistId")
     fun nextPlaylistPosition(playlistId: String): Int
 
-    @Transaction
     fun addSongToPlaylist(playlist: Playlist, songIds: List<String>) {
-        var position = nextPlaylistPosition(playlist.id)
-        songIds.forEach { id ->
-            insert(
-                PlaylistSongMap(
-                    songId = id,
-                    playlistId = playlist.id,
-                    position = position++
-                )
-            )
-        }
+        appendPlaylistSongs(playlist.id, songIds)
     }
+
+    @Transaction
+    fun appendPlaylistSongs(playlistId: String, songIds: List<String>): List<Long> {
+        val firstPosition = nextPlaylistPosition(playlistId)
+        return songIds.mapIndexed { index, songId ->
+            insertPlaylistOccurrence(PlaylistSongMap(songId = songId, playlistId = playlistId, position = firstPosition + index))
+        }.filter { it != -1L }
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertPlaylistOccurrence(map: PlaylistSongMap): Long
 
     fun downloadedSongs(
         sortType: SongSortType,
