@@ -6,6 +6,14 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
+import com.mochyy.mochymusic.ui.component.RemoteFocus
+import com.mochyy.mochymusic.ui.component.RoundedHighlight
+import com.mochyy.mochymusic.ui.theme.PippoFilterColors
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -70,6 +78,11 @@ internal fun LazyListScope.libraryLocalTab(
     // an empty page, and the import card above already says what to do.
     if (data.songs.isNotEmpty()) {
         libraryShelfCards(data, navController, spaceAbove = 16.dp)
+    } else {
+        item(key = "local_empty") {
+            LibraryEmptyState(title = stringResource(R.string.pippo_library_local_title),
+                text = stringResource(R.string.pippo_library_local_detail), icon = R.drawable.download)
+        }
     }
 
     item(key = "local_manage") {
@@ -114,7 +127,8 @@ private fun LocalCard(onClick: () -> Unit, modifier: Modifier = Modifier, conten
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(SearchColors.Tile)
-            .clickable(role = Role.Button, onClick = onClick)
+            .border(1.dp, PippoFilterColors.border, RoundedCornerShape(20.dp))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(20.dp), role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 18.dp),
     ) {
         content()
@@ -125,10 +139,7 @@ private fun LocalCard(onClick: () -> Unit, modifier: Modifier = Modifier, conten
 private fun LocalCardTitle(text: String) {
     Text(
         text = text,
-        color = SearchColors.Primary,
-        fontSize = 20.sp,
-        lineHeight = 24.sp,
-        letterSpacing = (-0.3).sp,
-        fontWeight = FontWeight.Bold,
+        color = PippoFilterColors.primary,
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
     )
 }
