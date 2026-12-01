@@ -6,6 +6,7 @@
 
 package com.mochyy.mochymusic.viewmodels
 
+import kotlinx.coroutines.flow.mapNotNull
 import androidx.compose.runtime.Immutable
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.db.entities.Artist
@@ -26,7 +27,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,23 +49,21 @@ enum class LibraryShelfKind(val key: String, val label: String) {
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryShelf internal constructor(
     source: Flow<List<Song>>,
-    libraryPlaylists: StateFlow<List<Playlist>>,
+    libraryPlaylists: Flow<List<Playlist>>,
     database: MusicDatabase,
     scope: CoroutineScope,
     refreshArtists: (suspend (List<Artist>) -> Unit)? = null,
 ) {
-    private val loaded = MutableStateFlow(false)
-
-    /** False until the songs have been read once, so a tab can wait instead of flashing "empty". */
-    val isLoaded: StateFlow<Boolean> = loaded.asStateFlow()
-
-    /** The shelf's songs, newest first. Every count on its tab comes from this list and nothing else. */
-    val songs: StateFlow<List<Song>> = source
-        .onEach { loaded.value = true }
+    /** The first song payload and its read status are published together. */
+    val songsRead = source.libraryRead(scope)
+    private val loadedSongs = songsRead.mapNotNull { it.value }
+    val isLoaded: StateFlow<Boolean> = songsRead.map { it.value != null }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), false)
+    val songs: StateFlow<List<Song>> = loadedSongs
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Only the liked songs that are on the shelf; every liked song is what Liked songs is for. */
-    val liked: StateFlow<List<Song>> = songs
+    val liked: StateFlow<List<Song>> = loadedSongs
         .map { list -> list.filter { it.song.liked } }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -74,9 +72,11 @@ class LibraryShelf internal constructor(
      * a downloaded or cached song that was never added to the library has no album in the
      * Library's list, and an imported file only has its album as a tag. See [ShelfAlbum].
      */
-    val albums: StateFlow<List<ShelfAlbum>> = songs
+    val albumsRead = loadedSongs
         .map { groupShelfAlbums(it) }
         .flowOn(Dispatchers.Default)
+        .libraryRead(scope)
+    val albums = albumsRead.map { it.value.orEmpty() }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /**
@@ -84,7 +84,7 @@ class LibraryShelf internal constructor(
      * newest song first. Same rule as the Library's own artist list: only artists that have a page
      * to open (a YouTube channel, or one made for an imported file).
      */
-    val artists: StateFlow<List<Artist>> = songs
+    val artistsRead = loadedSongs
         .map { list ->
             list.flatMap { it.artists }
                 .filter { it.isYouTubeArtist || it.isLocal }
@@ -93,6 +93,8 @@ class LibraryShelf internal constructor(
         }
         .flowOn(Dispatchers.Default)
         .withArtistRefresh(refreshArtists)
+        .libraryRead(scope)
+    val artists = artistsRead.map { it.value.orEmpty() }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /**
@@ -100,9 +102,9 @@ class LibraryShelf internal constructor(
      * songs change, and whenever a playlist does - [libraryPlaylists] re-emits when a song is added
      * to or taken out of one.
      */
-    val playlists: StateFlow<List<Playlist>> = combine(
+    val playlistsRead = combine(
         libraryPlaylists,
-        songs.map { list -> list.map { it.id } }.distinctUntilChanged(),
+        loadedSongs.map { list -> list.map { it.id } }.distinctUntilChanged(),
     ) { lists, ids -> lists to ids }
         .mapLatest { (lists, ids) ->
             if (lists.isEmpty() || ids.isEmpty()) return@mapLatest emptyList<Playlist>()
@@ -113,6 +115,8 @@ class LibraryShelf internal constructor(
             lists.filter { it.id in containing }
         }
         .flowOn(Dispatchers.IO)
+        .libraryRead(scope)
+    val playlists = playlistsRead.map { it.value.orEmpty() }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 }
 
@@ -148,7 +152,7 @@ data class ShelfAlbum(
     val songs: List<Song>,
 )
 
-private fun groupShelfAlbums(songs: List<Song>): List<ShelfAlbum> =
+internal fun groupShelfAlbums(songs: List<Song>): List<ShelfAlbum> =
     songs
         .groupBy { song ->
             song.album?.id
