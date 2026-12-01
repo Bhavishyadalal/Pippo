@@ -1683,7 +1683,7 @@ class MusicService :
                             val resume = state?.takeIf { it.currentMediaItemIndex == index && it.currentPosition >= 0L }
                             runCatching {
                                 saved.copy(mediaItemIndex = index, position = resume?.currentPosition ?: saved.position)
-                                    .toQueue().withRestoredManualSongs(manual, snapshot?.collectionId)
+                                    .toQueue().withRestoredManualSongs(manual, snapshot?.collectionId, snapshot?.shuffleOrder, state?.shuffleModeEnabled)
                             }.onFailure { Timber.tag(TAG).w(it, "Failed to restore persisted queue") }.getOrNull()
                         }
                         val savedAutomix = if (readLegacy) readQueueFile<PersistQueue>(PERSISTENT_AUTOMIX_FILE)
@@ -2077,16 +2077,18 @@ class MusicService :
     }
 
     /** Marks the songs the user had queued by hand when the queue was saved, so a restart doesn't turn them into ordinary ones. */
-    private fun Queue.withRestoredManualSongs(indices: IntArray?, restoredCollectionId: String?): Queue {
+    private fun Queue.withRestoredManualSongs(indices: IntArray?, restoredCollectionId: String?, shuffleOrder: IntArray?, shuffleEnabled: Boolean?): Queue {
         if (this !is ListQueue) return this
         val manual = indices?.toSet().orEmpty()
-        if (manual.isEmpty() && restoredCollectionId == null) return this
+        if (manual.isEmpty() && restoredCollectionId == null && shuffleEnabled == null) return this
         return ListQueue(
             title = title,
             items = items.mapIndexed { i, item -> if (i in manual) item.withManualQueued(true) else item },
             startIndex = startIndex,
             position = position,
             collectionId = restoredCollectionId ?: collectionId,
+            restoredShuffleOrder = shuffleOrder?.toList()?.takeIf { order -> order.size == items.size && order.toSet().size == items.size && order.all { it in items.indices } },
+            restoredShuffleEnabled = shuffleEnabled,
         )
     }
 
@@ -2592,6 +2594,13 @@ class MusicService :
         initialQueueJob = scope.launch(SilentHandler) {
             try {
                 loadInitialQueue(queue, generation, playWhenReady, blend, read, manual)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (generation == queueGeneration) {
+                    Timber.tag(TAG).w(error, "Couldn't load selected queue")
+                    com.mochyy.mochymusic.ui.component.TopToaster.error(getString(R.string.try_again))
+                }
             } finally {
                 if (generation == queueGeneration) {
                     initialQueueLoading = false
@@ -2627,7 +2636,10 @@ class MusicService :
         // bailing here used to leave the queue with only that one song.
         if (preloadId != null && player.currentMediaItem?.mediaId != preloadId) return
 
-        if (initialStatus.items.isEmpty()) return
+        if (initialStatus.items.isEmpty()) {
+            com.mochyy.mochymusic.ui.component.TopToaster.error(getString(R.string.search_no_results))
+            return
+        }
         if (preloadId != null) {
             val items = initialStatus.items
             val preloadIndex = initialStatus.mediaItemIndex.takeIf { items.getOrNull(it)?.mediaId == preloadId }
@@ -2670,10 +2682,20 @@ class MusicService :
         currentQueue = queue
         queueTitle = initialStatus.title
         _queueCollectionId.value = queue.collectionId
-        if (player.shuffleModeEnabled) {
-            val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
-            applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
+        if (dataStore.get(RememberShuffleAndRepeatKey, true)) {
+            (queue as? ListQueue)?.restoredShuffleEnabled?.let { player.shuffleModeEnabled = it }
         }
+        if (player.shuffleModeEnabled) {
+            val order = initialStatus.restoredShuffleOrder
+            if (order != null && manual.isEmpty() && order.size == player.mediaItemCount &&
+                order.toSet().size == player.mediaItemCount && order.all { it in 0 until player.mediaItemCount }) {
+                player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
+            } else {
+                val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+                applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
+            }
+        }
+        scheduleQueueEditSave()
     }
 
     private fun resetQueueRunway() {
@@ -5301,6 +5323,7 @@ class MusicService :
         val automix: PersistQueue,
         val state: PersistPlayerState,
         val collectionId: String? = null,
+        val shuffleOrder: IntArray? = null,
     ) : Serializable {
         private companion object { const val serialVersionUID = 1L }
     }
@@ -5386,11 +5409,15 @@ class MusicService :
             // Refill unplayed Autoplay suggestions after restore using the current preference.
             // The saved format doesn't carry the Autoplay flag.
             val currentIndex = player.currentMediaItemIndex
+            val savedIndices = mutableListOf<Int>()
             val savedItems = if (writeQueue) {
                 var itemsBeforeCurrent = 0
                 player.mediaItems.filterIndexed { index, item ->
                     val keep = (index <= currentIndex || !item.isAutoplay) && item.metadata != null
-                    if (keep && index < currentIndex) itemsBeforeCurrent++
+                    if (keep) {
+                        savedIndices.add(index)
+                        if (index < currentIndex) itemsBeforeCurrent++
+                    }
                     keep
                 }.also { items ->
                     savedQueueIndex = itemsBeforeCurrent.coerceAtMost(items.lastIndex.coerceAtLeast(0))
@@ -5434,9 +5461,23 @@ class MusicService :
             )
 
             if (persistQueue != null && manualIndices != null && persistAutomix != null) {
+                val restoredOrder = if (player.shuffleModeEnabled) {
+                    val indexMap = savedIndices.mapIndexed { i, old -> old to i }.toMap()
+                    val timeline = player.currentTimeline
+                    var next = timeline.getFirstWindowIndex(true)
+                    buildList {
+                        repeat(timeline.windowCount) {
+                            if (next != C.INDEX_UNSET) {
+                                indexMap[next]?.let { add(it) }
+                                next = timeline.getNextWindowIndex(next, Player.REPEAT_MODE_OFF, true)
+                            }
+                        }
+                    }.toIntArray()
+                } else null
                 val snapshot = QueueDiskSnapshot(
                     java.util.UUID.randomUUID().toString(), persistQueue, manualIndices, persistAutomix, persistPlayerState,
                     collectionId = _queueCollectionId.value,
+                    shuffleOrder = restoredOrder,
                 )
                 val generation = fullQueueWriteGeneration.incrementAndGet()
                 if (!empty) dismissalPending = false

@@ -163,7 +163,10 @@ internal fun groupShelfAlbums(songs: List<Song>): List<ShelfAlbum> =
         .groupBy { song ->
             song.album?.id
                 ?: song.song.albumId
-                ?: song.song.albumName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { "tag:$it" }
+                ?: song.song.albumName?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it.isNotEmpty() }?.let { title ->
+                    val artists = song.artists.map { it.id.ifBlank { it.name.lowercase(java.util.Locale.ROOT) } }.sorted()
+                    "tag:${title.length}:$title:${artists.joinToString("|") { "${it.length}:$it" }}:${song.song.year ?: ""}"
+                }
         }
         .mapNotNull { (key, group) ->
             if (key == null) return@mapNotNull null

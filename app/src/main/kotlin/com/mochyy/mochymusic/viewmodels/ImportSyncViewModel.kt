@@ -159,7 +159,12 @@ class ImportSyncViewModel @Inject constructor(
 
     /** Signs out but keeps everything already synced in the library. */
     fun signOut() {
-        viewModelScope.launch(Dispatchers.IO) { App.forgetAccount(context) }
+        val revision = App.beginAccountChange()
+        viewModelScope.launch(Dispatchers.IO) {
+            try { App.forgetAccount(context, revision = revision) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { com.mochyy.mochymusic.utils.reportException(error) }
+        }
     }
 
     private fun queryColumn(uri: Uri, column: String): String? = runCatching {

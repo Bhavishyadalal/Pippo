@@ -1206,9 +1206,12 @@ class SyncUtils @Inject constructor(
 
             updateState { copy(overallStatus = SyncStatus.Completed, currentOperation = "") }
             Timber.d("clearAllSyncedContent: Cleanup completed successfully")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Timber.e(e, "clearAllSyncedContent: Error during cleanup")
             updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
+            throw e
         }
     }
 

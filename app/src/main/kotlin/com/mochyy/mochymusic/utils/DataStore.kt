@@ -90,6 +90,7 @@ object PreferencesCache {
 
     @Volatile
     private var warm: Boolean = false
+    private val publishLock = Any()
 
     private val writeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -101,9 +102,11 @@ object PreferencesCache {
         val store = context.applicationContext.dataStore
         scope.launch(Dispatchers.IO) {
             store.data.retryPreferenceReads().collect { prefs ->
-                plain = prefs
-                warm = true
-                snapshotState.value = prefs
+                synchronized(publishLock) {
+                    plain = prefs
+                    warm = true
+                    snapshotState.value = prefs
+                }
             }
         }
     }
@@ -118,10 +121,15 @@ object PreferencesCache {
             // The app-scope observer will publish the committed settings when storage recovers.
             return plain
         }
-        plain = prefs
-        warm = true
-        snapshotState.value = prefs
-        return prefs
+        return synchronized(publishLock) {
+            // The continuous observer may have published a newer committed snapshot during the read.
+            if (!warm) {
+                plain = prefs
+                warm = true
+                snapshotState.value = prefs
+            }
+            plain
+        }
     }
 
     internal suspend fun committedAfterWrites(store: DataStore<Preferences>): Preferences {

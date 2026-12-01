@@ -245,6 +245,14 @@ class PlayerConnection(
     // Stable, collision-safe occurrence IDs for the currently attached timeline.
     // Allocated on the player's main thread, never reused for a removed occurrence.
     private val queueIds = HashMap<Any, Int>()
+    private val queueWireEpoch = java.util.UUID.randomUUID().toString()
+
+    /** Opaque occurrence identity for a remote queue row, read only on the player's thread. */
+    internal fun queueWireToken(index: Int): String? {
+        if (attachedPlayer !== player || index !in 0 until player.mediaItemCount) return null
+        val uid = player.currentTimeline.getWindow(index, Timeline.Window()).uid
+        return "$queueWireEpoch:${queueIds.getOrPut(uid) { nextQueueId++ }}"
+    }
     private var nextQueueId = 1
     private var snapshotWindows: List<Timeline.Window>? = null
     private var snapshotItems: List<com.mochyy.mochymusic.ui.player.models.QueueItemData> = emptyList()
@@ -510,6 +518,11 @@ class PlayerConnection(
         if (from == C.INDEX_UNSET || after == C.INDEX_UNSET || from == after ||
             from == player.currentMediaItemIndex
         ) return false
+        val orderBefore = playOrder()
+        val current = orderBefore.indexOf(player.currentMediaItemIndex)
+        val source = orderBefore.indexOf(from)
+        val anchor = orderBefore.indexOf(after)
+        if (current < 0 || source <= current || anchor < current) return false
         return try {
             if (!player.shuffleModeEnabled) {
                 // moveMediaItem takes the final index, counted once the song is out of the way.
@@ -517,7 +530,7 @@ class PlayerConnection(
                 if (to != from) player.moveMediaItem(from, to)
             } else {
                 // Shuffled, the play order is the shuffle order, not the item order: reorder that.
-                val order = playOrder()
+                val order = orderBefore
                 order.remove(from)
                 order.add(order.indexOf(after) + 1, from)
                 player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))

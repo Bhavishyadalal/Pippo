@@ -42,14 +42,15 @@ internal class LinkControlRoutes(
             "/play" -> {
                 val songs = LinkSongs.listFromJson(body.optJSONArray("songs"))
                 if (songs.isEmpty()) return LinkResponse.status(400)
-                val start = body.optInt("index").coerceIn(0, songs.lastIndex)
+                val start = body.optInt("index", 0)
+                if (start !in songs.indices) return LinkResponse.status(400)
                 onMain {
                     connection.service.playQueue(
                         ListQueue(
                             title = body.optString("title").ifBlank { null },
                             items = songs.map { it.toMediaItem() },
                             startIndex = start,
-                            position = body.optLong("position"),
+                            position = body.optLong("position").coerceAtLeast(0L),
                         ),
                     )
                     onOpenPlayer()
@@ -68,24 +69,29 @@ internal class LinkControlRoutes(
             }
             "/jump" -> {
                 val index = body.optInt("index", -1)
-                onMain {
+                var accepted = false
+                onMainAndWait {
                     val player = connection.player
-                    if (index in 0 until player.mediaItemCount) {
+                    if (matchesQueueRow(connection, body, index)) {
+                        connection.service.transport.cancel()
                         player.seekToDefaultPosition(index)
-                        if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) player.prepare()
-                        player.playWhenReady = true
+                        connection.play()
+                        accepted = true
                     }
                 }
-                ok()
+                if (accepted) ok() else LinkResponse.status(409)
             }
             "/remove" -> {
                 val index = body.optInt("index", -1)
-                onMain {
+                var accepted = false
+                onMainAndWait {
                     val player = connection.player
-                    // the song playing stays, the same as on the queue page
-                    if (index in 0 until player.mediaItemCount && index != player.currentMediaItemIndex) player.removeMediaItem(index)
+                    if (index != player.currentMediaItemIndex && matchesQueueRow(connection, body, index)) {
+                        player.removeMediaItem(index)
+                        accepted = true
+                    }
                 }
-                ok()
+                if (accepted) ok() else LinkResponse.status(409)
             }
             "/control" -> control(connection, body)
             // older phones change the look through here instead of the settings
@@ -110,7 +116,7 @@ internal class LinkControlRoutes(
             "sync" -> onSync()
             else -> onMain {
                 when (body.optString("action")) {
-                    "toggle" -> connection.player.togglePlayPause()
+                    "toggle" -> connection.togglePlayPause()
                     "play" -> connection.play()
                     "pause" -> connection.pause()
                     "next" -> connection.seekToNext()
@@ -135,7 +141,7 @@ internal class LinkControlRoutes(
                 .put("position", player.currentPosition.coerceAtLeast(0L))
                 .put("duration", player.duration.coerceAtLeast(0L))
                 .put("index", player.currentMediaItemIndex)
-                .put("upNext", upNext(player))
+                .put("upNext", upNext(connection))
                 .apply { song?.let { put("song", LinkSongs.toJson(it)) } }
         }
         val songId = json.optJSONObject("song")?.optString("id")
@@ -148,7 +154,17 @@ internal class LinkControlRoutes(
     }
 
     // the songs still to play, in the order they will, shuffle included
-    private fun upNext(player: Player): JSONArray {
+    private fun matchesQueueRow(connection: PlayerConnection, body: JSONObject, index: Int): Boolean {
+        val player = connection.player
+        if (index !in 0 until player.mediaItemCount) return false
+        val expected = body.optString("occurrence")
+        if (expected.isNotBlank() && connection.queueWireToken(index) != expected) return false
+        val id = body.optString("mediaId")
+        return id.isBlank() || player.getMediaItemAt(index).mediaId == id
+    }
+
+    private fun upNext(connection: PlayerConnection): JSONArray {
+        val player = connection.player
         val out = JSONArray()
         val timeline = player.currentTimeline
         if (timeline.isEmpty) return out
@@ -157,7 +173,9 @@ internal class LinkControlRoutes(
             index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
             if (index == C.INDEX_UNSET) break
             val song = player.getMediaItemAt(index).metadata ?: continue
-            out.put(JSONObject().put("index", index).put("song", LinkSongs.toJson(song)))
+            out.put(JSONObject().put("index", index).put("song", LinkSongs.toJson(song)).apply {
+                connection.queueWireToken(index)?.let { put("occurrence", it) }
+            })
         }
         return out
     }
@@ -169,15 +187,11 @@ internal class LinkControlRoutes(
     }
 
     private fun onMainAndWait(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) { block(); return }
         val done = CountDownLatch(1)
-        main.post {
-            try {
-                block()
-            } finally {
-                done.countDown()
-            }
-        }
-        done.await(2, TimeUnit.SECONDS)
+        val action = Runnable { try { block() } finally { done.countDown() } }
+        main.post(action)
+        if (!done.await(2, TimeUnit.SECONDS)) main.removeCallbacks(action)
     }
 
     private companion object {

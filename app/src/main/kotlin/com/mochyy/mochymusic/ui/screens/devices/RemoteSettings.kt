@@ -59,7 +59,7 @@ private fun RemoteSettingsForTarget(link: DevicesLink, target: RemoteTarget) {
         loading = true
         failed = false
         try {
-            val got = link.remote.settings()
+            val got = link.remote.settings(target)
             if (currentTarget == target.id) {
                 settings = got
                 failed = got == null
@@ -83,7 +83,7 @@ private fun RemoteSettingsForTarget(link: DevicesLink, target: RemoteTarget) {
         settings = previous.map { if (it.key == setting.key) it.copy(value = value) else it }
         scope.launch {
             try {
-                val fresh = link.remote.changeSetting(setting.key, value)
+                val fresh = link.remote.changeSetting(target, setting.key, value)
                 if (currentTarget != target.id) return@launch
                 if (fresh != null) settings = fresh
                 else throw java.io.IOException("Remote setting not acknowledged")
@@ -176,7 +176,7 @@ private fun ChoiceRow(setting: RemoteSetting, enabled: Boolean, onPick: (String)
 private fun SecondsRow(setting: RemoteSetting, enabled: Boolean, onPick: (Float) -> Unit) {
     val stored = (setting.value as? Number)?.toFloat() ?: setting.min
     var dragged by remember(setting.key, stored) { mutableFloatStateOf(stored) }
-    val steps = ((setting.max - setting.min) / setting.step).roundToInt() - 1
+    val steps = (((setting.max - setting.min) / setting.step).takeIf { it.isFinite() } ?: 1f).roundToInt().coerceIn(1, 1000) - 1
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(setting.title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f))

@@ -45,6 +45,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import timber.log.Timber
 import javax.inject.Inject
 import com.mochyy.mochymusic.link.isTelevision
@@ -255,19 +259,24 @@ class App : Application(), SingletonImageLoader.Factory {
 
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data.retryPreferenceReads()
-                .map { it[VisitorDataKey] }
+                .map { it[VisitorDataKey] to it[InnerTubeCookieKey] }
                 .distinctUntilChanged()
-                .collect { visitorData ->
-                    YouTube.visitorData = visitorData?.takeIf { it != "null" }
-                        ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
-                            try {
-                                dataStore.edit { settings ->
-                                    if (settings[VisitorDataKey] == visitorData) settings[VisitorDataKey] = newVisitorData
-                                }
-                            } catch (_: SecretStorageException) {
-                                Timber.w("Couldn't securely persist the visitor session")
+                .collect { (visitorData, cookie) ->
+                    val revision = accountRevision.get()
+                    val known = visitorData?.takeIf { it != "null" }
+                    if (known != null) {
+                        if (revision == accountRevision.get()) YouTube.visitorData = known
+                    } else {
+                        val fresh = YouTube.visitorData().getOrNull()
+                        if (fresh != null) try {
+                            val saved = dataStore.edit { settings ->
+                                if (revision == accountRevision.get() && settings[VisitorDataKey] == visitorData && settings[InnerTubeCookieKey] == cookie) settings[VisitorDataKey] = fresh
                             }
+                            if (revision == accountRevision.get() && saved[InnerTubeCookieKey] == cookie) YouTube.visitorData = saved[VisitorDataKey]
+                        } catch (_: SecretStorageException) {
+                            Timber.w("Couldn't securely persist the visitor session")
                         }
+                    }
                 }
         }
 
@@ -293,7 +302,8 @@ class App : Application(), SingletonImageLoader.Factory {
                         YouTube.cookie = cookie
                     } catch (e: Exception) {
                         Timber.e(e, "Could not parse cookie. Clearing existing cookie.")
-                        forgetAccount(this@App)
+                        val revision = accountRevision.get()
+                        forgetAccount(this@App, revision = revision, onlyIfCookie = cookie)
                     }
                 }
         }
@@ -391,7 +401,19 @@ class App : Application(), SingletonImageLoader.Factory {
     }
 
     companion object {
-        suspend fun forgetAccount(context: Context) {
+        private val accountRevision = java.util.concurrent.atomic.AtomicLong()
+        private val accountMutation = Mutex()
+        internal fun beginAccountChange(): Long = accountRevision.incrementAndGet()
+        internal fun ownsAccountChange(revision: Long): Boolean = accountRevision.get() == revision
+        internal suspend fun commitAccountChange(revision: Long, block: suspend () -> Unit): Boolean = accountMutation.withLock {
+            if (!ownsAccountChange(revision)) return@withLock false
+            block()
+            ownsAccountChange(revision)
+        }
+        suspend fun forgetAccount(context: Context, revision: Long = beginAccountChange(), onlyIfCookie: String? = null, beforeClear: suspend () -> Unit = {}): Boolean = accountMutation.withLock {
+            if (!ownsAccountChange(revision)) return@withLock false
+            if (onlyIfCookie != null && context.dataStore.data.first()[InnerTubeCookieKey] != onlyIfCookie) return@withLock false
+            beforeClear()
             Timber.d("forgetAccount: Starting logout process")
 
             Timber.d("forgetAccount: Clearing DataStore preferences")
@@ -415,13 +437,16 @@ class App : Application(), SingletonImageLoader.Factory {
             Timber.d("forgetAccount: Clearing WebView CookieManager")
             withContext(Dispatchers.Main) {
                 android.webkit.CookieManager.getInstance().apply {
-                    removeAllCookies { removed ->
-                        Timber.d("forgetAccount: CookieManager.removeAllCookies callback: removed=$removed")
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        suspendCancellableCoroutine<Unit> { continuation ->
+                            removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
+                        }
+                        flush()
                     }
-                    flush()
                 }
             }
             Timber.d("forgetAccount: Logout process complete")
+            ownsAccountChange(revision)
         }
     }
 }

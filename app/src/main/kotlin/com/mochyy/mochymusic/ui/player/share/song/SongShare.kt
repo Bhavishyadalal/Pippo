@@ -173,7 +173,7 @@ private fun SongShareDialog(
 @Composable
 private fun MovesThePlayhead(session: SongShareSession) {
     LaunchedEffect(session) {
-        snapshotFlow { session.isVideo && session.previewWanted }.collectLatest { moving ->
+        snapshotFlow { session.previewPlays }.collectLatest { moving ->
             if (!moving) {
                 session.playhead.longValue = session.windowStartMs
                 return@collectLatest

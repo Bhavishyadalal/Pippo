@@ -26,6 +26,7 @@ interface Queue {
         val items: List<MediaItem>,
         val mediaItemIndex: Int,
         val position: Long = 0L,
+        val restoredShuffleOrder: List<Int>? = null,
     ) {
         fun filterExplicit(enabled: Boolean = true): Status =
             if (enabled) excluding { it.metadata?.explicit == true } else this
@@ -50,7 +51,12 @@ interface Queue {
             // filtered out, start at the next remaining song with a fresh position.
             val next = retained.indexOfFirst { it.index >= mediaItemIndex }
             val index = if (next < 0) retained.lastIndex else next
+            val remappedOrder = restoredShuffleOrder?.let { order ->
+                val indices = retained.mapIndexed { i, item -> item.index to i }.toMap()
+                order.mapNotNull { indices[it] }
+            }
             return copy(
+                restoredShuffleOrder = remappedOrder,
                 items = retained.map { it.value },
                 mediaItemIndex = index,
                 position = if (retained[index].index == mediaItemIndex) position else 0L,

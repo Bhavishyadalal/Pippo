@@ -134,21 +134,21 @@ class RemoteControl @Inject constructor(
     // a tv pulls the phone's library now, so a playlist change made here shows there straight away
     fun syncLibrary() = command("sync")
 
-    fun jump(index: Int) = send("/jump", JSONObject().put("index", index))
+    fun jump(item: RemoteQueueItem) = send("/jump", queueRequest(item))
 
-    fun remove(index: Int) {
-        _now.update { now -> now?.copy(upNext = now.upNext.filterNot { it.index == index }) }
-        send("/remove", JSONObject().put("index", index))
-    }
+    fun remove(item: RemoteQueueItem) = send("/remove", queueRequest(item))
+
+    private fun queueRequest(item: RemoteQueueItem) = JSONObject().put("index", item.index).put("mediaId", item.song.id)
+        .apply { item.occurrence?.let { put("occurrence", it) } }
 
     // the steered device's settings, in its own words; null when it couldn't be reached
-    suspend fun settings(): List<RemoteSetting>? {
-        val target = _target.value ?: return null
+    suspend fun settings(target: RemoteTarget): List<RemoteSetting>? {
+        if (!owns(target)) return null
         return ask(target, "/settings", null)?.takeIf { owns(target) }?.let(RemoteSetting::listFromJson)
     }
 
-    suspend fun changeSetting(key: String, value: Any): List<RemoteSetting>? {
-        val target = _target.value ?: return null
+    suspend fun changeSetting(target: RemoteTarget, key: String, value: Any): List<RemoteSetting>? {
+        if (!owns(target)) return null
         return ask(target, "/settings", JSONObject().put("key", key).put("value", value))?.takeIf { owns(target) }?.let(RemoteSetting::listFromJson)
     }
 
@@ -195,13 +195,16 @@ class RemoteControl @Inject constructor(
         if (songs.isEmpty()) return
         val body = JSONObject().put("songs", LinkSongs.listToJson(songs)).put("index", 0).put("position", player.currentPosition)
         val generation = connection.progressState.value.playbackGeneration
+        val pauseGeneration = connection.service.transport.pauseGeneration
+        val originalIntent = player.playWhenReady
         invalidatePlay()
         val revision = playRevision
         playJob = scope.launch(Dispatchers.Main.immediate) {
             val sent = ask(target, "/play", body)
             if (sent != null) withContext(Dispatchers.Main) {
                 if (owns(target) && revision == playRevision && LinkPlayer.connection === connection &&
-                    connection.player === player && connection.progressState.value.playbackGeneration == generation) connection.pause()
+                    connection.player === player && connection.progressState.value.playbackGeneration == generation &&
+                    connection.service.transport.pauseGeneration == pauseGeneration && player.playWhenReady == originalIntent) connection.pause()
             }
             if (revision == playRevision) announce(target, sent, R.string.tv_menu_sent, songs.first())
         }

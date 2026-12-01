@@ -46,6 +46,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.navigation.NavController
 import com.mochyy.mochymusic.LocalPlayerAwareWindowInsets
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.App
 import com.mochyy.mochymusic.constants.AccountChannelHandleKey
 import com.mochyy.mochymusic.constants.AccountEmailKey
 import com.mochyy.mochymusic.constants.AccountNameKey
@@ -165,6 +166,7 @@ fun YouTubeLoginWebContent(
         val cookie = CookieManager.getInstance().getCookie(url) ?: return
         if ("SAPISID" !in runCatching { parseCookieString(cookie) }.getOrDefault(emptyMap())) return
         saving = true
+        val revision = App.beginAccountChange()
         view.evaluateJavascript(READ_CONFIG_JS) { raw ->
             val config = runCatching { JSONObject(raw) }.getOrNull()
             val visitorData = config?.optString("visitorData")?.takeIf { it.isNotBlank() && it != "null" }
@@ -173,13 +175,16 @@ fun YouTubeLoginWebContent(
                 try {
                     // Commit the encrypted session before publishing its live state.
                     // The app's existing preference observers own the YouTube globals.
-                    context.dataStore.edit { settings ->
+                    if (!App.commitAccountChange(revision) { context.dataStore.edit { settings ->
                         settings[InnerTubeCookieKey] = cookie
-                        visitorData?.let { settings[VisitorDataKey] = it }
-                        dataSyncId?.let { settings[DataSyncIdKey] = it }
+                        if (visitorData != null) settings[VisitorDataKey] = visitorData else settings.remove(VisitorDataKey)
+                        if (dataSyncId != null) settings[DataSyncIdKey] = dataSyncId else settings.remove(DataSyncIdKey)
                         settings.remove(AccountNameKey)
                         settings.remove(AccountEmailKey)
                         settings.remove(AccountChannelHandleKey)
+                    } }) {
+                        withContext(Dispatchers.Main) { saving = false }
+                        return@launch
                     }
                     val info = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                         while (YouTube.cookie != cookie) kotlinx.coroutines.delay(50)
@@ -187,14 +192,14 @@ fun YouTubeLoginWebContent(
                     }
                     // A replacement login or sign-out owns its account metadata.
                     val saved = context.dataStore.edit { settings ->
-                        if (settings[InnerTubeCookieKey] == cookie) {
+                        if (App.ownsAccountChange(revision) && settings[InnerTubeCookieKey] == cookie) {
                             settings[AccountNameKey] = info?.name.orEmpty()
                             settings[AccountEmailKey] = info?.email.orEmpty()
                             settings[AccountChannelHandleKey] = info?.channelHandle.orEmpty()
                         }
                     }
                     withContext(Dispatchers.Main) {
-                        if (saved[InnerTubeCookieKey] == cookie) {
+                        if (App.ownsAccountChange(revision) && saved[InnerTubeCookieKey] == cookie) {
                             finished = true
                             currentOnSignedIn(info)
                         } else {

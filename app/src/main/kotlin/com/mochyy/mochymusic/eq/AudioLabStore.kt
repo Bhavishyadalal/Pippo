@@ -18,6 +18,12 @@ import com.mochyy.mochymusic.eq.data.FilterType
 import com.mochyy.mochymusic.eq.data.ParametricEQ
 import com.mochyy.mochymusic.eq.data.ParametricEQBand
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -152,6 +158,10 @@ class AudioLabStore @Inject constructor(
         encodeDefaults = true
     }
     private val saveLock = Any()
+    private val pendingWrites = linkedMapOf<String, () -> Boolean>()
+    private val wakeWriter = Channel<Unit>(Channel.CONFLATED)
+    private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var lastSaveNotice = -10_000L
     private val headroomCurve = ResponseCurve(ResponseCurve.logSpaced(160))
     private val boostRoom = headroomCurve.frequencies.map(PeakLimiter::boostRoomDb).toDoubleArray()
 
@@ -191,6 +201,20 @@ class AudioLabStore @Inject constructor(
 
     init {
         migrateLegacyEqualizer()
+        saveScope.launch {
+            for (signal in wakeWriter) {
+                delay(50)
+                val batch = synchronized(saveLock) { pendingWrites.toMap().also { pendingWrites.clear() } }
+                for ((key, write) in batch) {
+                    try {
+                        if (!write()) throw java.io.IOException("Audio settings commit failed")
+                    } catch (error: Exception) {
+                        Timber.tag("AudioLab").e(error, "Couldn't save %s", key)
+                        reportSaveFailure()
+                    }
+                }
+            }
+        }
         pushEq()
         pushFx()
     }
@@ -285,7 +309,8 @@ class AudioLabStore @Inject constructor(
             correctionOn -> settings.correction.preamp
             else -> 0.0
         }
-        val preamp = (settings.preamp.takeIf { it.isFinite() } ?: 0.0) + (headroom.takeIf { it.isFinite() } ?: 0.0)
+        val preamp = ((settings.preamp.takeIf { it.isFinite() } ?: 0.0).coerceIn(-60.0, 24.0) +
+            (headroom.takeIf { it.isFinite() } ?: 0.0).coerceIn(-120.0, 24.0)).coerceIn(-120.0, 24.0)
         if (bands.isEmpty() && preamp == 0.0) return null
         return ParametricEQ(preamp = preamp, bands = bands)
     }
@@ -293,7 +318,9 @@ class AudioLabStore @Inject constructor(
     private fun audibleBands(settings: EqSettings): List<ParametricEQBand> {
         val own = settings.nodes.filter { it.isValidAudioBand() && Biquad.isAudible(it) }
         val correction = if (settings.correctionEnabled) settings.correction?.filters.orEmpty() else emptyList()
-        return own + correction.filter { it.isValidAudioBand() && Biquad.isAudible(it) }
+        return (own + correction.filter { it.isValidAudioBand() && Biquad.isAudible(it) }).map {
+            it.copy(frequency = it.frequency.coerceIn(10.0, 96_000.0), gain = it.gain.coerceIn(-30.0, 30.0), q = it.q.coerceIn(0.05, 30.0))
+        }
     }
 
     private fun pushEq() {
@@ -311,27 +338,30 @@ class AudioLabStore @Inject constructor(
         if (curve != audioFx.volumeCurve) audioFx.volumeCurve = curve
     }
 
-    // Apply immediately to SharedPreferences memory; disk writes remain asynchronous.
-    // Serialize only the changed setting, rather than the whole Audio Lab on every slider event.
+    // Apply DSP live, serialize and durably commit on one IO worker. Latest state per key wins.
+    private fun enqueueSave(key: String, write: () -> Boolean) {
+        synchronized(saveLock) { pendingWrites[key] = write }
+        wakeWriter.trySend(Unit)
+    }
+
     private fun <T> persist(key: String, serializer: kotlinx.serialization.KSerializer<T>, state: StateFlow<T>) {
-        synchronized(saveLock) {
-            runCatching { prefs.edit { putString(key, json.encodeToString(serializer, state.value)) } }
-                .onFailure { Timber.tag("AudioLab").e(it, "Couldn't save %s", key); reportSaveFailure() }
-        }
+        if (key == "eq") { persistEqAndPresets(); return }
+        enqueueSave(key) { prefs.edit().putString(key, json.encodeToString(serializer, state.value)).commit() }
     }
 
     private fun persistEqAndPresets() {
-        synchronized(saveLock) {
-            runCatching {
-                prefs.edit {
-                    putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
-                    putString("presets", json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value))
-                }
-            }.onFailure { Timber.tag("AudioLab").e(it, "Couldn't save equalizer presets"); reportSaveFailure() }
+        enqueueSave("eq") {
+            prefs.edit()
+                .putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
+                .putString("presets", json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value))
+                .commit()
         }
     }
 
     private fun reportSaveFailure() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSaveNotice < 3_000L) return
+        lastSaveNotice = now
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             android.widget.Toast.makeText(appContext, com.mochyy.mochymusic.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_SHORT).show()
         }

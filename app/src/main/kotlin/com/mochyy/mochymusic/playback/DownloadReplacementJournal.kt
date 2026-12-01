@@ -26,7 +26,11 @@ internal class DownloadReplacementJournal(context: Context) {
     @Synchronized
     fun clear(request: DownloadRequest) {
         val value = Base64.encodeToString(request.data, Base64.NO_WRAP)
-        if (records.all[request.id] == value) records.edit().remove(request.id).apply()
+        if (records.all[request.id] != value) return
+        if (!records.edit().remove(request.id).commit()) {
+            records.edit().putString(request.id, value).apply()
+            android.util.Log.w("DownloadJournal", "Replacement retirement was not durable")
+        }
     }
 
     /** A user cancellation is durable before the removal callback may requeue. */

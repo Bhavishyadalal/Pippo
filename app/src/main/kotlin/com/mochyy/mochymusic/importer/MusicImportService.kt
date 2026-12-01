@@ -52,13 +52,31 @@ class MusicImportService @Inject constructor(
 
     val isRunning: Boolean get() = runningJob?.isCompleted == false || workerLock.isLocked
 
+    // LAZY admission ensures completion (including cancellation before entry) owns the registered job.
+    private fun launchOwned(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+        val job = importScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY, block = block)
+        runningJob = job
+        job.invokeOnCompletion { error ->
+            synchronized(this) {
+                if (runningJob !== job) return@synchronized
+                synchronized(resyncQueue) { resyncQueue.clear(); resyncing = false }
+                if (error != null || _progress.value.isRunning) {
+                    _progress.update { it.copy(isRunning = false, isDone = true,
+                        cancelled = error is CancellationException, currentLabel = "",
+                        error = if (error != null && error !is CancellationException) "Import cleanup failed" else it.error) }
+                }
+            }
+        }
+        job.start()
+    }
+
     /** starts an import in the background; false if one is already running */
     @Synchronized
     fun startImport(parsed: ParsedImport, options: ImportOptions = ImportOptions()): Boolean {
         if (isRunning) return false
         steps.source = parsed.provider ?: ImportSource.OTHER
         _progress.value = ImportProgress(isRunning = true, totalTracks = parsed.totalSongs, source = parsed.provider)
-        runningJob = importScope.launch {
+        launchOwned {
             try {
                 steps.sessionId = database.insert(ImportSession(source = steps.source.key, startedAt = LocalDateTime.now()))
                 steps.runImport(parsed, options)
@@ -98,7 +116,7 @@ class MusicImportService @Inject constructor(
             resyncing = true
         }
         _progress.value = ImportProgress(isRunning = true, source = first.source, resync = ResyncSummary(first.playlistName, playlists = requests.size))
-        runningJob = importScope.launch {
+        launchOwned {
             try {
                 while (true) {
                     val next = synchronized(resyncQueue) {
@@ -188,6 +206,7 @@ class MusicImportService @Inject constructor(
     }
 
     /** forgets a finished import's summary so the next one starts clean */
+    @Synchronized
     fun clearFinished() {
         if (!isRunning) _progress.value = ImportProgress()
     }
