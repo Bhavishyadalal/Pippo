@@ -22,6 +22,7 @@ class YouTubePlaylistQueue(
     private val initialContinuation: String? = null,
     private val startIndex: Int = 0,
     override val preloadItem: MediaMetadata? = null,
+    private val initialConsumedContinuations: Set<String> = emptySet(),
 ) : Queue {
     private var continuation: String? = initialContinuation
     private var failedPageLoads = 0
@@ -31,6 +32,7 @@ class YouTubePlaylistQueue(
         return withContext(IO) {
             if (initialSongs.isNotEmpty()) {
                 consumedContinuations.clear()
+                consumedContinuations.addAll(initialConsumedContinuations)
                 failedPageLoads = 0
                 continuation = initialContinuation
                 Queue.Status(

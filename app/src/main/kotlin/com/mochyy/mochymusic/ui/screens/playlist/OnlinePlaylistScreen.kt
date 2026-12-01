@@ -315,23 +315,27 @@ fun OnlinePlaylistScreen(
                         if (isThisQueue) {
                             playerConnection.togglePlayPause()
                         } else {
-                            playerConnection.playQueue(
+                            val page = viewModel.playbackPage()
+                            if (page.songs.isNotEmpty()) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
-                                    initialSongs = viewModel.playbackSongs(),
-                                    initialContinuation = continuation
+                                    initialSongs = page.songs,
+                                    initialContinuation = page.continuation,
+                                    initialConsumedContinuations = page.consumed,
                                 )
                             )
                         }
                     },
                     onShuffleClick = {
-                        playerConnection.playQueue(
+                        val page = viewModel.playbackPage()
+                        if (page.songs.isNotEmpty()) playerConnection.playQueue(
                             YouTubePlaylistQueue(
                                 playlistId = currentPlaylist.id,
                                 playlistTitle = currentPlaylist.title,
-                                initialSongs = viewModel.playbackSongs().shuffled(),
-                                initialContinuation = continuation
+                                initialSongs = page.songs.shuffled(),
+                                initialContinuation = page.continuation,
+                                initialConsumedContinuations = page.consumed,
                             )
                         )
                     },
@@ -379,13 +383,17 @@ fun OnlinePlaylistScreen(
                         } else if (songItem.id == mediaMetadata?.id) {
                             playerConnection.togglePlayPause()
                         } else {
-                            playerConnection.playQueue(
+                            val page = viewModel.playbackPage()
+                            val queueSongs = if (query.text.isEmpty()) page.songs else filteredSongs.map { it.second }
+                            val start = queueSongs.indexOfFirst { it.id == songItem.id }
+                            if (start >= 0) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
-                                    initialSongs = filteredSongs.map { it.second },
-                                    initialContinuation = continuation,
-                                    startIndex = position
+                                    initialSongs = queueSongs,
+                                    initialContinuation = page.continuation.takeIf { query.text.isEmpty() },
+                                    startIndex = start,
+                                    initialConsumedContinuations = page.consumed,
                                 )
                             )
                         }
