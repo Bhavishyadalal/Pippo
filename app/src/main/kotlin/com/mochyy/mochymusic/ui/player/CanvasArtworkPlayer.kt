@@ -88,7 +88,7 @@ fun CanvasArtworkPlayer(
     // like the video background: no decoder for each canvas skipped past, only once it has stayed
     val initial = rememberSettled(primary ?: fallback ?: return, CanvasSettleMs) ?: return
     var currentUrl by remember(initial) { mutableStateOf(initial) }
-    var isVideoReady by remember(initial) { mutableStateOf(false) }
+    var isVideoReady by remember(initial, currentUrl) { mutableStateOf(false) }
     val currentOnReadyChange by rememberUpdatedState(onReadyChange)
     // nothing to show with the app in the background, and a looping canvas kept decoding there for nobody
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -174,44 +174,48 @@ fun CanvasArtworkPlayer(
     }
     // the texture outlives a session, so a new url's player draws into the same view
     val texture = remember { CanvasTexture() }
-    val session = remember(initial) {
+    val session = remember(initial, currentUrl) {
         CanvasVideoSession(context, mediaSourceFactory, shouldPlay).also { texture.session = it }
     }
 
-    LaunchedEffect(shouldPlay) {
+    LaunchedEffect(session, shouldPlay) {
         session.setPlaying(shouldPlay)
     }
 
     DisposableEffect(session, primary, fallback) {
+        val main = Handler(Looper.getMainLooper())
+        var active = true
+        val loadedUrl = currentUrl
         val listener =
             object : Player.Listener {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    val next =
-                        when (currentUrl) {
-                            primary -> fallback
-                            else -> null
+                    main.post {
+                        if (active) {
+                            isVideoReady = false
+                            val next = fallback?.takeIf { loadedUrl == primary && it != loadedUrl }
+                            if (!next.isNullOrBlank()) currentUrl = next
                         }
-                    if (!next.isNullOrBlank()) {
-                        currentUrl = next
-                        isVideoReady = false
                     }
                 }
 
                 override fun onRenderedFirstFrame() {
-                    isVideoReady = true
+                    main.post { if (active) isVideoReady = true }
                 }
 
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         // callbacks land on the canvas thread, but the view only takes changes on the main one
                         aspectRatioFrameLayout.post {
-                            aspectRatioFrameLayout.setAspectRatio(videoSize.width.toFloat() / videoSize.height)
+                            if (active) aspectRatioFrameLayout.setAspectRatio(videoSize.width.toFloat() / videoSize.height)
                         }
                     }
                 }
             }
         session.addListener(listener)
-        onDispose { session.removeListener(listener) }
+        onDispose {
+            active = false
+            session.removeListener(listener)
+        }
     }
 
     LaunchedEffect(currentUrl, session) {
@@ -242,7 +246,7 @@ fun CanvasArtworkPlayer(
 
     val currentOnFrameColors by rememberUpdatedState(onFrameColors)
     val sampling = onFrameColors != null
-    LaunchedEffect(isVideoReady, sampling, shouldPlay) {
+    LaunchedEffect(session, isVideoReady, sampling, shouldPlay) {
         if (!isVideoReady || !sampling) return@LaunchedEffect
         val sampler = com.mochyy.mochymusic.ui.player.video.VideoFrameSampler(CanvasSamplePx)
         val pixels = IntArray(CanvasSamplePx * CanvasSamplePx)

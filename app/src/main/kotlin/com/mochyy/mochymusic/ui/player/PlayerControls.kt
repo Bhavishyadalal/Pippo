@@ -95,19 +95,25 @@ internal const val HoldSlowFactor = 0.5f
  */
 internal class HoldSpeed(private val player: androidx.media3.exoplayer.ExoPlayer) {
     private var saved: androidx.media3.common.PlaybackParameters? = null
+    private var applied: androidx.media3.common.PlaybackParameters? = null
 
     fun start(factor: Float) {
-        val base = saved ?: player.playbackParameters.also { saved = it }
-        player.playbackParameters = androidx.media3.common.PlaybackParameters(
+        val current = player.playbackParameters
+        val base = saved?.takeIf { current == applied } ?: current.also { saved = it }
+        val temporary = androidx.media3.common.PlaybackParameters(
             (base.speed * factor).coerceIn(0.25f, 4f),
             base.pitch,
         )
+        applied = temporary
+        player.playbackParameters = temporary
     }
 
     fun end() {
         val base = saved ?: return
+        val temporary = applied
         saved = null
-        player.playbackParameters = base
+        applied = null
+        if (player.playbackParameters == temporary) player.playbackParameters = base
     }
 }
 
@@ -147,14 +153,7 @@ fun PlayerTransportRow(
             canSkipPrevious = transportState.canSkipPrevious,
             canSkipNext = transportState.canSkipNext,
             onPrevious = playerConnection::seekToPrevious,
-            onPlayPause = {
-                if (transportState.playbackState == Player.STATE_ENDED) {
-                    playerConnection.player.seekTo(0, 0)
-                    playerConnection.player.playWhenReady = true
-                } else {
-                    playerConnection.player.playWhenReady = !playerConnection.player.playWhenReady
-                }
-            },
+            onPlayPause = playerConnection::togglePlayPause,
             onNext = playerConnection::seekToNext,
             hold = hold,
             colors = com.mochyy.mochymusic.ui.component.TransportColors(
@@ -203,14 +202,7 @@ fun PlayerTransportRow(
             AnimatedPressScalePlayPauseButton(
                 isPlaying = transportState.isPlaying,
                 playbackState = transportState.playbackState,
-                onClick = {
-                    if (transportState.playbackState == Player.STATE_ENDED) {
-                        playerConnection.player.seekTo(0, 0)
-                        playerConnection.player.playWhenReady = true
-                    } else {
-                        playerConnection.togglePlayPause()
-                    }
-                },
+                onClick = playerConnection::togglePlayPause,
                 tint = Color.White,
                 iconSize = iconSize,
                 flagshipGlyph = flagshipGlyph,

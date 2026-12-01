@@ -76,27 +76,44 @@ fun LyricsOffsetSheet(onDismiss: () -> Unit) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val focusManager = LocalFocusManager.current
     val songId = remember { playerConnection.mediaMetadata.value?.id }
+    val currentMetadata by playerConnection.mediaMetadata.collectAsState()
     val startOffset = remember { playerConnection.lyricsOffsetMs.value }
+    LaunchedEffect(currentMetadata?.id) {
+        if (songId == null || currentMetadata?.id != songId) onDismiss()
+    }
 
     var offset by remember { mutableIntStateOf(startOffset) }
     var draft by remember { mutableStateOf(startOffset.toString()) }
+    var edited by remember { mutableStateOf(false) }
+    val liveOffset by playerConnection.lyricsOffsetMs.collectAsState()
 
-    LaunchedEffect(offset) {
-        if (songId == null || offset == playerConnection.lyricsOffsetMs.value) return@LaunchedEffect
-        playerConnection.database.query { updateLyricsOffset(songId, offset) }
+    LaunchedEffect(liveOffset, currentMetadata?.id) {
+        if (!edited && songId != null && currentMetadata?.id == songId) {
+            offset = liveOffset
+            draft = liveOffset.toString()
+        }
+    }
+
+    LaunchedEffect(offset, edited) {
+        if (!edited || songId == null || playerConnection.mediaMetadata.value?.id != songId ||
+            offset == playerConnection.lyricsOffsetMs.value
+        ) return@LaunchedEffect
+        val value = offset
+        playerConnection.database.query { updateLyricsOffset(songId, value) }
     }
 
     // Moves that don't come from the keyboard also close it, so the box never shows a stale draft.
     fun setOffset(value: Int) {
         focusManager.clearFocus()
+        edited = true
         offset = value.coerceIn(-MaxOffsetMs, MaxOffsetMs)
         draft = offset.toString()
     }
 
     // Auto offset needs lyrics timed by line or word: plain text has no timing to move.
     val lyricsEntity by playerConnection.currentLyrics.collectAsState(initial = null)
-    val timedLines = remember(lyricsEntity?.lyrics) {
-        val raw = lyricsEntity?.lyrics?.takeIf { it.isNotBlank() && it != LyricsEntity.LYRICS_NOT_FOUND }
+    val timedLines = remember(songId, currentMetadata?.id, lyricsEntity) {
+        val raw = lyricsEntity?.takeIf { it.id == songId && currentMetadata?.id == songId }?.lyrics?.takeIf { it.isNotBlank() && it != LyricsEntity.LYRICS_NOT_FOUND }
         raw?.let(LyricsUtils::parseLyrics)?.takeIf { it.isNotEmpty() && !LyricsUtils.isUnsynced(it) }
     }
     val autoSync = playerConnection.service.lyricsAutoSync
@@ -135,6 +152,7 @@ fun LyricsOffsetSheet(onDismiss: () -> Unit) {
                     draft = cleaned
                     // "" and "-" are halfway through typing a number, so they change nothing yet.
                     cleaned.toIntOrNull()?.let { parsed ->
+                        edited = true
                         offset = parsed.coerceIn(-MaxOffsetMs, MaxOffsetMs)
                         if (offset != parsed) draft = offset.toString()
                     }
@@ -175,6 +193,7 @@ fun LyricsOffsetSheet(onDismiss: () -> Unit) {
                 enabled = timedLines != null && !autoRunning,
                 onClick = {
                     val lines = timedLines ?: return@PillButton
+                    if (songId == null || playerConnection.mediaMetadata.value?.id != songId) return@PillButton
                     focusManager.clearFocus()
                     playerConnection.service.autoSyncLyrics(lines, offset)
                 },

@@ -133,15 +133,27 @@ object PreferencesCache {
     }
 
     /** Queue a single logical multi-key edit alongside the ordinary preference writes. */
-    fun editTogether(context: Context, change: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+    fun editTogether(context: Context, change: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) =
+        editTogether(context, null, null, change)
+
+    fun editTogether(
+        context: Context,
+        onCommitted: (() -> Unit)?,
+        onFailure: (() -> Unit)?,
+        change: (androidx.datastore.preferences.core.MutablePreferences) -> Unit,
+    ) {
         val app = context.applicationContext
         val failed: (Exception) -> Unit = { error ->
+            onFailure?.invoke()
             android.util.Log.w("PippoSettings", "Grouped settings write failed (${error.javaClass.simpleName})")
             writeScope.launch(Dispatchers.Main) {
                 android.widget.Toast.makeText(app, com.mochyy.mochymusic.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_LONG).show()
             }
         }
-        if (!writer.submit(null, write = { app.dataStore.edit { change(it) } }, failed = failed)) {
+        if (!writer.submit(null, write = {
+                app.dataStore.edit { change(it) }
+                onCommitted?.invoke()
+            }, failed = failed)) {
             failed(IllegalStateException("Settings write unavailable"))
         }
     }

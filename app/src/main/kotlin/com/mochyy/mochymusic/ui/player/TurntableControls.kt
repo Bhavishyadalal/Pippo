@@ -201,14 +201,7 @@ fun TurntablePills(modifier: Modifier = Modifier, likeBurst: LikeBurstState? = n
                 flagshipGlyph = true,
                 isPlaying = transport.isPlaying,
                 playbackState = transport.playbackState,
-                onClick = {
-                    if (transport.playbackState == Player.STATE_ENDED) {
-                        connection.player.seekTo(0, 0)
-                        connection.player.playWhenReady = true
-                    } else {
-                        connection.togglePlayPause()
-                    }
-                },
+                onClick = connection::togglePlayPause,
                 tint = Color.White,
                 // the skips' size, so play keeps the flagship's proportion to them
                 iconSize = 24.dp,
