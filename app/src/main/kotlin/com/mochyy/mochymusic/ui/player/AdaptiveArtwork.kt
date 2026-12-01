@@ -35,7 +35,7 @@ internal fun AdaptiveArtwork(
     val context = LocalContext.current
     val allowNetwork = LocalArtworkNetworkAllowed.current
     val offline by OfflineMode.changes.collectAsState()
-    var frame by remember(context, url, allowNetwork) { mutableStateOf<ArtworkFrame?>(null) }
+    var frame by remember(context, url) { mutableStateOf<ArtworkFrame?>(null) }
     LaunchedEffect(context, url, large, allowNetwork, offline) {
         if (url == null || !allowNetwork) return@LaunchedEffect
         ArtworkLoader.display(context, url, large, allowNetwork) { image ->
