@@ -172,7 +172,7 @@ fun LocalPlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
 
     val playlist by viewModel.playlist.collectAsState()
     val songs by viewModel.playlistSongs.collectAsState()
@@ -225,6 +225,7 @@ fun LocalPlaylistScreen(
     var downloadState by remember { mutableIntStateOf(Download.STATE_STOPPED) }
 
     var syncJob by remember { mutableStateOf<Job?>(null) }
+    var reorderPending by remember { mutableStateOf(false) }
     val editable: Boolean = playlist?.playlist?.isEditable == true
     // unlocking from the menu turns the rows into drag handles; the bar's tick locks them again
     val isEditingOrder = sortType == PlaylistSongSortType.CUSTOM && !locked && !isSearching && editable && !inSelectMode
@@ -340,7 +341,7 @@ fun LocalPlaylistScreen(
         lazyListState = lazyListState,
         scrollThresholdPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
     ) { fromItem, toItem ->
-        if (canReorder && syncJob?.isActive != true) {
+        if (canReorder && !reorderPending && syncJob?.isActive != true) {
             val from = mutableSongs.indexOfFirst { it.map.id == fromItem.key }
             val to = mutableSongs.indexOfFirst { it.map.id == toItem.key }
             if (from >= 0 && to >= 0 && from != to) {
@@ -354,6 +355,7 @@ fun LocalPlaylistScreen(
         if (reorderableState.isAnyItemDragging) return@LaunchedEffect
         val pending = dragInfo ?: return@LaunchedEffect
         dragInfo = null
+        reorderPending = true
 
         viewModel.viewModelScope.launch {
             try {
@@ -377,7 +379,10 @@ fun LocalPlaylistScreen(
                         }
                     }
                     remoteMove?.let { (browseId, id, successor) ->
-                        withContext(Dispatchers.IO) { YouTube.moveSongPlaylist(browseId, id, successor).getOrThrow() }
+                        withContext(Dispatchers.IO) {
+                            val response = YouTube.moveSongPlaylist(browseId, id, successor).getOrThrow()
+                            check(response.status.value in 200..299)
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -389,6 +394,8 @@ fun LocalPlaylistScreen(
                     mutableSongs.addAll(viewModel.playlistSongs.value)
                 }
                 snackbarHostState.showSnackbar(context.getString(R.string.playlist_move_failed))
+            } finally {
+                reorderPending = false
             }
         }
     }
@@ -408,6 +415,7 @@ fun LocalPlaylistScreen(
         playerConnection.playQueue(
             ListQueue(
                 title = current.playlist.name,
+                collectionId = "local_playlist:${current.id}",
                 items = items.map { it.song.toMediaItem() },
                 startIndex = startIndex,
             )
@@ -436,7 +444,7 @@ fun LocalPlaylistScreen(
                     },
                     onSync = {
                         val browseId = currentPlaylist.playlist.browseId
-                        if (browseId != null && !reorderableState.isAnyItemDragging && syncJob?.isActive != true) {
+                        if (browseId != null && !reorderPending && !reorderableState.isAnyItemDragging && syncJob?.isActive != true) {
                             syncJob = coroutineScope.launch {
                                 val message = when (viewModel.syncNow(browseId)) {
                                     PlaylistSyncResult.Applied -> R.string.playlist_synced
@@ -565,7 +573,7 @@ fun LocalPlaylistScreen(
             }
         } else if (!isSearching) {
             item(key = "playlist_header") {
-                val isThisQueue = queueTitle == currentPlaylist.playlist.name
+                val isThisQueue = queueCollectionId == "local_playlist:${currentPlaylist.id}"
                 val savedRemote = currentPlaylist.playlist.browseId != null && !currentPlaylist.playlist.isEditable
                 PlaylistHeader(
                     onSearchClick = { isSearching = true },

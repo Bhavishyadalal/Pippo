@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -59,12 +60,15 @@ fun <T> LibraryEntityListScreen(
     rowWrapper: @Composable (item: T, row: @Composable () -> Unit) -> Unit = { _, row -> row() },
     // shown at the end of the header, where the Library home has its avatar
     trailing: (@Composable () -> Unit)? = null,
+    readLoading: Boolean = false,
+    readFailed: Boolean = false,
 ) {
-    var query by remember { mutableStateOf(TextFieldValue()) }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val listState = rememberLazyListState()
     val glassState = remember { GlassState() }
     val collapse = rememberCollapseProgress(listState)
     val scope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
 
     val playerConnection = LocalPlayerConnection.current
@@ -125,6 +129,12 @@ fun <T> LibraryEntityListScreen(
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
+            if (readFailed && rows.isEmpty() || readLoading) {
+                item(key = "read_state") {
+                    if (readFailed) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.pippo_library_read_failed)) else LibraryLoadingState()
+                }
+                return@LibraryScaffold
+            }
             if (rows.isEmpty()) {
                 item(key = "empty") { LibraryEmptyState() }
                 return@LibraryScaffold
@@ -135,7 +145,7 @@ fun <T> LibraryEntityListScreen(
                 key = { _, row ->
                     when (row) {
                         is IndexedRow.Header -> "h_${row.section.key}"
-                        is IndexedRow.Entry -> idOf(row.item)
+                        is IndexedRow.Entry -> "entry_${idOf(row.item)}"
                     }
                 },
                 contentType = { _, row -> if (row is IndexedRow.Header) "header" else "entry" },
@@ -162,12 +172,13 @@ fun <T> LibraryEntityListScreen(
             }
         }
 
-        if (sectionIndex.isNotEmpty()) {
+        if (!readLoading && sectionIndex.isNotEmpty()) {
             LibraryIndexRail(
                 sections = sections.map { it.first },
                 onSectionSelected = { key ->
                     sectionIndex[key]?.let { index ->
-                        scope.launch { listState.animateScrollToItem(index) }
+                        scrollJob?.cancel()
+                        scrollJob = scope.launch { listState.animateScrollToItem(index) }
                     }
                 },
                 modifier = Modifier.fillMaxSize(),

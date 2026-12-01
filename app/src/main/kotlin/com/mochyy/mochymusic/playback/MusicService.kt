@@ -451,6 +451,9 @@ class MusicService :
 
     private var currentQueue: Queue = EmptyQueue
     var queueTitle: String? = null
+    private val _queueCollectionId = MutableStateFlow<String?>(null)
+    val queueCollectionId: kotlinx.coroutines.flow.StateFlow<String?> = _queueCollectionId
+
 
     // Bumped whenever the queue is replaced, so in-flight loads for an old queue don't append to the new one.
     private var queueGeneration = 0
@@ -2529,6 +2532,7 @@ class MusicService :
     ) {
         currentQueue = queue
         queueTitle = null
+        _queueCollectionId.value = null
         resetQueueRunway()
         val generation = queueGeneration
         initialQueueLoading = true
@@ -2583,10 +2587,11 @@ class MusicService :
         // bailing here used to leave the queue with only that one song.
         if (preloadId != null && player.currentMediaItem?.mediaId != preloadId) return
 
+        if (initialStatus.items.isEmpty()) return
         if (initialStatus.title != null) {
             queueTitle = initialStatus.title
         }
-        if (initialStatus.items.isEmpty()) return
+        _queueCollectionId.value = queue.collectionId
 
         if (preloadId != null) {
             val items = initialStatus.items
@@ -3114,6 +3119,7 @@ class MusicService :
             placeAddedInShuffleOrder(insertAt until insertAt + radioItems.size, shuffleThem = true)
         }
         currentQueue = moreFrom
+        _queueCollectionId.value = null
         queueTitle = getString(R.string.radio_queue_title, title)
         showBanner(getString(R.string.radio_started, title))
         if (dataStore.get(PersistentQueueKey, true)) saveQueueToDisk()
@@ -3265,6 +3271,7 @@ class MusicService :
     private fun replaceWithManualQueue(items: List<MediaItem>) {
         resetQueueRunway()
         currentQueue = EmptyQueue
+        _queueCollectionId.value = null
         queueTitle = null
         originalQueueSize = 0
         player.setMediaItems(items, 0, C.TIME_UNSET)

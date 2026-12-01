@@ -19,22 +19,32 @@ class BrowseViewModel @Inject constructor(
 ) : ViewModel() {
     private val browseId: String? = savedStateHandle.get<String>("browseId")
 
-    val items = MutableStateFlow<List<YTItem>?>(emptyList())
+    val items = MutableStateFlow<List<YTItem>?>(null)
+    val failed = MutableStateFlow(false)
+    private var loadJob: kotlinx.coroutines.Job? = null
     val title = MutableStateFlow<String?>("")
 
-    init {
-        viewModelScope.launch {
+    init { retry() }
+
+    fun retry() {
+        loadJob?.cancel()
+        failed.value = false
+        loadJob = viewModelScope.launch {
             browseId?.let {
                 YouTube.browse(browseId, null).onSuccess { result ->
 
+                    kotlinx.coroutines.currentCoroutineContext().let { if (!it[kotlinx.coroutines.Job]!!.isActive) return@onSuccess }
                     title.value = result.title
 
                     val allItems = result.items.flatMap { it.items }
                     items.value = allItems
                 }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) return@onFailure
+                    failed.value = true
                     reportException(it)
                 }
-            }
+            } ?: run { failed.value = true }
         }
     }
 }

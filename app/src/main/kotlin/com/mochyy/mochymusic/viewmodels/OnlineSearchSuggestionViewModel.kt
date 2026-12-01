@@ -44,12 +44,14 @@ constructor(
     database: MusicDatabase,
 ) : ViewModel() {
     val query = MutableStateFlow("")
+    private val retryRevision = MutableStateFlow(0)
+    fun retry() { retryRevision.value++ }
     private val _viewState = MutableStateFlow(SearchSuggestionViewState())
     val viewState = _viewState.asStateFlow()
 
     init {
         viewModelScope.launch {
-            combine(query, OfflineMode.changes) { text, offline -> text to offline }
+            combine(query, OfflineMode.changes, retryRevision) { text, offline, _ -> text to offline }
                 .flatMapLatest { (query, offline) ->
                     if (query.isEmpty()) {
                         database.searchHistory().map { history ->
@@ -77,12 +79,13 @@ constructor(
                     } else {
                         val parsedUrl = YouTubeUrlParser.parse(query)
                         // Replace the previous query's tappable results while the network loads.
-                        _viewState.value = SearchSuggestionViewState()
+                        _viewState.value = SearchSuggestionViewState(loading = true)
                         // A new query cancels this delay; links and empty/offline queries stay immediate.
                         if (parsedUrl == null) delay(300L)
                         val parsedItem = if (parsedUrl != null) fetchParsedUrlItem(parsedUrl) else null
 
-                        val result = if (parsedUrl != null) null else YouTube.searchSuggestions(query).getOrNull()
+                        val response = if (parsedUrl != null) null else YouTube.searchSuggestions(query)
+                        val result = response?.getOrNull()
                         currentCoroutineContext().ensureActive()
                         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
@@ -112,7 +115,8 @@ constructor(
                                         ?.filterVideoSongs(hideVideoSongs)
                                         ?.filterYoutubeShorts(hideShorts)
                                         .orEmpty(),
-                                    isFromLink = parsedUrl != null
+                                    isFromLink = parsedUrl != null,
+                                    failed = response?.isFailure == true || (parsedUrl != null && parsedItem == null)
                                 )
                             }
                     }
@@ -148,6 +152,8 @@ data class SearchSuggestionViewState(
     val suggestions: List<String> = emptyList(),
     val items: List<YTItem> = emptyList(),
     val isFromLink: Boolean = false,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
 )
 
 /** how many of each kind offline search shows */

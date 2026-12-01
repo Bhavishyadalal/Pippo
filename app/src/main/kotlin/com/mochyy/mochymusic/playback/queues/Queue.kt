@@ -12,6 +12,8 @@ interface Queue {
     // the song this queue starts on, when that's known before it's read, so a pick can fetch it while the old song still plays
     val firstSongId: String? get() = preloadItem?.id
     val continuesAsRadio: Boolean get() = false
+    /** Stable collection identity, never a display title. Null for anonymous/radio queues. */
+    val collectionId: String? get() = null
 
     suspend fun getInitialStatus(): Status
 

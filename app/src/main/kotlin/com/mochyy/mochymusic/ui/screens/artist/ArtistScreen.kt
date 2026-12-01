@@ -283,7 +283,7 @@ fun ArtistScreen(
 
     fun openMore(endpoint: BrowseEndpoint?) {
         endpoint ?: return
-        navController.navigate("artist/${viewModel.artistId}/items?browseId=${endpoint.browseId}?params=${endpoint.params}")
+        navController.navigate("artist/${viewModel.artistId}/items?browseId=${android.net.Uri.encode(endpoint.browseId.orEmpty())}&params=${android.net.Uri.encode(endpoint.params.orEmpty())}")
     }
 
     fun playSong(song: SongItem) {

@@ -118,6 +118,11 @@ data class PlaybackSettings(
         get() = if (preservePitch) 2f.pow(pitchSemitones / 12f) else speed
 
     val isNormal: Boolean get() = speed == 1f && pitch == 1f
+
+    fun normalized(): PlaybackSettings = copy(
+        speed = if (speed.isFinite()) speed.coerceIn(MinSpeed, MaxSpeed) else 1f,
+        pitchSemitones = if (pitchSemitones.isFinite()) pitchSemitones.coerceIn(-12f, 12f) else 0f,
+    )
 }
 
 @Serializable
@@ -126,7 +131,7 @@ data class VolumeSettings(
     val exponent: Float = 2f,
     val limit: Float = 1f,
 ) {
-    fun toCurve() = VolumeCurve(enabled, exponent, limit)
+    fun toCurve() = VolumeCurve(enabled, exponent.takeIf { it.isFinite() && it > 0f } ?: 2f, limit.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f)
 }
 
 /** Audio Lab settings are applied live and each changed preference is submitted for persistence. */
@@ -166,7 +171,7 @@ class AudioLabStore @Inject constructor(
     val spatial: StateFlow<SpatialSettings> = _spatial.asStateFlow()
 
     /** MusicService applies this to whichever player is playing */
-    private val _playback = MutableStateFlow(load("playback") ?: PlaybackSettings())
+    private val _playback = MutableStateFlow((load<PlaybackSettings>("playback") ?: PlaybackSettings()).normalized())
     val playback: StateFlow<PlaybackSettings> = _playback.asStateFlow()
 
     private val _volume = MutableStateFlow(load("volume") ?: VolumeSettings())
@@ -205,7 +210,7 @@ class AudioLabStore @Inject constructor(
     }
 
     fun updatePlayback(transform: (PlaybackSettings) -> PlaybackSettings) {
-        _playback.update { transform(it).let { s -> s.copy(speed = s.speed.coerceIn(MinSpeed, MaxSpeed)) } }
+        _playback.update { transform(it).normalized() }
         persist("playback", PlaybackSettings.serializer(), _playback)
     }
 
@@ -229,7 +234,8 @@ class AudioLabStore @Inject constructor(
 
     fun savePreset(name: String) {
         val current = _eq.value
-        val preset = EqPreset("user_${System.currentTimeMillis()}", name.trim(), current.nodes, current.preamp)
+        if (name.isBlank()) return
+        val preset = EqPreset("user_${java.util.UUID.randomUUID()}", name.trim(), current.nodes, current.preamp)
         _presets.update { it + preset }
         _eq.update { it.copy(presetId = preset.id) }
         pushEq()

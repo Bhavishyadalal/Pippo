@@ -198,7 +198,8 @@ fun AlbumScreen(
     val releasesForYouTitle = stringResource(R.string.album_releases_for_you)
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
-        val current = album ?: return
+        val current = album?.copy(songs = filteredSongs) ?: return
+        if (startIndex !in current.songs.indices) return
         playerConnection.service.getAutomix(playlistId)
         playerConnection.playQueue(
             if (shuffled) {
@@ -339,7 +340,7 @@ fun AlbumScreen(
                             playerConnection.togglePlayPause()
                         } else {
                             // the index in the whole album, which hidden songs may have shifted
-                            play(startIndex = album.songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0))
+                            play(startIndex = filteredSongs.indexOfFirst { it.id == song.id })
                         }
                     },
                     onLongClick = {

@@ -28,6 +28,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -494,8 +495,9 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
     val duration = context.duration
     // Key by generation, not live position: the gesture must survive ordinary progress ticks.
     val generation = connection?.let { owner ->
-        val state by owner.progressState.collectAsState()
-        state.playbackGeneration
+        val generationFlow = remember(owner) { owner.progressState.map { it.playbackGeneration }.distinctUntilChanged() }
+        val current by generationFlow.collectAsState(initial = owner.progressState.value.playbackGeneration)
+        current
     }
     val seekable = block.seek && !context.preview && connection != null && duration > 0L
     LaunchedEffect(generation, seekable) { held.floatValue = -1f }
@@ -505,8 +507,8 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
                 .fillMaxWidth()
                 .height(thickness + 20.dp)
                 .then(
-                    if (!seekable) Modifier else Modifier
-                        .pointerInput(duration, generation) {
+                    if (!seekable || connection == null) Modifier else Modifier
+                        .pointerInput(connection, duration, generation) {
                             whileStyleInteractive(interactive) {
                                 detectTapGestures { offset ->
                                     if (size.width > 0 && connection.progressState.value.playbackGeneration == generation) {
@@ -515,7 +517,7 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
                                 }
                             }
                         }
-                        .pointerInput(duration, generation) {
+                        .pointerInput(connection, duration, generation) {
                             whileStyleInteractive(interactive) {
                                 detectHorizontalDragGestures(
                                     onDragStart = { held.floatValue = (it.x / size.width).coerceIn(0f, 1f) },

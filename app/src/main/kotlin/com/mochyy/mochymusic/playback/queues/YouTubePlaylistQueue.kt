@@ -27,6 +27,7 @@ class YouTubePlaylistQueue(
     private val initialConsumedContinuations: Set<String> = emptySet(),
     private val hideVideos: Boolean = false,
 ) : Queue {
+    override val collectionId: String get() = "online_playlist:$playlistId"
     private var continuation: String? = initialContinuation
     private var retryPageAfter = 0L
     private val consumedContinuations = mutableSetOf<String>()

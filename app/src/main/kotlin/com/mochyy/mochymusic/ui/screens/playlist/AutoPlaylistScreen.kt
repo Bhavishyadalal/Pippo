@@ -136,7 +136,7 @@ fun AutoPlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
     val playlist = when (viewModel.playlist) {
         "liked" -> stringResource(R.string.liked)
         "uploaded" -> stringResource(R.string.uploaded_playlist)
@@ -218,7 +218,10 @@ fun AutoPlaylistScreen(
         // a file imported from the device is never a download - it's on the device already - so
         // only the rest say whether this list is downloaded
         val current = songs?.filterNot { it.song.isLocal }
-        if (current.isNullOrEmpty()) return@LaunchedEffect
+        if (current.isNullOrEmpty()) {
+            downloadState = Download.STATE_STOPPED
+            return@LaunchedEffect
+        }
         downloadUtil.downloads.collect { downloads ->
             downloadState =
                 if (current.all { downloads[it.song.id]?.state == Download.STATE_COMPLETED }) {
@@ -320,7 +323,7 @@ fun AutoPlaylistScreen(
     fun playAll(items: List<Song>, startIndex: Int = 0) {
         rememberLikedPlay()
         playerConnection.playQueue(
-            ListQueue(title = playlist, items = items.map { it.toMediaItem() }, startIndex = startIndex)
+            ListQueue(title = playlist, items = items.map { it.toMediaItem() }, startIndex = startIndex, collectionId = "auto_playlist:${viewModel.playlist}")
         )
     }
 
@@ -451,7 +454,7 @@ fun AutoPlaylistScreen(
 
         if (!isSearching) {
             item(key = "playlist_header") {
-                val isThisQueue = queueTitle == playlist
+                val isThisQueue = queueCollectionId == "auto_playlist:${viewModel.playlist}"
                 PlaylistHeader(
                     onSearchClick = { isSearching = true },
                     title = playlist,

@@ -698,7 +698,7 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     coverSourceComposable(
-        route = "artist/{artistId}/items?browseId={browseId}?params={params}",
+        route = "artist/{artistId}/items?browseId={browseId}&params={params}",
         arguments = listOf(
             navArgument("artistId") {
                 type = NavType.StringType

@@ -82,7 +82,7 @@ fun TopPlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
 
     val songs by viewModel.topSongs.collectAsState(null)
     val period by viewModel.topPeriod.collectAsState()
@@ -122,12 +122,12 @@ fun TopPlaylistScreen(
     }
     val downloadState = rememberSongsDownloadState(remember(all) { all.map { it.song.id } })
     var showRemoveDownloadDialog by remember { mutableStateOf(false) }
-    val isThisQueue = queueTitle == name
+    val isThisQueue = queueCollectionId == "top_playlist:${viewModel.top}:$period"
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
         if (all.isEmpty()) return
         val list = if (shuffled) all.shuffled() else all
-        playerConnection.playQueue(ListQueue(title = name, items = list.map { it.toMediaItem() }, startIndex = startIndex))
+        playerConnection.playQueue(ListQueue(title = name, items = list.map { it.toMediaItem() }, startIndex = startIndex, collectionId = "top_playlist:${viewModel.top}:$period"))
     }
 
     if (showRemoveDownloadDialog) {

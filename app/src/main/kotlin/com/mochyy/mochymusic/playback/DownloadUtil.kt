@@ -206,7 +206,7 @@ constructor(
                             throw error
                         } catch (error: Exception) {
                             android.util.Log.w(LOG_TAG, "Could not verify completed download", error)
-                            continue
+                            Availability.Inaccessible
                         }
                         put(id, CheckedDownload(download, status, revision))
                     }

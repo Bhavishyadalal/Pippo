@@ -143,7 +143,7 @@ fun SearchScreen(
     val suggestionState by suggestionViewModel.viewState.collectAsState()
 
     LaunchedEffect(active, query.text) {
-        if (active) suggestionViewModel.query.value = query.text
+        suggestionViewModel.query.value = if (active) query.text else ""
     }
 
     val browseListState = rememberLazyListState()
@@ -165,7 +165,7 @@ fun SearchScreen(
         { maxOf(collapse.value, activeProgress.value) }
     }
 
-    val commit: (String) -> Unit = remember(navController, pauseSearchHistory, offlineMode) {
+    val commit: (String) -> Unit = remember(navController, pauseSearchHistory, offlineMode, playerConnection, focusManager, coroutineScope, database) {
         { raw ->
             val text = raw.trim()
             if (offlineMode && text.isNotEmpty()) {
@@ -267,6 +267,7 @@ fun SearchScreen(
                         listState = activeListState,
                         query = query.text,
                         state = suggestionState,
+                        onRetry = suggestionViewModel::retry,
                         onFill = { text ->
                             query = TextFieldValue(text, TextRange(text.length))
                         },
@@ -460,6 +461,7 @@ internal fun SearchActiveContent(
     onDeleteHistory: (SearchHistory) -> Unit,
     navController: NavController,
     topPadding: Dp = searchTopBarHeight(withTitle = false),
+    onRetry: (() -> Unit)? = null,
 ) {
     val playerConnection = LocalPlayerConnection.current
     val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
@@ -558,8 +560,16 @@ internal fun SearchActiveContent(
                                 color = SearchColors.Secondary,
                                 fontSize = 13.sp,
                             )
-                        } else {
+                        } else if (state.loading) {
                             SearchLoadingDots()
+                        } else if (state.failed && onRetry != null) {
+                            androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
+                        } else {
+                            Text(
+                                text = stringResource(if (state.failed) R.string.try_again else R.string.genre_nothing_here),
+                                color = SearchColors.Secondary,
+                                fontSize = 13.sp,
+                            )
                         }
                     }
                 }

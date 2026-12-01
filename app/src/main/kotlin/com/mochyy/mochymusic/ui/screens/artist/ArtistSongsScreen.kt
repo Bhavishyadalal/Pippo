@@ -62,7 +62,7 @@ fun ArtistSongsScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
 
     val (sortType, onSortTypeChange) = rememberEnumPreference(ArtistSongSortTypeKey, ArtistSongSortType.CREATE_DATE)
     val (sortDescending, onSortDescendingChange) = rememberPreference(ArtistSongSortDescendingKey, true)
@@ -77,12 +77,12 @@ fun ArtistSongsScreen(
     val name = artist?.artist?.name ?: cachedName.orEmpty()
     val title = if (name.isNotBlank()) "$name in your library" else stringResource(R.string.songs)
     val totalSeconds = remember(songs) { songs.sumOf { it.song.duration } }
-    val isThisQueue = queueTitle == title
+    val isThisQueue = artistId != null && queueCollectionId == "artist_songs:$artistId"
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
         if (songs.isEmpty()) return
         val list = if (shuffled) songs.shuffled() else songs
-        playerConnection.playQueue(ListQueue(title = title, items = list.map { it.toMediaItem() }, startIndex = startIndex))
+        playerConnection.playQueue(ListQueue(title = title, items = list.map { it.toMediaItem() }, startIndex = startIndex, collectionId = artistId?.let { "artist_songs:$it" }))
     }
 
     PlaylistDetailScaffold(
