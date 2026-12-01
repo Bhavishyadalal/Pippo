@@ -78,6 +78,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -96,6 +97,12 @@ import androidx.compose.ui.text.font.FontWeight
 
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -107,7 +114,6 @@ import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import androidx.compose.animation.core.tween
 import com.music.innertube.models.AlbumItem
 import com.music.innertube.models.ArtistItem
 import com.music.innertube.models.PlaylistItem
@@ -137,7 +143,8 @@ import com.mochyy.mochymusic.ui.component.coverTintBackground
 import com.mochyy.mochymusic.ui.component.HeroCarousel
 import com.mochyy.mochymusic.ui.component.HomeCardCornerRadius
 import com.mochyy.mochymusic.ui.component.HomeCardSpacing
-import com.mochyy.mochymusic.ui.component.HomeContentInset
+import com.mochyy.mochymusic.ui.component.LocalHomeContentInset
+import com.mochyy.mochymusic.ui.component.LocalRefinedHome
 import com.mochyy.mochymusic.ui.component.HomeCardHighlight
 import com.mochyy.mochymusic.ui.component.HomeCompactTopBones
 import com.mochyy.mochymusic.ui.component.HomeCoverCard
@@ -233,6 +240,18 @@ private fun rememberCardRowState(): LazyListState =
 private fun rememberTrackGridState(): LazyGridState =
     rememberLazyGridState(prefetchStrategy = remember { LazyGridPrefetchStrategy(nestedPrefetchItemCount = 6) })
 
+// Provider rows can repeat IDs. Distinguish occurrences without resetting unrelated
+// item identities when recommendations change.
+private fun <T> homeOccurrenceKeys(items: List<T>, key: (Int, T) -> Any): List<String> {
+    val counts = HashMap<String, Int>()
+    return items.mapIndexed { index, item ->
+        val base = key(index, item).toString()
+        val occurrence = counts[base] ?: 0
+        counts[base] = occurrence + 1
+        "${base.length}:$base:$occurrence"
+    }
+}
+
 /** a horizontally scrolling row of cards, lined up with the section title. cards cascade in once. */
 @Composable
 private fun <T> HomeCardRow(
@@ -242,15 +261,16 @@ private fun <T> HomeCardRow(
     key: (T) -> Any,
     content: @Composable (T) -> Unit,
 ) {
+    val keys = remember(items, rowKey) { homeOccurrenceKeys(items) { _, item -> key(item) } }
     LazyRow(
         state = rememberCardRowState(),
-        contentPadding = PaddingValues(horizontal = HomeContentInset),
+        contentPadding = PaddingValues(horizontal = LocalHomeContentInset.current),
         horizontalArrangement = Arrangement.spacedBy(HomeCardSpacing),
     ) {
-        itemsIndexed(items = items, key = { _, item -> key(item) }) { index, item ->
+        itemsIndexed(items = items, key = { index, _ -> keys[index] }) { index, item ->
             Box(
                 modifier = Modifier.revealOnAppear(
-                    key = "$rowKey/${key(item)}",
+                    key = "$rowKey/${keys[index]}",
                     seenState = revealSeen,
                     delayMillis = min(index, 4) * 60,
                 )
@@ -272,7 +292,9 @@ private fun <T> HomeTrackGrid(
     key: (Int, T) -> Any,
     content: @Composable (index: Int, item: T) -> Unit,
 ) {
+    if (items.isEmpty()) return
     val rows = min(3, items.size)
+    val keys = remember(items) { homeOccurrenceKeys(items, key) }
     val snapLayoutInfoProvider = remember(state) {
         SnapLayoutInfoProvider(lazyGridState = state, positionInLayout = { _, _ -> 0f })
     }
@@ -280,14 +302,14 @@ private fun <T> HomeTrackGrid(
         state = state,
         rows = GridCells.Fixed(rows),
         flingBehavior = rememberSnapFlingBehavior(snapLayoutInfoProvider),
-        contentPadding = PaddingValues(horizontal = HomeContentInset),
+        contentPadding = PaddingValues(horizontal = LocalHomeContentInset.current),
         horizontalArrangement = Arrangement.spacedBy(39.dp),
         verticalArrangement = Arrangement.spacedBy(rowSpacing),
         modifier = Modifier
             .fillMaxWidth()
             .height(homeRowHeight() * rows + rowSpacing * (rows - 1)),
     ) {
-        itemsIndexed(items = items, key = key) { index, item ->
+        itemsIndexed(items = items, key = { index, _ -> keys[index] }) { index, item ->
             Box(modifier = Modifier.width(columnWidth)) {
                 content(index, item)
             }
@@ -314,7 +336,7 @@ private fun HomeCompactTop(
         Column(modifier = Modifier.launchRise(order = 1)) {
             Spacer(Modifier.height(topInset + 78.dp))
             content()
-            Spacer(Modifier.height(34.dp))
+            Spacer(Modifier.height(HomeSectionGap))
         }
     }
 }
@@ -479,6 +501,7 @@ fun AllTimeHitsCard(
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+private val HomeSectionGap = 26.dp
 private val HomeMarkWidth = 34.dp
 private val HomeMarkHeight = 34.dp
 private val HomeTopBarRise = 16.dp
@@ -505,12 +528,12 @@ private fun HomeShell() {
                 BonesHost(modifier = Modifier.launchRise(order = 1)) {
                     HomeCompactTopBones(isHopIn = homeStyle == HomeStyle.HOP_IN)
                 }
-                Spacer(Modifier.height(34.dp))
+                Spacer(Modifier.height(HomeSectionGap))
             }
             BonesHost(modifier = Modifier.launchRise(order = 2)) {
                 repeat(2) {
                     HomeSectionBones()
-                    Spacer(modifier = Modifier.height(34.dp))
+                    Spacer(modifier = Modifier.height(HomeSectionGap))
                 }
             }
         }
@@ -521,8 +544,8 @@ private fun HomeShell() {
                 .padding(
                     top = WindowInsets.stableSystemBars.asPaddingValues().calculateTopPadding() + 14.dp,
                     bottom = 16.dp,
-                    start = HomeContentInset,
-                    end = 30.dp
+                    start = LocalHomeContentInset.current,
+                    end = LocalHomeContentInset.current
                 ),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -535,7 +558,7 @@ private fun HomeShell() {
             Box(
                 modifier = Modifier
                     .launchRise(order = 0, distance = HomeTopBarRise)
-                    .height(44.dp),
+                    .size(48.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (profileImageUrl != null) {
@@ -575,6 +598,26 @@ fun HomeScreen(
     navController: NavController,
     snackbarHostState: SnackbarHostState,
     viewModel: HomeViewModel = hiltViewModel(),
+) {
+    val width = LocalConfiguration.current.screenWidthDp
+    val inset = when {
+        width < 360 -> 18.dp
+        width >= 600 -> 32.dp
+        else -> 24.dp
+    }
+    CompositionLocalProvider(
+        LocalHomeContentInset provides inset,
+        LocalRefinedHome provides true,
+    ) {
+        HomeScreenContent(navController, snackbarHostState, viewModel)
+    }
+}
+
+@Composable
+private fun HomeScreenContent(
+    navController: NavController,
+    snackbarHostState: SnackbarHostState,
+    viewModel: HomeViewModel,
 ) {
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current
@@ -753,11 +796,10 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
 
     val lazylistState = rememberLazyListState()
-    val artworkRotation = rememberSaveable(saver = HomeArtworkRotation.Saver) { HomeArtworkRotation() }
-    val showArtworkFooter = !launchHold && !isFirstLoad
+    val autographRotation = rememberSaveable(saver = HomeAutographRotation.Saver) { HomeAutographRotation() }
+    val showAutographFooter = !launchHold && !isFirstLoad && !isLoadingMore && !pagingFailed
     val bottomChrome = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
-    FollowHomeArtworkScroll(lazylistState, artworkRotation, showArtworkFooter)
-    BlendHomeArtworkIntoChrome(lazylistState, showArtworkFooter, bottomChrome)
+    FollowHomeAutographScroll(lazylistState, autographRotation, showAutographFooter)
 
     val carouselHeightDp = com.mochyy.mochymusic.ui.component.heroHeight()
     val collapseDistancePx = with(LocalDensity.current) {
@@ -794,14 +836,16 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        // keyed on the page token as well as the scroll position: a short feed never scrolls, so
-        // when the fresh token replaced the stale cached one nothing asked for the next page and
-        // Home stopped after a section or two
+    // Observe the current gate and token, rather than capturing the launch-hold
+    // Boolean from the first composition in the long-lived scroll collector.
+    val canAutoPage by rememberUpdatedState(!launchHold && !isFirstLoad && !pagingFailed && !isLoadingMore)
+    val currentContinuation by rememberUpdatedState(homePage?.continuation)
+    LaunchedEffect(lazylistState, viewModel) {
         snapshotFlow {
             val layoutInfo = lazylistState.layoutInfo
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            homePage?.continuation?.takeIf { lastVisibleIndex >= layoutInfo.totalItemsCount - 3 }
+            if (layoutInfo.totalItemsCount == 0 || !canAutoPage) null
+            else currentContinuation?.takeIf { lastVisibleIndex >= layoutInfo.totalItemsCount - 3 }
         }
             .distinctUntilChanged()
             .collect { continuation ->
@@ -1168,7 +1212,7 @@ fun HomeScreen(
                 list.add(HomeSection.HomePageSection(index, section.title))
             }
 
-            list
+            list.distinctBy { it.id }
         }
     }
 
@@ -1285,7 +1329,7 @@ fun HomeScreen(
                         ),
                         state = lazylistState,
                         contentPadding = PaddingValues(
-                            bottom = if (showArtworkFooter) 0.dp else bottomChrome
+                            bottom = bottomChrome + 16.dp
                         )
                     ) {
                 when (homeStyle) {
@@ -1354,7 +1398,7 @@ fun HomeScreen(
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = HomeContentInset),
+                                            .padding(horizontal = LocalHomeContentInset.current),
                                     ) {
                                         visibleItems.chunked(hopInColumns).forEach { rowItems ->
                                             Row(
@@ -1371,7 +1415,6 @@ fun HomeScreen(
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(34.dp))
                             }
                         }
                     }
@@ -1440,7 +1483,7 @@ fun HomeScreen(
                                         state = rememberTrackGridState(),
                                         rowSpacing = 6.dp,
                                         columnWidth = trackColumnWidth,
-                                        key = { index, song -> "history_${index}_${song.id}" },
+                                        key = { _, song -> "history_${song.id}" },
                                         content = trackRow,
                                     )
                                 }
@@ -1581,20 +1624,20 @@ fun HomeScreen(
                                 }
 
                                 homeItem("account_playlists_list", revealSeen, "cardRow") {
+                                    val localItems = localPlaylists.orEmpty()
+                                    val onlineItems = accountPlaylists.orEmpty()
+                                    val localKeys = remember(localItems) { homeOccurrenceKeys(localItems) { _, item -> "local:${item.id}" } }
+                                    val onlineKeys = remember(onlineItems) { homeOccurrenceKeys(onlineItems) { _, item -> "online:${item.id}" } }
                                     LazyRow(
                                         state = rememberCardRowState(),
-                                        contentPadding = PaddingValues(horizontal = HomeContentInset),
+                                        contentPadding = PaddingValues(horizontal = LocalHomeContentInset.current),
                                         horizontalArrangement = Arrangement.spacedBy(HomeCardSpacing)
                                     ) {
-                                        localPlaylists?.let { items ->
-                                            items(items = items, key = { it.id }) { item ->
-                                                localItemCard(item)
-                                            }
+                                        itemsIndexed(localItems, key = { index, _ -> localKeys[index] }) { _, item ->
+                                            localItemCard(item)
                                         }
-                                        accountPlaylists?.let { items ->
-                                            items(items = items, key = { it.id }) { item ->
-                                                ytItemCard(item)
-                                            }
+                                        itemsIndexed(onlineItems, key = { index, _ -> onlineKeys[index] }) { _, item ->
+                                            ytItemCard(item)
                                         }
                                     }
                                 }
@@ -1677,7 +1720,7 @@ fun HomeScreen(
                     }
 
                     item(key = "section_spacer_${section.id}", contentType = "spacer") {
-                        Spacer(modifier = Modifier.height(34.dp))
+                        Spacer(modifier = Modifier.height(HomeSectionGap))
                     }
                 }
 
@@ -1696,26 +1739,29 @@ fun HomeScreen(
                         ) {
                             repeat(2) {
                                 HomeSectionBones()
-                                Spacer(modifier = Modifier.height(34.dp))
+                                Spacer(modifier = Modifier.height(HomeSectionGap))
                             }
                         }
                     }
                 }
 
-                if (showArtworkFooter) {
-                    item(key = HomeArtworkKey, contentType = "home_artwork") {
-                        HomeArtworkFooter(artworkRotation, bottomChrome)
-                    }
-                } else {
-                    if (pagingFailed) {
-                        item(key = "home_page_retry") {
+                // Paging feedback is independent of the signature. Never cover a failed
+                // continuation with decoration or leave a duplicate bottom player inset.
+                if (pagingFailed && !isLoadingMore && !launchHold && !isFirstLoad) {
+                    item(key = "home_page_retry") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = LocalHomeContentInset.current),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             androidx.compose.material3.TextButton(
                                 onClick = { viewModel.loadMoreYouTubeItems(homePage?.continuation) },
                             ) { Text(stringResource(R.string.pippo_home_page_retry)) }
                         }
                     }
-                    item(key = "bottom_spacer", contentType = "spacer") {
-                        Spacer(modifier = Modifier.height(30.dp))
+                }
+                if (showAutographFooter) {
+                    item(key = HomeAutographKey, contentType = "home_autograph") {
+                        HomeAutographFooter(autographRotation)
                     }
                 }
             }
@@ -1754,9 +1800,9 @@ fun HomeScreen(
                                 // every stop is black, so the fade is built once and only its alpha follows the scroll
                                 val fade = if (progressiveBar) {
                                     Brush.verticalGradient(
-                                        0f to Color.Black.copy(alpha = 0.9f),
-                                        0.3f to Color.Black.copy(alpha = 0.6f),
-                                        0.6f to Color.Black.copy(alpha = 0.3f),
+                                        0f to Color.Black.copy(alpha = 0.96f),
+                                        0.3f to Color.Black.copy(alpha = 0.80f),
+                                        0.6f to Color.Black.copy(alpha = 0.40f),
                                         1f to Color.Transparent
                                     )
                                 } else {
@@ -1775,8 +1821,8 @@ fun HomeScreen(
                         .padding(
                             top = WindowInsets.stableSystemBars.asPaddingValues().calculateTopPadding() + 14.dp,
                             bottom = 16.dp,
-                            start = HomeContentInset,
-                            end = 30.dp
+                            start = LocalHomeContentInset.current,
+                            end = LocalHomeContentInset.current
                         ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1790,7 +1836,14 @@ fun HomeScreen(
 
                     // the brand mark over the hero, swapped for a bold "Home" once the hero scrolls away.
                     // it's also where the launch intro lands the splash mark
-                    Box(contentAlignment = Alignment.CenterStart) {
+                    val homeLabel = stringResource(R.string.home)
+                    Box(
+                        modifier = Modifier.weight(1f).clearAndSetSemantics {
+                            heading()
+                            contentDescription = if (isScrolled) homeLabel else "Pippo"
+                        },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
                         PippoAppBadge(
                             modifier = Modifier
                                 .launchMarkTarget()
@@ -1805,10 +1858,11 @@ fun HomeScreen(
                         )
 
                         Text(
-                            text = stringResource(R.string.home),
+                            text = homeLabel,
                             style = MaterialTheme.typography.headlineLarge,
                             color = Color.White,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.graphicsLayer {
                                 alpha = topBarProgress
                             }
@@ -1824,16 +1878,16 @@ fun HomeScreen(
                                 scaleY = scale
                                 transformOrigin = TransformOrigin(1f, 0.5f)
                             }
-                            .height(44.dp)
+                            .size(48.dp)
                             .clip(RoundedCornerShape(50))
-                            .clickable { navController.navigateToTab("settings") },
-                        contentAlignment = Alignment.CenterEnd
+                            .clickable(role = Role.Button) { navController.navigateToTab("settings") },
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(vertical = 4.dp)
                         ) {
-            val avatarBoundsModifier = Modifier
+                            val avatarBoundsModifier = Modifier
                             if (profileImageUrl != null) {
                                 AsyncImage(
                                     model = profileImageRequest,
