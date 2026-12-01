@@ -10,7 +10,6 @@ import com.music.innertube.YouTube
 import com.music.innertube.models.PlaylistItem
 import com.music.innertube.models.SongItem
 import com.music.innertube.models.YTItem
-import com.music.innertube.models.filterVideoSongs
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.utils.dataStore
@@ -44,16 +43,23 @@ class OnlinePlaylistViewModel @Inject constructor(
     val playlistId = savedStateHandle.get<String>("playlistId")!!
 
     val playlist = MutableStateFlow<PlaylistItem?>(null)
+    internal data class Occurrence(val key: String, val song: SongItem)
+
     internal data class PlaybackPage(
-        val songs: List<SongItem>,
+        val occurrences: List<Occurrence>,
         val continuation: String?,
         val consumed: Set<String> = emptySet(),
         val hideVideos: Boolean = false,
-    )
+    ) {
+        val songs: List<SongItem> get() = occurrences.map { it.song }
+    }
     private val page = MutableStateFlow(PlaybackPage(emptyList(), null))
-    val playlistSongs = combine(page, context.dataStore.data) { snapshot, settings ->
-        snapshot.songs.filterVideoSongs(settings[HideVideoSongsKey] ?: false)
+    internal val visibleOccurrences = combine(page, context.dataStore.data) { snapshot, settings ->
+        snapshot.visible(settings[HideVideoSongsKey] ?: false)
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    private fun PlaybackPage.visible(hideVideos: Boolean): List<Occurrence> =
+        if (!hideVideos) occurrences else occurrences.filterNot { it.song.isVideoSong }
     val relatedItems = MutableStateFlow<List<YTItem>>(emptyList())
 
     private val _isLoading = MutableStateFlow(true)
@@ -128,7 +134,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     internal fun playbackPage(): PlaybackPage {
         val snapshot = page.value
         val hideVideos = context.dataStore.get(HideVideoSongsKey, false)
-        return snapshot.copy(songs = snapshot.songs.filterVideoSongs(hideVideos), hideVideos = hideVideos)
+        return snapshot.copy(occurrences = snapshot.visible(hideVideos), hideVideos = hideVideos)
     }
 
     private fun acceptOccurrence(song: SongItem): Boolean {
@@ -137,7 +143,14 @@ class OnlinePlaylistViewModel @Inject constructor(
     }
 
     private fun publishPage(songs: List<SongItem>, next: String?) {
-        page.value = PlaybackPage(songs, next, visited.toSet())
+        val previous = page.value.occurrences
+        val rows =
+            previous + (previous.size until songs.size).map { index ->
+                val song = songs[index]
+                val key = song.setVideoId?.takeIf(String::isNotBlank)?.let { "remote:${song.id}:$it" } ?: "row:$generation:$index"
+                Occurrence(key, song)
+            }
+        page.value = PlaybackPage(rows, next, visited.toSet())
         _nextPage.value = next
     }
 
@@ -160,7 +173,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 if (owner == generation && _nextPage.value == null && !incomplete) {
                     val hideVideos = context.dataStore.data.first()[HideVideoSongsKey] ?: false
                     currentCoroutineContext().ensureActive()
-                    if (owner == generation) onReady(page.value.songs.filterVideoSongs(hideVideos))
+                    if (owner == generation) onReady(page.value.visible(hideVideos).map { it.song })
                 } else if (owner == generation) {
                     _pageError.value = true
                 }

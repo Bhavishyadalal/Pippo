@@ -9,23 +9,25 @@ import org.json.JSONArray
 // for playlists that mirror youtube: the songs added in mochy (newest first) and what youtube had last time, so a sync keeps one and follows the other
 object PlaylistAddedHere {
     private const val Prefs = "playlist_added_here"
-    private const val MaxRemembered = 300
+
+    fun mappingIds(context: Context, playlistId: String): Set<Int> =
+        context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).getStringSet(mappingKey(playlistId), null)
+            .orEmpty().mapNotNullTo(HashSet(), String::toIntOrNull)
 
     @Synchronized
-    fun add(context: Context, playlistId: String, songIds: List<String>) {
-        val before = added(context, playlistId)
-        val now = (songIds + before).take(MaxRemembered)
-        context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit { putString(addedKey(playlistId), JSONArray(now).toString()) }
+    fun record(context: Context, playlistId: String, mappingIds: Collection<Long>) {
+        val prefs = context.getSharedPreferences(Prefs, Context.MODE_PRIVATE)
+        val keys = prefs.getStringSet(mappingKey(playlistId), null).orEmpty() + mappingIds.map(Long::toString)
+        check(prefs.edit().putStringSet(mappingKey(playlistId), keys).commit()) {
+            "Couldn't record pending playlist occurrences"
+        }
     }
 
     @Synchronized
-    fun acknowledge(context: Context, playlistId: String, songId: String) {
-        val remaining = added(context, playlistId).toMutableList()
-        if (remaining.remove(songId)) {
-            context.getSharedPreferences(Prefs, Context.MODE_PRIVATE).edit {
-                putString(addedKey(playlistId), JSONArray(remaining).toString())
-            }
-        }
+    fun acknowledge(context: Context, playlistId: String, mappingId: Int) {
+        val prefs = context.getSharedPreferences(Prefs, Context.MODE_PRIVATE)
+        val keys = prefs.getStringSet(mappingKey(playlistId), null).orEmpty() - mappingId.toString()
+        prefs.edit { putStringSet(mappingKey(playlistId), keys) }
     }
 
     // newest first
@@ -47,6 +49,7 @@ object PlaylistAddedHere {
         }
     }
 
+    private fun mappingKey(playlistId: String) = "$playlistId:pending-mappings"
     private fun addedKey(playlistId: String) = "$playlistId:added"
     private fun seenKey(playlistId: String) = "$playlistId:seen"
 }
