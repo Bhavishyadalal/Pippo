@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +39,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -50,6 +54,7 @@ import com.mochyy.mochymusic.R
 import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlin.math.sign
+import kotlinx.coroutines.delay
 
 internal class ReorderViewport(val scroll: ScrollState) {
     var top = 0f
@@ -116,26 +121,61 @@ internal fun ReorderableRows(
     }
     val onSave by rememberUpdatedState(onReorder)
     val commit by rememberUpdatedState(onCommit)
-    var saving by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var saveToken by remember { mutableStateOf<Any?>(null) }
+    var saveAcknowledged by remember { mutableStateOf(false) }
+    var submittedOrder by remember { mutableStateOf<List<String>?>(null) }
+
+    fun clearSave() {
+        saveToken = null
+        saveAcknowledged = false
+        submittedOrder = null
+        preview = null
+    }
+
     fun save(next: List<String>) {
         val request = commit
-        if (request == null) onSave(next)
-        else {
+        if (request == null) {
+            preview = null
+            onSave(next)
+        } else {
+            if (saveToken != null) return
+            val token = Any()
             preview = next
-            saving = true
+            submittedOrder = next
+            saveAcknowledged = false
+            saveToken = token
             request(next) { succeeded ->
-                saving = false
-                if (!succeeded) preview = null
+                if (saveToken === token) {
+                    if (succeeded) saveAcknowledged = true else clearSave()
+                }
             }
         }
     }
-    LaunchedEffect(order, saving, dragging) {
-        if (!saving && (dragging == null || order.none { it == dragging })) {
+    LaunchedEffect(order, saveToken, saveAcknowledged, dragging) {
+        val active = dragging
+        if (active != null && active !in order) {
             dragging = null
             preview = null
         }
+        val expected = submittedOrder
+        // An acknowledgement may reach the UI before collectAsState receives the
+        // committed order. Keep the preview until both are observed.
+        if (saveToken != null && saveAcknowledged && expected != null &&
+            order.filter { it in expected } == expected.filter { it in order }
+        ) clearSave()
+        if (saveToken == null && dragging == null) preview = null
     }
-    val rows = preview?.filter { it in order } ?: order
+    LaunchedEffect(saveToken) {
+        val token = saveToken ?: return@LaunchedEffect
+        delay(15_000L)
+        if (saveToken === token) {
+            clearSave()
+            android.widget.Toast.makeText(context, R.string.pippo_settings_save_failed,
+                android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    val rows = preview?.let { current -> current.filter { it in order } + order.filterNot { it in current } } ?: order
 
     Box(Modifier.fillMaxWidth().height(rowHeight * rows.size + rowGap * (rows.size - 1).coerceAtLeast(0))) {
         rows.forEachIndexed { index, id ->
@@ -171,7 +211,7 @@ internal fun ReorderableRows(
                             val down = stringResource(R.string.pippo_download_move_down)
                             buildList {
                                 fun moveTo(target: Int): Boolean {
-                                    if (dragging != null || saving || latestOrder != order) return false
+                                    if (dragging != null || saveToken != null || latestOrder != order || savedIndex < 0) return false
                                     save(order.moveRow(savedIndex, target))
                                     return true
                                 }
@@ -180,12 +220,15 @@ internal fun ReorderableRows(
                             }
                         } else emptyList()
                         var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        var showMoveMenu by remember { mutableStateOf(false) }
                         RowReorderHandle(
                             name = name(id),
                             actions = actions,
+                            menuOpen = showMoveMenu,
+                            onDismissMenu = { showMoveMenu = false },
                             drag = Modifier.onGloballyPositioned { coordinates = it }.pointerInput(id, dragFromHandle) {
                                 fun start() {
-                                    if (dragging != null || saving) return
+                                    if (dragging != null || saveToken != null) return
                                     val start = latestOrder.indexOf(id)
                                     if (start < 0) return
                                     dragPosition = start * latestSlot
@@ -225,33 +268,46 @@ internal fun ReorderableRows(
                                 if (dragFromHandle) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        var total = Offset.Zero
+                                        if (dragging != null || saveToken != null) return@awaitEachGesture
+                                        val handle = coordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
+                                        val downRoot = handle.localToRoot(down.position)
+                                        var previousRoot = downRoot
+                                        var moved = false
+                                        // Only the 48dp handle claims a pointer from down; the rest
+                                        // of the provider row and the page remain normal scroll/tap targets.
+                                        down.consume()
                                         try {
                                             while (true) {
                                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
+                                                if (event.changes.any { it.id != down.id && it.pressed }) break
+                                                change.consume()
                                                 if (!change.pressed) {
-                                                    if (dragging == id) change.consume()
-                                                    finish(commitDrop = true)
+                                                    if (dragging == id) finish(commitDrop = true)
+                                                    else if (!moved && saveToken == null) showMoveMenu = true
                                                     break
                                                 }
-                                                val delta = change.position - change.previousPosition
+                                                val currentHandle = coordinates?.takeIf { it.isAttached } ?: break
+                                                val root = currentHandle.localToRoot(change.position)
+                                                val total = root - downRoot
+                                                val slop = viewConfiguration.touchSlop
                                                 if (dragging == id) {
-                                                    drag(change, delta.y)
+                                                    fingerY = root.y
+                                                    movePreview(root.y - previousRoot.y)
                                                 } else {
-                                                    total += delta
-                                                    val slop = viewConfiguration.touchSlop
-                                                    if (abs(total.x) > slop && abs(total.x) >= abs(total.y)) break
+                                                    if (abs(total.x) > slop && abs(total.x) >= abs(total.y)) {
+                                                        moved = true
+                                                        break
+                                                    }
                                                     if (abs(total.y) > slop) {
-                                                        val handle = coordinates?.takeIf { it.isAttached } ?: break
-                                                        fingerY = handle.localToRoot(change.position).y
+                                                        moved = true
+                                                        fingerY = root.y
                                                         start()
                                                         if (dragging != id) break
-                                                        change.consume()
                                                         movePreview(total.y - sign(total.y) * slop)
                                                     }
                                                 }
+                                                previousRoot = root
                                             }
                                         } finally {
                                             finish(commitDrop = false)
@@ -275,24 +331,44 @@ internal fun ReorderableRows(
 }
 
 @Composable
-private fun RowReorderHandle(name: String, actions: List<CustomAccessibilityAction>, drag: Modifier) {
+private fun RowReorderHandle(
+    name: String,
+    actions: List<CustomAccessibilityAction>,
+    menuOpen: Boolean,
+    onDismissMenu: () -> Unit,
+    drag: Modifier,
+) {
     val label = stringResource(R.string.quality_reorder_provider, name)
-    Canvas(
-        Modifier.size(48.dp)
-            .semantics {
-                contentDescription = label
-                customActions = actions
+    Box {
+        Canvas(
+            Modifier.size(48.dp)
+                .semantics {
+                    contentDescription = label
+                    customActions = actions
+                }
+                .then(drag),
+        ) {
+            val half = 11.dp.toPx()
+            val gap = 4.dp.toPx()
+            for (line in -1..1 step 2) {
+                val centerY = size.height / 2 + gap * line
+                drawLine(
+                    Color.White, Offset(size.width / 2 - half, centerY), Offset(size.width / 2 + half, centerY),
+                    strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round,
+                )
             }
-            .then(drag),
-    ) {
-        val half = 11.dp.toPx()
-        val gap = 4.dp.toPx()
-        for (line in -1..1 step 2) {
-            val centerY = size.height / 2 + gap * line
-            drawLine(
-                Color.White, Offset(size.width / 2 - half, centerY), Offset(size.width / 2 + half, centerY),
-                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round,
-            )
+        }
+        // A tap on a download handle offers the same up/down actions as accessibility.
+        // Streaming and other long-press lists never open this menu.
+        if (actions.isNotEmpty()) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
+                actions.forEach { item ->
+                    DropdownMenuItem(
+                        text = { Text(item.label) },
+                        onClick = { onDismissMenu(); item.action() },
+                    )
+                }
+            }
         }
     }
 }
