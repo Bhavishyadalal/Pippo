@@ -22,12 +22,69 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import com.mochyy.mochymusic.importer.transfer.TransferArchive
+import com.mochyy.mochymusic.constants.DiscordLoginStateKey
+import com.mochyy.mochymusic.constants.DiscordLoginVerifierKey
+import java.io.IOException
 import kotlinx.coroutines.flow.transformLatest
 
 // the settings store with its secrets sealed on disk and plain in memory, so every reader and writer in the app sees them as before
-class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Preferences> {
+class SecretPreferences(
+    private val raw: DataStore<Preferences>,
+    private val ordinaryBackup: DataStore<Preferences>,
+) : DataStore<Preferences> {
+    private val writes = Mutex()
+    @Volatile private var initialized = false
+
+    private suspend fun ensureInitialized() {
+        if (initialized) return
+        val stored = raw.data.first()
+        if (stored[BackupInitialized] != true) {
+            val restored = if (stored.asMap().isEmpty()) ordinaryBackup.data.first() else null
+            raw.edit { preferences ->
+                if (preferences.asMap().isEmpty() && restored != null) {
+                    copyOrdinarySettings(restored, preferences)
+                }
+                preferences[BackupInitialized] = true
+            }
+        }
+        refreshBackup(raw.data.first())
+        initialized = true
+    }
+
+    private suspend fun refreshBackup(stored: Preferences) {
+        try {
+            ordinaryBackup.edit { backup ->
+                backup.clear()
+                copyOrdinarySettings(stored, backup)
+            }
+        } catch (_: IOException) {
+            android.util.Log.w("PippoSettings", "Could not refresh the ordinary settings backup")
+        }
+    }
+
+    private fun copyOrdinarySettings(from: Preferences, into: MutablePreferences) {
+        from.asMap().forEach { (key, value) ->
+            if (key != BackupInitialized && key.name !in TransferArchive.LoginKeys) {
+                @Suppress("UNCHECKED_CAST")
+                into[key as Preferences.Key<Any>] = value
+            }
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    override val data: Flow<Preferences> = raw.data.transformLatest { stored ->
+    override val data: Flow<Preferences> = flow {
+        if (!initialized) writes.withLock { ensureInitialized() }
+        emitAll(decodedSettings())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun decodedSettings() = raw.data.transformLatest { stored ->
         var decoded = unseal(stored)
         emit(decoded)
         repeat(3) {
@@ -47,19 +104,24 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
     internal suspend fun updateRemovingSecrets(
         removals: Set<Preferences.Key<String>>,
         transform: suspend (Preferences) -> Preferences,
-    ): Preferences {
+    ): Preferences = writes.withLock {
+        ensureInitialized()
         val stored = raw.updateData { stored ->
             val before = unseal(stored)
             val after = transform(before.toMutablePreferences())
-            seal(after, stored, before, removals)
+            seal(after, stored, before, removals).toMutablePreferences().also {
+                it[BackupInitialized] = true
+            }
         }
-        return unseal(stored)
+        refreshBackup(stored)
+        unseal(stored)
     }
 
     // secrets written before the vault existed are still plain on disk; one pass at start-up seals them
-    suspend fun sealLeftovers() {
+    suspend fun sealLeftovers() = writes.withLock {
+        ensureInitialized()
         val stored = raw.data.first()
-        if (SecretKeys.none { key -> stored[key]?.let { !SecretVault.isSealed(it) } == true }) return
+        if (SecretKeys.none { key -> stored[key]?.let { !SecretVault.isSealed(it) } == true }) return@withLock
         raw.updateData { stored ->
             val plain = unseal(stored)
             seal(plain, stored, plain, emptySet())
@@ -67,6 +129,7 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
     }
 
     companion object {
+        private val BackupInitialized = booleanPreferencesKey("ordinary_backup_initialized_v1")
         // the account cookie, the tokens and the api keys: everything that would let someone else be this user
         val SecretKeys: List<Preferences.Key<String>> = listOf(
             InnerTubeCookieKey,
@@ -74,6 +137,8 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
             DataSyncIdKey,
             DiscordAccessTokenKey,
             DiscordRefreshTokenKey,
+            DiscordLoginStateKey,
+            DiscordLoginVerifierKey,
             LastFMSessionKey,
             LibreFmSessionKey,
             OpenRouterApiKey,
@@ -86,6 +151,7 @@ class SecretPreferences(private val raw: DataStore<Preferences>) : DataStore<Pre
         // Unreadable credentials are omitted only from the decoded view, not from disk.
         fun unseal(stored: Preferences): Preferences {
             val out = stored.toMutablePreferences()
+            out.remove(BackupInitialized)
             for (key in SecretKeys) {
                 val value = stored[key] ?: continue
                 val plain = SecretVault.open(value)

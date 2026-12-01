@@ -30,13 +30,14 @@ import kotlinx.coroutines.runBlocking
 import kotlin.properties.ReadOnlyProperty
 
 private val Context.settingsFile: DataStore<Preferences> by preferencesDataStore(name = "settings")
+private val Context.ordinarySettingsBackup: DataStore<Preferences> by preferencesDataStore(name = "ordinary_settings_backup")
 
 @Volatile private var sealedSettings: SecretPreferences? = null
 
 // the settings store everyone reads and writes, with the secrets in it sealed on disk by the vault
 val Context.dataStore: DataStore<Preferences>
     get() = sealedSettings ?: synchronized(SecretPreferences) {
-        sealedSettings ?: SecretPreferences(applicationContext.settingsFile).also { sealedSettings = it }
+        sealedSettings ?: SecretPreferences(applicationContext.settingsFile, applicationContext.ordinarySettingsBackup).also { sealedSettings = it }
     }
 
 internal fun Flow<Preferences>.retryPreferenceReads(): Flow<Preferences> = retryWhen { error, attempt ->
