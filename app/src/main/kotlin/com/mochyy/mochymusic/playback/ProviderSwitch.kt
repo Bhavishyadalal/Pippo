@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import timber.log.Timber
 
 /** where a song is playing from right now, for stream info's provider row */
@@ -77,6 +76,7 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
         data class Found(val route: ForcedRoute) : Resolution
         data class Rejected(val reason: String? = null) : Resolution
         data object Retry : Resolution
+        data object Busy : Resolution
     }
 
     sealed interface HandoffResult {
@@ -86,6 +86,8 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
 
     interface Host {
         fun currentTarget(): Target?
+        fun timeoutReason(): String? = null
+        fun busyReason(): String? = null
         suspend fun resolve(target: Target, providerId: String, option: Pair<String, String>?): Resolution
 
         /** Confirms the replacement or reports why opening it failed. */
@@ -114,6 +116,7 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
 
         val serviceScope = scope()
         job = serviceScope.launch {
+            val deadline = android.os.SystemClock.elapsedRealtime() + DeadlineMs
             var attempts = 0
             val result = withTimeoutOrNull(DeadlineMs) {
                 for (attempt in 1..MaxTries) {
@@ -122,9 +125,10 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
                     _state.value = ProviderSwitchState.Working(providerId, attempt, MaxTries)
                     // Some modules block even after cancellation. Wait on a separate job so
                     // the latest tap and the deadline can still take effect.
+                    if (!resolveSlots.tryAcquire()) return@withTimeoutOrNull Resolution.Busy
                     val fetch = serviceScope.async(Dispatchers.IO) {
                         try {
-                            resolveSlots.withPermit { host.resolve(target, providerId, option) }
+                            host.resolve(target, providerId, option)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -132,6 +136,7 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
                             Resolution.Retry
                         }
                     }
+                    fetch.invokeOnCompletion { resolveSlots.release() }
                     val answer = try {
                         withTimeoutOrNull(AttemptMs) { fetch.await() } ?: Resolution.Retry
                     } catch (_: CancellationException) {
@@ -159,7 +164,9 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
                     _attempts.value = _attempts.value + (providerId to Attempt(quality = quality))
                     _state.value = ProviderSwitchState.Starting(providerId)
                     val switched = try {
-                        host.switchTo(target, result.route)
+                        val remaining = (deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                        withTimeoutOrNull(remaining) { host.switchTo(target, result.route) }
+                            ?: HandoffResult.Failed(host.timeoutReason())
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -173,7 +180,11 @@ class ProviderSwitch(private val scope: () -> CoroutineScope, private val host: 
                         is HandoffResult.Failed -> ProviderSwitchState.Failed(providerId, attempts, switched.reason, opening = true)
                     }
                 }
-                else -> ProviderSwitchState.Failed(providerId, attempts, (result as? Resolution.Rejected)?.reason)
+                else -> ProviderSwitchState.Failed(providerId, attempts, when (result) {
+                    Resolution.Busy -> host.busyReason()
+                    null -> host.timeoutReason()
+                    else -> (result as? Resolution.Rejected)?.reason
+                })
             }
             when (finalState) {
                 is ProviderSwitchState.Done -> _attempts.value[providerId]?.let {

@@ -453,4 +453,8 @@
     <string name="pippo_tv_copy_failed">Couldn’t copy %1$d. Sync the library or try copying again.</string>
     <string name="pippo_tv_copy_queued">Queued downloads from phone: %1$d</string>
     <string name="pippo_home_page_retry">Retry loading more</string>
+    <string name="pippo_provider_resolvers_busy">Music providers are busy. Try again shortly.</string>
+    <string name="pippo_download_verifying">Checking saved file…</string>
+    <string name="pippo_download_missing_bytes">Saved file is missing or incomplete</string>
+    <string name="pippo_tv_copy_busy">A phone transfer is already in progress.</string>
 </resources>
