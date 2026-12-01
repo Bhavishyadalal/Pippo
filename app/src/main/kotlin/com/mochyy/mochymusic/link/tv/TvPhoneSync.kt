@@ -641,7 +641,7 @@ class TvPhoneSync @Inject constructor(
     }
 
     // the songs on the tv itself, whether downloaded here or copied over from the phone
-    private fun onTv(): Set<String> {
+    internal fun onTv(): Set<String> {
         val profile = TvProfiles.active() ?: return downloadedOnTv()
         return downloadedOnTv() + readCopied(profile.id).keys
     }
