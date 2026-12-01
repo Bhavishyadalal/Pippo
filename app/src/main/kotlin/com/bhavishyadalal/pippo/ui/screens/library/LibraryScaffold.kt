@@ -5,6 +5,21 @@
 
 package com.bhavishyadalal.pippo.ui.screens.library
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import com.bhavishyadalal.pippo.ui.component.RemoteFocus
+import com.bhavishyadalal.pippo.ui.component.RoundedHighlight
+import com.bhavishyadalal.pippo.ui.theme.PippoFilterColors
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -112,6 +127,24 @@ fun LibraryScaffold(
                 onValueChange = onQueryChange,
                 onSearch = {},
                 placeholder = searchPlaceholder,
+                leading = {
+                    Icon(painterResource(R.drawable.search_outline), contentDescription = null,
+                        tint = PippoFilterColors.secondary, modifier = Modifier.size(20.dp))
+                },
+                trailing = if (query.text.isNotEmpty()) {
+                    {
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(24.dp), role = Role.Button) {
+                                    onQueryChange(TextFieldValue())
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(painterResource(R.drawable.close), contentDescription = stringResource(R.string.pippo_library_clear_search),
+                                tint = PippoFilterColors.secondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
             )
         }
     }
@@ -128,11 +161,10 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.librarySearchResults
 ) {
     if (results.isEmpty()) {
         item(key = "no_results") {
-            Text(
+            LibraryEmptyState(
+                title = stringResource(R.string.pippo_library_no_results),
                 text = stringResource(R.string.lib_no_results, query),
-                color = SearchColors.Secondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = SearchHorizontalPadding, vertical = 24.dp),
+                icon = R.drawable.search_off,
             )
         }
         return

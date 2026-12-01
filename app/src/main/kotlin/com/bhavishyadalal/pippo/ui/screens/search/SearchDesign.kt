@@ -2,6 +2,11 @@
 
 package com.bhavishyadalal.pippo.ui.screens.search
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import com.bhavishyadalal.pippo.ui.theme.PippoFilterColors
+import com.bhavishyadalal.pippo.ui.component.RoundedHighlight
+
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
@@ -771,24 +776,24 @@ fun SearchCategoryRow(
     modifier: Modifier = Modifier,
 ) {
     LazyRow(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().selectableGroup(),
         contentPadding = PaddingValues(horizontal = SearchHorizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(categories) { index, label ->
             val selected = index == selectedIndex
-            val chipColor by androidx.compose.animation.animateColorAsState(
-                targetValue = if (selected) PippoColors.Accent else SearchColors.Tile,
-                animationSpec = androidx.compose.animation.core.tween(PippoMotion.StateChange),
-                label = "pippoSearchCategory",
-            )
+            val chipColor = if (selected) PippoFilterColors.selected else PippoFilterColors.track
+            val labelColor = if (selected) PippoFilterColors.onSelected else PippoFilterColors.primary
             Box(
                 modifier = Modifier
                     .heightIn(min = PippoSize.TouchTarget)
                     .clip(PippoCorners.Pill)
                     .background(chipColor)
-                    .semantics { this.selected = selected }
-                    .clickable(role = Role.Tab) { onSelect(index) }
+                    .border(1.dp, if (selected) chipColor else PippoFilterColors.border, PippoCorners.Pill)
+                    .selectable(selected = selected, role = Role.Tab,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = RoundedHighlight(24.dp, color = if (selected) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.10f)),
+                        onClick = { onSelect(index) })
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -798,7 +803,7 @@ fun SearchCategoryRow(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = if (selected) PippoColors.OnAccent else SearchColors.Primary,
+                    color = labelColor,
                     maxLines = 1,
                 )
             }
