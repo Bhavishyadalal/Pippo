@@ -201,17 +201,24 @@ private fun SongPreviewAudio(session: SongShareSession) {
     val playerConnection = LocalPlayerConnection.current ?: return
     WatchesTheApp(session)
     // set once the share's song has paused the app's own, so closing the share plays it again
-    val pausedTheApp = remember { booleanArrayOf(false) }
-    DisposableEffect(session) {
+    data class ResumeOwner(val player: androidx.media3.common.Player, val generation: Long, val pauseGeneration: Long)
+    val resumeOwner = remember(session, playerConnection) { mutableStateOf<ResumeOwner?>(null) }
+    DisposableEffect(session, playerConnection) {
         val preview = SongPreviewPlayer(context, playerConnection.service.shareDataSourceFactory())
         session.preview = preview
         onDispose {
             session.preview = null
             preview.release()
-            if (pausedTheApp[0]) playerConnection.player.play()
+            val owner = resumeOwner.value
+            resumeOwner.value = null
+            if (owner != null && playerConnection.service.isPlayerReady.value &&
+                playerConnection.player === owner.player && !owner.player.playWhenReady &&
+                playerConnection.progressState.value.playbackGeneration == owner.generation &&
+                playerConnection.service.transport.pauseGeneration == owner.pauseGeneration &&
+                playerConnection.service.castConnectionHandler?.isCasting?.value != true) playerConnection.play()
         }
     }
-    LaunchedEffect(session) {
+    LaunchedEffect(session, playerConnection) {
         val item = session.song.toMediaItem()
         // nothing loads until the song first plays, so a picture never fetches it at all
         var loaded: Pair<Long, Long>? = null
@@ -219,8 +226,10 @@ private fun SongPreviewAudio(session: SongShareSession) {
             val preview = session.preview ?: return@collect
             if (plays && playerConnection.player.isPlaying) {
                 // the two would play over each other
-                playerConnection.player.pause()
-                pausedTheApp[0] = true
+                val owner = playerConnection.player
+                playerConnection.service.transport.cancel()
+                owner.pause()
+                resumeOwner.value = ResumeOwner(owner, playerConnection.progressState.value.playbackGeneration, playerConnection.service.transport.pauseGeneration)
             }
             if (loaded == null && !plays) return@collect
             // the window it loops follows the timeline once the finger lets go

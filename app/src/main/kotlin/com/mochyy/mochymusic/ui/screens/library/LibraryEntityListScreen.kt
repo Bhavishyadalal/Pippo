@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,8 +81,11 @@ fun <T> LibraryEntityListScreen(
 
     // Sectioned here rather than trusting the caller: an index rail against an unsorted list is
     // meaningless, and every caller wants it in index order anyway.
-    val sections = remember(items, query.text) {
-        val q = query.text.trim()
+    var sections by remember(items, query.text) { mutableStateOf<List<Pair<IndexSection, List<T>>>?>(null) }
+    LaunchedEffect(items, query.text) {
+        val search = query.text.trim()
+        sections = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val q = search
         val visible = if (q.isBlank()) {
             items
         } else {
@@ -91,12 +95,13 @@ fun <T> LibraryEntityListScreen(
             }
         }
         indexSections(visible, nameOf)
+        }
     }
 
-    val visibleItems = remember(sections) { sections.flatMap { it.second } }
+    val visibleItems = remember(sections) { sections.orEmpty().flatMap { it.second } }
     val rows = remember(sections) {
         buildList<IndexedRow<T>> {
-            sections.forEach { (section, entries) ->
+            sections.orEmpty().forEach { (section, entries) ->
                 add(IndexedRow.Header(section))
                 entries.forEach { add(IndexedRow.Entry(it)) }
             }
@@ -132,7 +137,7 @@ fun <T> LibraryEntityListScreen(
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
-            if (readFailed && rows.isEmpty() || readLoading) {
+            if ((readFailed && rows.isEmpty()) || readLoading || sections == null) {
                 item(key = "read_state") {
                     if (readFailed) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.pippo_library_read_failed)) else LibraryLoadingState()
                 }

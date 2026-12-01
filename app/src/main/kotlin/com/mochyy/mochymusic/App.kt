@@ -404,6 +404,7 @@ class App : Application(), SingletonImageLoader.Factory {
         private val accountRevision = java.util.concurrent.atomic.AtomicLong()
         private val accountMutation = Mutex()
         internal fun beginAccountChange(): Long = accountRevision.incrementAndGet()
+        internal fun currentAccountRevision(): Long = accountRevision.get()
         internal fun ownsAccountChange(revision: Long): Boolean = accountRevision.get() == revision
         internal suspend fun commitAccountChange(revision: Long, block: suspend () -> Unit): Boolean = accountMutation.withLock {
             if (!ownsAccountChange(revision)) return@withLock false

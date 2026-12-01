@@ -204,8 +204,7 @@ private const val LookupSettleMs = 500L
 
 private const val NoVideoPick = "none"
 
-private fun videoCacheKey(mediaId: String, isVideoSong: Boolean, title: String, artist: String): String {
-    val picked = SongEdits.of(mediaId)?.videoId
+private fun videoCacheKey(mediaId: String, isVideoSong: Boolean, title: String, artist: String, picked: String? = SongEdits.of(mediaId)?.videoId): String {
     return when {
         picked != null -> "pick:$picked"
         isVideoSong -> "self:$mediaId"
@@ -229,15 +228,18 @@ internal suspend fun lookUpVideo(mediaId: String, title: String, artist: String,
     lookupLock.withLock {
         val edit = SongEdits.of(mediaId)
         if (edit?.noVideo == true) return@withLock null
-        val key = videoCacheKey(mediaId, isVideoSong, title, artist)
-        if (YouTubeVideoUrlCache.contains(key)) return@withLock YouTubeVideoUrlCache.get(key)
         val picked = edit?.videoId
+        val key = videoCacheKey(mediaId, isVideoSong, title, artist, picked)
+        if (YouTubeVideoUrlCache.contains(key)) return@withLock YouTubeVideoUrlCache.get(key)
         if (picked == null && !isVideoSong && (title.isBlank() || artist.isBlank())) return@withLock null
         val resolved = when {
             picked != null -> ownMusicVideo(picked)
             isVideoSong -> ownMusicVideo(mediaId)
             else -> findOfficialMusicVideo(title, artist)
         }
+        kotlinx.coroutines.currentCoroutineContext().let { if (it[kotlinx.coroutines.Job]?.isActive == false) throw kotlinx.coroutines.CancellationException() }
+        val current = SongEdits.of(mediaId)
+        if (current?.noVideo == true || current?.videoId != picked) return@withLock null
         YouTubeVideoUrlCache.put(key, resolved)
         resolved
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.background
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,14 +91,17 @@ fun LibraryGridScreen(
     val collapse = rememberCollapseProgress(listState)
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
 
-    val visible = remember(entries, query.text) {
+    var visible by remember(entries, query.text) { mutableStateOf<List<LibraryGridEntry>?>(null) }
+    LaunchedEffect(entries, query.text) {
         val q = query.text.trim()
-        if (q.isBlank()) entries else entries.filter { it.title.contains(q, ignoreCase = true) || it.subtitle?.contains(q, ignoreCase = true) == true }
+        visible = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            if (q.isBlank()) entries else entries.filter { it.title.contains(q, ignoreCase = true) || it.subtitle?.contains(q, ignoreCase = true) == true }
+        }
     }
     // Chunked into pairs and laid out as a LazyColumn of rows rather than a LazyVerticalGrid:
     // the collapsing header needs a LazyListState to read scroll from, and a grid state is a
     // different type that rememberCollapseProgress can't consume.
-    val rows = remember(visible) { visible.chunked(2) }
+    val rows = remember(visible) { visible.orEmpty().chunked(2) }
 
     LibraryScaffold(
         title = title,
@@ -118,7 +122,7 @@ fun LibraryGridScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        if (readFailed && rows.isEmpty() || readLoading) {
+        if ((readFailed && rows.isEmpty()) || readLoading || visible == null) {
             item(key = "read_state") {
                 if (readFailed) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(R.string.pippo_library_read_failed)) else LibraryLoadingState()
             }

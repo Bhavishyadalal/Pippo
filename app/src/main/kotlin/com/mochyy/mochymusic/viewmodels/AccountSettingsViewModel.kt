@@ -32,8 +32,8 @@ class AccountSettingsViewModel @Inject constructor(
         val revision = App.beginAccountChange()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val applied = App.forgetAccount(context, revision = revision) {
-                    syncUtils.clearAllSyncedContentSuspend()
+                val applied = syncUtils.withAccountCleanup { clear ->
+                    App.forgetAccount(context, revision = revision, beforeClear = clear)
                 }
                 withContext(Dispatchers.Main) { if (applied && App.ownsAccountChange(revision)) onCookieChange("") }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -45,7 +45,7 @@ class AccountSettingsViewModel @Inject constructor(
         val revision = App.beginAccountChange()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val applied = App.forgetAccount(context, revision = revision)
+                val applied = syncUtils.withAccountCleanup { App.forgetAccount(context, revision = revision) }
                 withContext(Dispatchers.Main) { if (applied && App.ownsAccountChange(revision)) onCookieChange("") }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { com.mochyy.mochymusic.utils.reportException(error) }

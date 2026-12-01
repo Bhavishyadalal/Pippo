@@ -51,6 +51,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -109,7 +112,28 @@ class SyncUtils @Inject constructor(
     private val syncJob = SupervisorJob()
     private val syncScope = CoroutineScope(Dispatchers.IO + syncJob + exceptionHandler)
 
-    private val syncChannel = Channel<SyncOperation>(Channel.BUFFERED)
+    private data class QueuedSync(val operation: SyncOperation, val generation: Long, val account: Long)
+    private val operationLock = Mutex()
+    private val syncGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val syncChannel = Channel<QueuedSync>(Channel.BUFFERED)
+
+    private suspend fun enqueue(operation: SyncOperation) {
+        syncChannel.send(QueuedSync(operation, syncGeneration.get(), com.mochyy.mochymusic.App.currentAccountRevision()))
+    }
+
+    private suspend fun serialized(block: suspend () -> Unit) {
+        val generation = syncGeneration.get()
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        operationLock.withLock {
+            if (generation == syncGeneration.get() && com.mochyy.mochymusic.App.ownsAccountChange(account)) block()
+        }
+    }
+
+    /** Quiesce queued pulls through the entire explicit sign-out and optional cleanup. */
+    internal suspend fun <T> withAccountCleanup(block: suspend (suspend () -> Unit) -> T): T {
+        syncGeneration.incrementAndGet()
+        return operationLock.withLock { block { executeClearAllSyncedContent() } }
+    }
     private var processingJob: Job? = null
 
     private val _syncState = MutableStateFlow(SyncState())
@@ -127,13 +151,18 @@ class SyncUtils @Inject constructor(
 
     private fun startProcessingQueue() {
         processingJob = syncScope.launch {
-            for (operation in syncChannel) {
+            for (queued in syncChannel) {
                 try {
-                    processOperation(operation)
+                    operationLock.withLock {
+                        if (queued.generation == syncGeneration.get() && com.mochyy.mochymusic.App.ownsAccountChange(queued.account)) {
+                            processOperation(queued.operation)
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Timber.e(e, "Error processing sync operation: $operation")
+                    if (e is CancellationException) throw e
+                    Timber.e(e, "Error processing sync operation: ${queued.operation.javaClass.simpleName}")
                 }
             }
         }
@@ -150,7 +179,7 @@ class SyncUtils @Inject constructor(
             is SyncOperation.ArtistsSubscriptions -> executeSyncArtistsSubscriptions()
             is SyncOperation.SavedPlaylists -> executeSyncSavedPlaylists()
             is SyncOperation.AutoSyncPlaylists -> executeSyncAutoSyncPlaylists()
-            is SyncOperation.SinglePlaylist -> executeSyncPlaylist(operation.browseId, operation.playlistId)
+            is SyncOperation.SinglePlaylist -> executeSyncPlaylistUnlocked(operation.browseId, operation.playlistId)
             is SyncOperation.LikeSong -> executeLikeSong(operation.song)
             is SyncOperation.CleanupDuplicates -> executeCleanupDuplicatePlaylists()
             is SyncOperation.ClearAllSynced -> executeClearAllSyncedContent()
@@ -164,6 +193,7 @@ class SyncUtils @Inject constructor(
                 .first()
             cookie?.let { "SAPISID" in parseCookieString(it) } ?: false
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Timber.e(e, "Error checking login status")
             false
         }
@@ -181,6 +211,7 @@ class SyncUtils @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Timber.w(e, "Attempt ${attempt + 1}/$maxRetries failed")
                 if (attempt == maxRetries - 1) {
                     return Result.failure(e)
@@ -193,12 +224,12 @@ class SyncUtils @Inject constructor(
     }
 
     private fun updateState(update: SyncState.() -> SyncState) {
-        _syncState.value = _syncState.value.update()
+        _syncState.update { it.update() }
     }
 
     fun performFullSync() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.FullSync)
+            enqueue(SyncOperation.FullSync)
         }
     }
 
@@ -207,7 +238,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping full sync - user not logged in")
             return
         }
-        executeFullSync(manual)
+        serialized { executeFullSync(manual) }
     }
 
     fun tryAutoSync() {
@@ -227,7 +258,7 @@ class SyncUtils @Inject constructor(
                 return@launch
             }
 
-            syncChannel.send(SyncOperation.FullSync)
+            enqueue(SyncOperation.FullSync)
 
             context.dataStore.edit { settings ->
                 settings[LastFullSyncKey] = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
@@ -240,7 +271,7 @@ class SyncUtils @Inject constructor(
     }
 
     // Capture the desired operation rather than toggling stale online metadata.
-    private val bulkMembershipMutex = kotlinx.coroutines.sync.Mutex()
+    private val bulkMembershipMutex = operationLock
 
     internal fun setBulkMembership(
         songs: List<com.mochyy.mochymusic.models.MediaMetadata>,
@@ -304,108 +335,106 @@ class SyncUtils @Inject constructor(
 
     fun likeSong(s: SongEntity) {
         syncScope.launch {
-            syncChannel.send(SyncOperation.LikeSong(s))
+            enqueue(SyncOperation.LikeSong(s))
         }
     }
 
     fun syncLikedSongs() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.LikedSongs)
+            enqueue(SyncOperation.LikedSongs)
         }
     }
 
     fun syncLibrarySongs() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.LibrarySongs)
+            enqueue(SyncOperation.LibrarySongs)
         }
     }
 
     fun syncUploadedSongs() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.UploadedSongs)
+            enqueue(SyncOperation.UploadedSongs)
         }
     }
 
     fun syncLikedAlbums() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.LikedAlbums)
+            enqueue(SyncOperation.LikedAlbums)
         }
     }
 
     fun syncUploadedAlbums() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.UploadedAlbums)
+            enqueue(SyncOperation.UploadedAlbums)
         }
     }
 
     fun syncArtistsSubscriptions() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.ArtistsSubscriptions)
+            enqueue(SyncOperation.ArtistsSubscriptions)
         }
     }
 
     fun syncSavedPlaylists() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.SavedPlaylists)
+            enqueue(SyncOperation.SavedPlaylists)
         }
     }
 
     fun syncAutoSyncPlaylists() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.AutoSyncPlaylists)
+            enqueue(SyncOperation.AutoSyncPlaylists)
         }
     }
 
     fun syncPlaylist(browseId: String, playlistId: String) {
         syncScope.launch {
-            executeSyncPlaylist(browseId, playlistId)
+            enqueue(SyncOperation.SinglePlaylist(browseId, playlistId))
         }
     }
 
     fun syncAllAlbums() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.LikedAlbums)
-            syncChannel.send(SyncOperation.UploadedAlbums)
+            enqueue(SyncOperation.LikedAlbums)
+            enqueue(SyncOperation.UploadedAlbums)
         }
     }
 
     fun syncAllArtists() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.ArtistsSubscriptions)
+            enqueue(SyncOperation.ArtistsSubscriptions)
         }
     }
 
     fun cleanupDuplicatePlaylists() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.CleanupDuplicates)
+            enqueue(SyncOperation.CleanupDuplicates)
         }
     }
 
     fun clearAllSyncedContent() {
         syncScope.launch {
-            syncChannel.send(SyncOperation.ClearAllSynced)
+            enqueue(SyncOperation.ClearAllSynced)
         }
     }
 
-    suspend fun syncLikedSongsSuspend() = executeSyncLikedSongs()
-    suspend fun syncLibrarySongsSuspend() = executeSyncLibrarySongs()
-    suspend fun syncUploadedSongsSuspend() = executeSyncUploadedSongs()
-    suspend fun syncLikedAlbumsSuspend() = executeSyncLikedAlbums()
-    suspend fun syncUploadedAlbumsSuspend() = executeSyncUploadedAlbums()
-    suspend fun syncArtistsSubscriptionsSuspend() = executeSyncArtistsSubscriptions()
-    suspend fun syncSavedPlaylistsSuspend() = executeSyncSavedPlaylists()
-    suspend fun syncAutoSyncPlaylistsSuspend() = executeSyncAutoSyncPlaylists()
-    suspend fun cleanupDuplicatePlaylistsSuspend() = executeCleanupDuplicatePlaylists()
-    suspend fun clearAllSyncedContentSuspend() = executeClearAllSyncedContent()
+    suspend fun syncLikedSongsSuspend() = serialized { executeSyncLikedSongs() }
+    suspend fun syncLibrarySongsSuspend() = serialized { executeSyncLibrarySongs() }
+    suspend fun syncUploadedSongsSuspend() = serialized { executeSyncUploadedSongs() }
+    suspend fun syncLikedAlbumsSuspend() = serialized { executeSyncLikedAlbums() }
+    suspend fun syncUploadedAlbumsSuspend() = serialized { executeSyncUploadedAlbums() }
+    suspend fun syncArtistsSubscriptionsSuspend() = serialized { executeSyncArtistsSubscriptions() }
+    suspend fun syncSavedPlaylistsSuspend() = serialized { executeSyncSavedPlaylists() }
+    suspend fun syncAutoSyncPlaylistsSuspend() = serialized { executeSyncAutoSyncPlaylists() }
+    suspend fun cleanupDuplicatePlaylistsSuspend() = serialized { executeCleanupDuplicatePlaylists() }
+    suspend fun clearAllSyncedContentSuspend() = serialized { executeClearAllSyncedContent() }
 
-    suspend fun syncAllAlbumsSuspend() {
+    suspend fun syncAllAlbumsSuspend() = serialized {
         executeSyncLikedAlbums()
         executeSyncUploadedAlbums()
     }
 
-    suspend fun syncAllArtistsSuspend() {
-        executeSyncArtistsSubscriptions()
-    }
+    suspend fun syncAllArtistsSuspend() = serialized { executeSyncArtistsSubscriptions() }
 
     private suspend fun executeFullSync(manual: Boolean) = withContext(Dispatchers.IO) {
         if (!isLoggedIn()) {
@@ -454,6 +483,7 @@ class SyncUtils @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Timber.e(e, "Error during full sync")
             updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
         }
@@ -535,6 +565,7 @@ class SyncUtils @Inject constructor(
                             database.update(song.song.localToggleLike())
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to update song: ${song.id}")
                         }
                     }
@@ -561,6 +592,7 @@ class SyncUtils @Inject constructor(
                             }
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to process song: ${song.id}")
                         }
                     }
@@ -568,6 +600,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(likedSongs = SyncStatus.Completed) }
                     Timber.d("Synced ${remoteSongs.size} liked songs")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error processing liked songs")
                     updateState { copy(likedSongs = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -612,6 +645,7 @@ class SyncUtils @Inject constructor(
                             database.update(song.song.toggleLibrary())
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to update song: ${song.id}")
                         }
                     }
@@ -632,6 +666,7 @@ class SyncUtils @Inject constructor(
                             }
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to process song: ${song.id}")
                         }
                     }
@@ -639,6 +674,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(librarySongs = SyncStatus.Completed) }
                     Timber.d("Synced ${remoteSongs.size} library songs")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error processing library songs")
                     updateState { copy(librarySongs = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -691,6 +727,7 @@ class SyncUtils @Inject constructor(
                             database.update(song.song.toggleUploaded())
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "[UPLOAD_DEBUG] Failed to update song: ${song.id}")
                         }
                     }
@@ -712,6 +749,7 @@ class SyncUtils @Inject constructor(
                             }
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "[UPLOAD_DEBUG] Failed to process song: ${song.id}")
                         }
                     }
@@ -719,6 +757,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(uploadedSongs = SyncStatus.Completed) }
                     Timber.d("[UPLOAD_DEBUG] Synced ${remoteSongs.size} uploaded songs successfully")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "[UPLOAD_DEBUG] Error processing uploaded songs")
                     updateState { copy(uploadedSongs = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -754,6 +793,7 @@ class SyncUtils @Inject constructor(
                             database.update(album.album.localToggleLike())
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to update album: ${album.id}")
                         }
                     }
@@ -773,6 +813,7 @@ class SyncUtils @Inject constructor(
                             }
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to process album: ${album.id}")
                         }
                     }
@@ -780,6 +821,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(likedAlbums = SyncStatus.Completed) }
                     Timber.d("Synced ${remoteAlbums.size} liked albums")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error processing liked albums")
                     updateState { copy(likedAlbums = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -815,6 +857,7 @@ class SyncUtils @Inject constructor(
                             database.update(album.album.toggleUploaded())
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to update album: ${album.id}")
                         }
                     }
@@ -834,6 +877,7 @@ class SyncUtils @Inject constructor(
                             }.onFailure { reportException(it) }
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to process album: ${album.id}")
                         }
                     }
@@ -841,6 +885,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(uploadedAlbums = SyncStatus.Completed) }
                     Timber.d("Synced ${remoteAlbums.size} uploaded albums")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error processing uploaded albums")
                     updateState { copy(uploadedAlbums = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -876,6 +921,7 @@ class SyncUtils @Inject constructor(
                             database.update(artist.artist.localToggleLike())
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to update artist: ${artist.id}")
                         }
                     }
@@ -887,6 +933,7 @@ class SyncUtils @Inject constructor(
                                 try {
                                     YouTube.getChannelId(artist.id).takeIf { it.isNotEmpty() }
                                 } catch (e: Exception) {
+                                    if (e is CancellationException) throw e
                                     null
                                 }
                             } else null
@@ -921,6 +968,7 @@ class SyncUtils @Inject constructor(
                             }
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to process artist: ${artist.id}")
                         }
                     }
@@ -928,6 +976,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(artists = SyncStatus.Completed) }
                     Timber.d("Synced ${remoteArtists.size} artist subscriptions")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error processing artist subscriptions")
                     updateState { copy(artists = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -975,6 +1024,7 @@ class SyncUtils @Inject constructor(
                                 database.update(playlist.playlist.localToggleLike())
                                 delay(DB_OPERATION_DELAY_MS)
                             } catch (e: Exception) {
+                                if (e is CancellationException) throw e
                                 Timber.e(e, "Failed to update playlist: ${playlist.id}")
                             }
                         }
@@ -1017,9 +1067,10 @@ class SyncUtils @Inject constructor(
                                 )
                             }
 
-                            executeSyncPlaylist(playlist.id, playlistEntity.id)
+                            executeSyncPlaylistUnlocked(playlist.id, playlistEntity.id)
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to sync playlist ${playlist.title}")
                         }
                     }
@@ -1027,6 +1078,7 @@ class SyncUtils @Inject constructor(
                     updateState { copy(playlists = SyncStatus.Completed) }
                     Timber.d("Synced ${remotePlaylists.size} saved playlists")
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error processing saved playlists")
                     updateState { copy(playlists = SyncStatus.Error(e.message ?: "Unknown error")) }
                 }
@@ -1054,20 +1106,31 @@ class SyncUtils @Inject constructor(
 
             autoSyncPlaylists.forEach { playlist ->
                 try {
-                    executeSyncPlaylist(playlist.playlist.browseId!!, playlist.playlist.id)
+                    executeSyncPlaylistUnlocked(playlist.playlist.browseId!!, playlist.playlist.id)
                     delay(DB_OPERATION_DELAY_MS)
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Timber.e(e, "Error syncing auto-sync playlists")
         }
     }
 
     internal enum class PlaylistSyncResult { Applied, Deferred, Superseded, Failed }
 
-    internal suspend fun executeSyncPlaylist(browseId: String, playlistId: String): PlaylistSyncResult =
+    internal suspend fun executeSyncPlaylist(browseId: String, playlistId: String): PlaylistSyncResult {
+        val generation = syncGeneration.get()
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        return operationLock.withLock {
+            if (generation != syncGeneration.get() || !com.mochyy.mochymusic.App.ownsAccountChange(account)) PlaylistSyncResult.Deferred
+            else executeSyncPlaylistUnlocked(browseId, playlistId)
+        }
+    }
+
+    private suspend fun executeSyncPlaylistUnlocked(browseId: String, playlistId: String): PlaylistSyncResult =
         withContext(Dispatchers.IO) {
             PlaylistMutationGate.run(playlistId, wait = false) {
                 reconcilePlaylist(browseId, playlistId)
@@ -1141,12 +1204,14 @@ class SyncUtils @Inject constructor(
                             database.delete(duplicate.playlist)
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Failed to remove duplicate playlist: ${duplicate.id}")
                         }
                     }
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Timber.e(e, "Error cleaning up duplicate playlists")
         }
     }
@@ -1209,13 +1274,16 @@ class SyncUtils @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Timber.e(e, "clearAllSyncedContent: Error during cleanup")
             updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
             throw e
         }
     }
 
+    @Synchronized
     fun cancelAllSyncs() {
+        syncGeneration.incrementAndGet()
         processingJob?.cancel()
         startProcessingQueue()
         updateState { SyncState() }

@@ -360,7 +360,12 @@ class PlayerConnection(
             }
         }
         try {
-
+            scope.launch {
+                service.queueTitleState.collect { title ->
+                    queueTitle.value = title
+                    if (attachedPlayer != null && attachedPlayer === player) publishQueueSnapshot()
+                }
+            }
             scope.launch {
                 service.playerFlow.collect { newPlayer ->
                     if (newPlayer != null && newPlayer != attachedPlayer) {
@@ -592,15 +597,27 @@ class PlayerConnection(
             Timber.tag(TAG).e(e, "Error in removeQueueItems")
             return
         }
+        val owner = player
+        val expectedTimeline = owner.currentTimeline
+        val expectedOrder = (0 until expectedTimeline.windowCount).map { expectedTimeline.getWindow(it, Timeline.Window()).uid }
+        val expectedGeneration = progressState.value.playbackGeneration
         val first = removed.first().second
         TopToaster.show(
             text = if (removed.size == 1) "Removed ${first.mediaMetadata.title ?: "song"} from queue" else "Removed ${removed.size} songs from queue",
             thumbnail = first.mediaMetadata.artworkUri?.toString(),
             iconRes = R.drawable.queue_music,
-            actionLabel = "Undo",
+            actionLabel = context.getString(R.string.undo),
             onAction = {
-                // ascending, so each lands at its old index once the ones before it are back
-                removed.forEach { (index, item) -> player.addMediaItem(index.coerceAtMost(player.mediaItemCount), item) }
+                val stillOwned = attachedPlayer === owner && player === owner && progressState.value.playbackGeneration == expectedGeneration
+                val currentTimeline = if (stillOwned) owner.currentTimeline else null
+                val currentOrder = currentTimeline?.let { timeline ->
+                    (0 until timeline.windowCount).map { timeline.getWindow(it, Timeline.Window()).uid }
+                }
+                if (currentOrder == expectedOrder) {
+                    // Restore only into the queue that was edited, never a subsequently selected collection.
+                    try { removed.forEach { (index, item) -> owner.addMediaItem(index.coerceAtMost(owner.mediaItemCount), item) } }
+                    catch (error: Exception) { Timber.tag(TAG).w(error, "Queue undo failed"); TopToaster.error(context.getString(R.string.lib_action_failed)) }
+                } else TopToaster.error(context.getString(R.string.lib_action_failed))
             },
         )
     }

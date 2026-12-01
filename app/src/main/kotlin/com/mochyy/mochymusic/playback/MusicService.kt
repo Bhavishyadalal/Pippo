@@ -450,7 +450,11 @@ class MusicService :
     private lateinit var ipVersion: IpVersion
 
     private var currentQueue: Queue = EmptyQueue
-    var queueTitle: String? = null
+    private val _queueTitleState = MutableStateFlow<String?>(null)
+    val queueTitleState = _queueTitleState.asStateFlow()
+    var queueTitle: String?
+        get() = _queueTitleState.value
+        set(value) { _queueTitleState.value = value }
     private val _queueCollectionId = MutableStateFlow<String?>(null)
     val queueCollectionId: kotlinx.coroutines.flow.StateFlow<String?> = _queueCollectionId
 
@@ -1356,11 +1360,21 @@ class MusicService :
         com.mochyy.mochymusic.songedit.SongEdits.follow(database, scope)
 
         scope.launch {
-            combine(connectivityObserver.networkStatus, com.mochyy.mochymusic.utils.OfflineMode.changes) { connected, offline ->
-                connected to offline
+            var lastNetwork = connectivityObserver.networkSnapshot.value.handle
+            combine(connectivityObserver.networkSnapshot, com.mochyy.mochymusic.utils.OfflineMode.changes) { network, offline ->
+                network to offline
             }
-                .collect { (isConnected, offline) ->
+                .collect { (network, offline) ->
+                    val isConnected = network.validated
+                    val changedNetwork = lastNetwork != network.handle
+                    lastNetwork = network.handle
                     isNetworkConnected.value = isConnected
+                    if (offline || !isConnected || changedNetwork) {
+                        when (providerSwitch.state.value) {
+                            is ProviderSwitchState.Working, is ProviderSwitchState.Starting -> providerSwitch.cancel()
+                            else -> Unit
+                        }
+                    }
                     if (offline) {
                         // A retry already waiting for the network should immediately try the
                         // local route, even if Android is still disconnected.
@@ -2560,7 +2574,7 @@ class MusicService :
             transport.startQueue(
                 song = queue.firstSongId,
                 ready = { status = readyQueue(queue) },
-                blend = { blendIntoQueue(queue) },
+                blend = { intent == queueIntentRevision && !destroying && blendIntoQueue(queue) },
             ) { if (!destroying && intent == queueIntentRevision) startQueue(queue, playWhenReady = true, read = status) }
         } else {
             startQueue(queue, playWhenReady = false)
@@ -2632,7 +2646,7 @@ class MusicService :
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (generation == queueGeneration) {
+                if (generation == queueGeneration && intent == queueIntentRevision && !destroying) {
                     Timber.tag(TAG).w(error, "Couldn't load selected queue")
                     com.mochyy.mochymusic.ui.component.TopToaster.error(getString(R.string.try_again))
                 }
@@ -6883,6 +6897,7 @@ class MusicService :
             providerHandoff = handoff
             var success = false
             try {
+                currentCoroutineContext().ensureActive()
                 val latestSafePosition = route.freshStream?.matched?.durationMs?.takeIf { it > 1_000 }
                     ?.minus(1_000)?.let { position.coerceAtMost(it) } ?: position
                 reload(target, latestSafePosition)
@@ -6914,8 +6929,10 @@ class MusicService :
             } finally {
                 if (providerHandoff === handoff) {
                     providerHandoff = null
-                    if (!success && currentTarget() == target) {
-                        runCatching { reload(target, position) }
+                    if (!success && !destroying && currentTarget() == target) {
+                        // The user may have sought during the attempted handoff. Preserve that position.
+                        val restorePosition = player.currentPosition.takeIf { it >= 0L } ?: position
+                        runCatching { reload(target, restorePosition) }
                             .onFailure { Timber.tag(TAG).w(it, "Previous provider could not be restored") }
                     }
                 }
