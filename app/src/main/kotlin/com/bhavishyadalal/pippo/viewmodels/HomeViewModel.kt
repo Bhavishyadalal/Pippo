@@ -1284,7 +1284,6 @@ class HomeViewModel @Inject constructor(
         }.awaitAll()
     }
 
-    @Volatile
     @Volatile private var lastLoadAt = 0L
     private val listeningRefresh = Mutex()
 

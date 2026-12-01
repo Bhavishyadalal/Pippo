@@ -18,7 +18,6 @@ import com.bhavishyadalal.pippo.link.PhoneFile
 import com.bhavishyadalal.pippo.link.PhoneFiles
 import com.bhavishyadalal.pippo.link.discoverPeers
 import com.bhavishyadalal.pippo.playback.DownloadUtil
-import com.bhavishyadalal.pippo.playback.ExoDownloadService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -456,10 +455,25 @@ class TvPhoneSync @Inject constructor(
     }
 
     // copies songs the phone has onto the tv: its downloads join the tv's downloads, its own files land in the profile's folder
+    fun transferMissing(songIds: Collection<String>) {
+        val profile = TvProfiles.active() ?: return
+        val phone = profile.phone ?: return
+        scope.launch {
+            val remaining = songIds - onTv()
+            withContext(Dispatchers.Main.immediate) {
+                if (ownsTransfer(profile.id, phone)) transfer(remaining)
+            }
+        }
+    }
+
     fun transfer(songIds: Collection<String>) {
         val profile = TvProfiles.active() ?: return
         val phone = profile.phone ?: return
-        if (transferJob?.isActive == true) return
+        if (transferJob?.isActive == true) {
+            android.widget.Toast.makeText(context, com.bhavishyadalal.pippo.R.string.pippo_tv_copy_busy,
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         val files = PhoneFiles.files.value
         val wanted = songIds.distinct().mapNotNull { files[it] }
         if (wanted.isEmpty()) return
@@ -525,6 +539,11 @@ class TvPhoneSync @Inject constructor(
             else -> "mp3"
         }
         val folder = File(TvProfiles.folder(context, profileId), "songs").apply { mkdirs() }
+        val existing = database.getSongById(file.id)?.song?.localUri?.takeIf { it.startsWith("file://") }
+            ?.removePrefix("file://")?.let(::File)?.canonicalFile
+        if (file.bytes > 0 && existing != null && existing.parentFile == folder.canonicalFile &&
+            existing.isFile && existing.length() == file.bytes
+        ) return
         val target = File(folder, "${java.util.UUID.randomUUID()}.$extension")
         val partial = File(target.path + ".part")
         val job = kotlinx.coroutines.currentCoroutineContext()
@@ -550,21 +569,16 @@ class TvPhoneSync @Inject constructor(
                 job.ensureActive()
                 if (!ownsTransfer(profileId, phone)) throw kotlinx.coroutines.CancellationException("Phone link changed")
                 if (!partial.renameTo(target)) throw IOException("Could not save phone file")
-                val db = database.openHelper.writableDatabase
-                db.execSQL("UPDATE song SET localUri = ? WHERE id = ?", arrayOf<Any?>("file://${target.absolutePath}", file.id))
-                committed = true
-                val copied = readCopied(profileId) + (file.id to target.absolutePath)
-                val record = android.util.AtomicFile(File(TvProfiles.folder(context, profileId), CopiedName))
-                val stream = record.startWrite()
-                try {
-                    stream.write(JSONObject(copied).toString().encodeToByteArray())
-                    record.finishWrite(stream)
-                } catch (error: IOException) {
-                    record.failWrite(stream)
-                    throw error
-                } finally {
-                    internalDatabase.invalidationTracker.refreshVersionsAsync()
+                val statement = database.openHelper.writableDatabase.compileStatement(
+                    "UPDATE song SET localUri = ? WHERE id = ?",
+                )
+                statement.use {
+                    it.bindString(1, "file://${target.absolutePath}")
+                    it.bindString(2, file.id)
+                    if (it.executeUpdateDelete() != 1) throw IOException("The song no longer exists on this TV")
+                    committed = true
                 }
+                internalDatabase.invalidationTracker.refreshVersionsAsync()
             }
         } finally {
             partial.delete()
@@ -573,13 +587,13 @@ class TvPhoneSync @Inject constructor(
     }
 
     // the songs on the tv itself, whether downloaded here or copied over from the phone
-    fun onTv(): Set<String> {
+    private fun onTv(): Set<String> {
         val profile = TvProfiles.active() ?: return downloadedOnTv()
         return downloadedOnTv() + readCopied(profile.id).keys
     }
 
     private fun downloadedOnTv(): Set<String> =
-        downloadUtil.downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }.toSet()
+        downloadUtil.downloads.value.values.filter(downloadUtil::isAvailableOffline).map { it.request.id }.toSet()
 
     private class Baseline(val lastEventId: Long, val liked: Set<String>, val library: Set<String>)
 
@@ -601,10 +615,32 @@ class TvPhoneSync @Inject constructor(
         return Baseline(json.optLong("lastEventId"), json.optJSONArray("liked").toIdSet(), json.optJSONArray("library").toIdSet())
     }
 
+    // The library URI is the commit record. Derive the mirror's copied-file index from it.
     private fun readCopied(profileId: String): Map<String, String> {
-        val json = runCatching { JSONObject(File(TvProfiles.folder(context, profileId), CopiedName).readText()) }.getOrNull()
-            ?: return emptyMap()
-        return json.keys().asSequence().associateWith { json.optString(it) }.filterValues { File(it).exists() }
+        val folder = File(TvProfiles.folder(context, profileId), "songs").canonicalFile
+        val db = database.openHelper.readableDatabase
+        val legacy = runCatching {
+            JSONObject(File(TvProfiles.folder(context, profileId), "copied.json").readText())
+        }.getOrNull()
+        return db.query(
+            "SELECT id, localUri FROM song WHERE localUri LIKE ?",
+            arrayOf<Any?>("file://${folder.absolutePath}/%"),
+        ).use { rows ->
+            buildMap {
+                legacy?.let { index ->
+                    for (id in index.keys()) {
+                        val path = File(index.optString(id)).canonicalFile
+                        if (path.parentFile == folder && path.isFile && path.length() > 0) put(id, path.absolutePath)
+                    }
+                }
+                while (rows.moveToNext()) {
+                    val file = File(rows.getString(1).removePrefix("file://")).canonicalFile
+                    if (file.parentFile == folder && file.isFile && file.length() > 0) {
+                        put(rows.getString(0), file.absolutePath)
+                    }
+                }
+            }
+        }
     }
 
     private fun readFiles(profileId: String): Map<String, PhoneFile> =
@@ -640,6 +676,5 @@ class TvPhoneSync @Inject constructor(
 
         private const val BaselineName = "baseline.json"
         private const val FilesName = "phone_files.json"
-        private const val CopiedName = "copied.json"
     }
 }

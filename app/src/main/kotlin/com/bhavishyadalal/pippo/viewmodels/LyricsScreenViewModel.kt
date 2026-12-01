@@ -42,7 +42,8 @@ constructor(
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
             // nothing was asked: not a "not found" to keep
             if (lyricsWithProvider.provider == com.bhavishyadalal.pippo.lyrics.LyricsHelper.NoConnectionProvider) return@launch
-            database.query {
+            database.withTransaction {
+                if (lyrics(id).first() != existing) return@withTransaction
                 upsert(
                     LyricsEntity(
                         id = id,

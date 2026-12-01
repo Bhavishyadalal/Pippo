@@ -108,7 +108,9 @@ private fun TvPhoneLinked(profile: TvProfile, library: LibraryHomeViewModel = hi
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvPillButton(stringResource(R.string.tv_sync_now), onClick = link.sync::syncNow, icon = R.drawable.sync, bright = true, modifier = Modifier.focusRequester(syncFocus))
                         if (files.isNotEmpty()) {
-                            TvPillButton(stringResource(R.string.tv_copy_all), onClick = { link.sync.transfer(files.keys - link.sync.onTv()) }, icon = R.drawable.download)
+                            if (state.transferring == 0) {
+                                TvPillButton(stringResource(R.string.tv_copy_all), onClick = { link.sync.transferMissing(files.keys) }, icon = R.drawable.download)
+                            }
                         }
                         TvPillButton(stringResource(R.string.tv_unlink), onClick = link.sync::unlink)
                     }

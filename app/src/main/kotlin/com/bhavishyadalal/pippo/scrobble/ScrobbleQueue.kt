@@ -28,6 +28,7 @@ internal data class PendingScrobble(
     /** When it started playing, in seconds since 1970. */
     val startedAt: Long,
     val sites: Set<ScrobbleSite>,
+    val owners: Map<ScrobbleSite, String> = emptyMap(),
 )
 
 /**
@@ -61,17 +62,20 @@ internal class ScrobbleQueue(file: File, private val scope: CoroutineScope) {
     }
 
     /** The oldest plays [site] still needs, up to [max]. Plays too old for any service to take are dropped. */
-    suspend fun nextFor(site: ScrobbleSite, max: Int): List<PendingScrobble> = edit { plays ->
+    suspend fun nextFor(site: ScrobbleSite, owner: String, max: Int): List<PendingScrobble> = edit { plays ->
         val oldest = System.currentTimeMillis() / 1000 - MAX_AGE_SECONDS
         plays.removeAll { it.startedAt < oldest }
-        plays.filter { site in it.sites }.take(max)
+        plays.filter { site in it.sites && (it.owners[site] == null || it.owners[site] == owner) }.take(max)
     }
 
     /** [sent] reached [site]. A play no other service is waiting for is done with. */
-    suspend fun markSent(site: ScrobbleSite, sent: List<PendingScrobble>) = edit { plays ->
+    suspend fun markSent(site: ScrobbleSite, sent: List<PendingScrobble>) =
+        withContext(kotlinx.coroutines.NonCancellable) { acknowledge(site, sent) }
+
+    private suspend fun acknowledge(site: ScrobbleSite, sent: List<PendingScrobble>) = edit { plays ->
         // by play rather than by object: the other service may have been marked in between
-        val done = sent.mapTo(HashSet()) { it.startedAt to it.track }
-        plays.replaceAll { if ((it.startedAt to it.track) in done) it.copy(sites = it.sites - site) else it }
+        val done = sent.mapTo(HashSet()) { Triple(it.startedAt, it.track, it.owners[site]) }
+        plays.replaceAll { if (Triple(it.startedAt, it.track, it.owners[site]) in done) it.copy(sites = it.sites - site) else it }
         plays.removeAll { it.sites.isEmpty() }
     }
 
@@ -94,11 +98,42 @@ internal class ScrobbleQueue(file: File, private val scope: CoroutineScope) {
             }
         }
 
-    private fun read(): MutableList<PendingScrobble> = try {
-        json.decodeFromString(serializer, file.readFully().decodeToString()).toMutableList()
-    } catch (error: java.io.FileNotFoundException) {
-        if (file.baseFile.exists()) throw error
-        mutableListOf()
+    private fun read(): MutableList<PendingScrobble> {
+        val bytes = try {
+            file.readFully()
+        } catch (error: java.io.FileNotFoundException) {
+            if (file.baseFile.exists()) throw error
+            return mutableListOf()
+        }
+        val content = bytes.decodeToString()
+        try {
+            return json.decodeFromString(serializer, content).toMutableList()
+        } catch (error: kotlinx.serialization.SerializationException) {
+            val backup = File(file.baseFile.parentFile, "scrobble-queue-corrupt-${java.util.UUID.randomUUID()}.json")
+            try {
+                backup.outputStream().use { stream ->
+                    stream.write(bytes)
+                    stream.fd.sync()
+                }
+            } catch (writeError: java.io.IOException) {
+                backup.delete()
+                throw writeError
+            }
+            Timber.tag(LOG_TAG).w(error, "Malformed scrobble queue preserved in private storage")
+            dirty = true
+            val entries = try {
+                json.parseToJsonElement(content) as? kotlinx.serialization.json.JsonArray
+            } catch (_: kotlinx.serialization.SerializationException) {
+                null
+            }
+            return entries.orEmpty().mapNotNull { entry ->
+                try {
+                    json.decodeFromJsonElement(PendingScrobble.serializer(), entry)
+                } catch (_: kotlinx.serialization.SerializationException) {
+                    null
+                }
+            }.toMutableList()
+        }
     }
 
     private fun persist(plays: List<PendingScrobble>): Boolean {

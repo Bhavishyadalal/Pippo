@@ -80,7 +80,7 @@ class Scrobbler @Inject constructor(
                     throw e
                 } catch (e: Exception) {
                     // nothing to keep: by the next try it's another song
-                    if (e is AudioscrobblerException && e.isSignedOut) signedOut(site)
+                    if (e is AudioscrobblerException && e.isSignedOut) signedOut(site, session)
                     Timber.tag(LOG_TAG).d(e, "${site.label} Now Playing didn't go through")
                 }
             }
@@ -90,10 +90,10 @@ class Scrobbler @Inject constructor(
     /** A play that counted, which started at [startedAt] (seconds since 1970). */
     fun scrobble(track: ScrobbleTrack, startedAt: Long) {
         scope.launch {
-            val sites = sites(includePaused = false).map { it.first }.toSet()
-            if (sites.isEmpty()) return@launch
+            val owners = sites(includePaused = false).associate { (site, session) -> site to queueOwner(session) }
+            if (owners.isEmpty()) return@launch
             try {
-                queue.add(PendingScrobble(track, startedAt, sites))
+                queue.add(PendingScrobble(track, startedAt, owners.keys, owners))
                 send()
             } catch (error: CancellationException) {
                 throw error
@@ -115,7 +115,7 @@ class Scrobbler @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (e is AudioscrobblerException && e.isSignedOut) signedOut(site)
+                    if (e is AudioscrobblerException && e.isSignedOut) signedOut(site, session)
                     Timber.tag(LOG_TAG).d(e, "${site.label} love didn't go through")
                 }
             }
@@ -136,7 +136,7 @@ class Scrobbler @Inject constructor(
             while (true) {
                 if (OfflineMode.isOn) return@withLock false
                 val batch = try {
-                    queue.nextFor(site, Audioscrobbler.MAX_BATCH)
+                    queue.nextFor(site, queueOwner(session), Audioscrobbler.MAX_BATCH)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -146,6 +146,7 @@ class Scrobbler @Inject constructor(
                 }
                 if (batch.isEmpty()) break
                 try {
+                    if (context.dataStore.data.first()[site.sessionKey] != session) break
                     site.api.scrobble(session, batch.map { it.track to it.startedAt })
                     queue.markSent(site, batch)
                 } catch (e: CancellationException) {
@@ -153,7 +154,7 @@ class Scrobbler @Inject constructor(
                 } catch (e: AudioscrobblerException) {
                     when {
                         e.isSignedOut -> {
-                            signedOut(site)
+                            signedOut(site, session)
                             break
                         }
                         // turned down for good (bad song data): kept, it would hold back every play after it
@@ -183,10 +184,14 @@ class Scrobbler @Inject constructor(
     /** signs in from mochy's own form and keeps only the session key, the password is never stored; gives back the account's name */
     suspend fun signIn(site: ScrobbleSite, username: String, password: String): String {
         val session = site.api.getMobileSession(username.trim(), password)
-        context.dataStore.edit {
-            it[site.sessionKey] = session.key
-            it[site.usernameKey] = session.name
-            it[site.enabledKey] = true
+        sending.withLock {
+            val previous = context.dataStore.data.first()
+            if (!previous[site.usernameKey].equals(session.name, ignoreCase = true)) queue.forget(site)
+            context.dataStore.edit {
+                it[site.sessionKey] = session.key
+                it[site.usernameKey] = session.name
+                it[site.enabledKey] = true
+            }
         }
         return session.name
     }
@@ -201,7 +206,8 @@ class Scrobbler @Inject constructor(
     }
 
     /** The service took back Mochy's access, so the account is forgotten here too. */
-    private suspend fun signedOut(site: ScrobbleSite) {
+    private suspend fun signedOut(site: ScrobbleSite, expectedSession: String) {
+        if (context.dataStore.data.first()[site.sessionKey] != expectedSession) return
         signOut(site)
         val message = context.getString(R.string.scrobble_signed_out, site.label)
         Handler(Looper.getMainLooper()).post { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
@@ -226,6 +232,11 @@ class Scrobbler @Inject constructor(
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
     }
+
+    private fun queueOwner(session: String): String = android.util.Base64.encodeToString(
+        java.security.MessageDigest.getInstance("SHA-256").digest(session.encodeToByteArray()),
+        android.util.Base64.NO_WRAP,
+    )
 
     private companion object {
         const val LOG_TAG = "Scrobble"

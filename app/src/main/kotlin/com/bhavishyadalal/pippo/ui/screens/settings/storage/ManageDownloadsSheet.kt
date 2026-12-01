@@ -396,7 +396,12 @@ private fun DownloadRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                song.artists.joinToString { it.name },
+                when (download.availability) {
+                    com.bhavishyadalal.pippo.playback.DownloadUtil.Availability.Verifying -> stringResource(R.string.pippo_download_verifying)
+                    com.bhavishyadalal.pippo.playback.DownloadUtil.Availability.Inaccessible -> stringResource(R.string.pippo_download_folder_unavailable)
+                    com.bhavishyadalal.pippo.playback.DownloadUtil.Availability.Missing -> stringResource(R.string.pippo_download_missing_bytes)
+                    com.bhavishyadalal.pippo.playback.DownloadUtil.Availability.Readable -> song.artists.joinToString { it.name }
+                },
                 style = storageText(12f, FontWeight.Medium, StorageMuted, -0.1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -37,6 +37,7 @@ internal class FolderDownloads(private val context: Context) {
         val name: String,
         val extension: String,
         val length: Long = 0,
+        val attempt: String? = null,
     )
 
     private fun document(id: String): Document? {
@@ -54,6 +55,7 @@ internal class FolderDownloads(private val context: Context) {
                 record.getString("name"),
                 record.getString("extension"),
                 record.getLong("length"),
+                record.optString("attempt").takeIf(String::isNotEmpty),
             )
         } catch (error: JSONException) {
             Log.w(Tag, "Invalid download record", error)
@@ -64,7 +66,7 @@ internal class FolderDownloads(private val context: Context) {
     private fun save(id: String, doc: Document) {
         val record = JSONObject()
             .put("tree", doc.tree.toString()).put("uri", doc.uri?.toString().orEmpty()).put("name", doc.name)
-            .put("extension", doc.extension).put("length", doc.length)
+            .put("extension", doc.extension).put("length", doc.length).put("attempt", doc.attempt.orEmpty())
         if (!prefs.edit().putString(id, record.toString()).commit()) throw IOException("Couldn't record the download file")
     }
 
@@ -108,7 +110,10 @@ internal class FolderDownloads(private val context: Context) {
         return tree
     }
 
-    private fun delete(id: String) {
+    private val songLocks = Array(32) { java.util.concurrent.locks.ReentrantLock() }
+    private fun lockFor(id: String) = songLocks[(id.hashCode() and Int.MAX_VALUE) % songLocks.size]
+
+    private fun delete(id: String, attempt: String?, replaceIncomplete: Boolean = false) {
         val doc = document(id)
         if (doc == null) {
             if (prefs.contains(id) && !prefs.edit().remove(id).commit()) {
@@ -116,6 +121,8 @@ internal class FolderDownloads(private val context: Context) {
             }
             return
         }
+        if (doc.attempt != null && doc.attempt != attempt && !(replaceIncomplete && doc.length == 0L)) return
+        if (!hasFolderAccess(doc.tree)) throw IOException("Pippo no longer has access to the chosen download folder")
         // Querying explicitly distinguishes a deleted document from a folder we can no longer access.
         val tree = DocumentTree(resolver, doc.tree)
         val uri = doc.uri
@@ -141,14 +148,28 @@ internal class FolderDownloads(private val context: Context) {
         destination: () -> Uri?,
         clearStream: () -> Unit,
     ): Downloader = object : Downloader {
+        private val attempt = request.data.downloadPolicy()?.attemptId
         @Volatile private var cancelled = false
         private var furthestByte = 0L
         private var attempts = 0
 
         override fun download(progressListener: Downloader.ProgressListener?) {
+            val lock = lockFor(request.id)
+            lock.lockInterruptibly()
+            try {
+                downloadOwned(progressListener)
+            } finally {
+                lock.unlock()
+            }
+        }
+
+        private fun downloadOwned(progressListener: Downloader.ProgressListener?) {
             checkActive()
             // A completed document can survive a process stop before Media3 committed its state.
             val previous = document(request.id)
+            if (previous != null && previous.attempt != null && previous.attempt != attempt && previous.length > 0) {
+                throw StorageFailure(IOException("Another download attempt owns this file"))
+            }
             val tree = previous?.tree ?: storage { destinationFor(request.id, destination) }
             if (tree == null) {
                 if (hasDocument(request.id)) {
@@ -165,7 +186,7 @@ internal class FolderDownloads(private val context: Context) {
                     progressListener?.onProgress(it.length, it.length, 100f)
                     return
                 }
-                storage { delete(request.id) }
+                storage { delete(request.id, attempt, replaceIncomplete = true) }
                 attempts++
                 val progress = Downloader.ProgressListener { length, bytes, percent ->
                     // Media3 resets retries when bytes advance. A retry starts at zero, so report
@@ -178,7 +199,7 @@ internal class FolderDownloads(private val context: Context) {
                 write(request, tree, sourceFactory, progress, ::checkActive)
             } catch (error: Exception) {
                 if (document(request.id)?.length == 0L) {
-                    runCatching { delete(request.id) }
+                    runCatching { delete(request.id, attempt) }
                         .onFailure { Log.w(Tag, "Couldn't clean up an incomplete file", it) }
                 }
                 checkActive()
@@ -201,11 +222,16 @@ internal class FolderDownloads(private val context: Context) {
         }
 
         override fun remove() {
+            val lock = lockFor(request.id)
+            lock.lock()
             try {
-                delete(request.id)
-            } finally {
+                val existing = document(request.id)
+                if (existing?.attempt != null && existing.attempt != attempt) return
+                delete(request.id, attempt)
                 clearDestination(request.id)
                 cached.remove()
+            } finally {
+                lock.unlock()
             }
         }
     }
@@ -261,7 +287,7 @@ internal class FolderDownloads(private val context: Context) {
                 ?: throw IOException("The provider returned an unrecognized audio container")
             val title = DocumentTree.safeName(request.data.downloadTitle(), "Song")
             val name = "$title [${UUID.randomUUID().toString().take(12)}].$extension"
-            val planned = Document(tree, null, name, extension)
+            val planned = Document(tree, null, name, extension, attempt = request.data.downloadPolicy()?.attemptId)
             val staged = storage {
                 // Record the name before creation so an interrupted write can always be cleaned up.
                 save(request.id, planned)

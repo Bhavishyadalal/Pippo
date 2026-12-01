@@ -72,10 +72,10 @@ internal suspend fun loadShareLyrics(session: SongShareSession, database: MusicD
     val id = session.song.id
     val stored = withContext(Dispatchers.IO) { database.lyrics(id).first() }
     val raw = stored?.lyrics ?: lyricsHelper?.let { helper ->
-        val fetched = runCatching { helper.getLyrics(session.song) }.getOrNull()
+        val fetched = runCatching { helper.getLyrics(session.song) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
         if (fetched != null && fetched.provider != LyricsHelper.NoConnectionProvider) {
             withContext(Dispatchers.IO) {
-                database.query { upsert(LyricsEntity(id = id, lyrics = fetched.lyrics, provider = fetched.provider)) }
+                database.query { insertLyricsIfAbsent(LyricsEntity(id = id, lyrics = fetched.lyrics, provider = fetched.provider)) }
             }
         }
         fetched?.lyrics
