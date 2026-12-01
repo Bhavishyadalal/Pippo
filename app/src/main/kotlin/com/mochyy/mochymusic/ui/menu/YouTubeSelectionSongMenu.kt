@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,6 +50,8 @@ import com.mochyy.mochymusic.ui.component.Material3MenuItemData
 import com.mochyy.mochymusic.ui.component.SheetActionCard
 import com.mochyy.mochymusic.ui.component.SheetActionCardRow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import java.time.LocalDateTime
 
 @Composable
@@ -76,24 +79,18 @@ fun YouTubeSelectionSongMenu(
         mutableStateOf(false)
     }
 
-    val allLiked by remember(songSelection) {
-        mutableStateOf(
-            songSelection.isNotEmpty() && songSelection.all { song ->
-
-                val metadata = song.toMediaMetadata()
-                metadata.liked
-            }
-        )
-    }
-
-    val allInLibrary by remember(songSelection) {
-        mutableStateOf(
-            songSelection.all { song ->
-                val metadata = song.toMediaMetadata()
-                metadata.inLibrary != null
-            }
-        )
-    }
+    val membershipIds = remember(songSelection) { songSelection.map { it.id }.distinct() }
+    val membership by remember(database, membershipIds) {
+        val chunks = membershipIds.chunked(400).map { database.songsByIds(it) }
+        if (chunks.isEmpty()) flowOf(emptyList<com.mochyy.mochymusic.db.entities.Song>())
+        else combine(chunks) { groups -> groups.flatMap { it } }
+    }.collectAsState(initial = null)
+    val allLiked = membershipIds.isNotEmpty() && membership?.let { records ->
+        records.size == membershipIds.size && records.all { it.song.liked }
+    } == true
+    val allInLibrary = membershipIds.isNotEmpty() && membership?.let { records ->
+        records.size == membershipIds.size && records.all { it.song.inLibrary != null }
+    } == true
 
     LaunchedEffect(songSelection) {
         if (songSelection.isEmpty()) return@LaunchedEffect
@@ -261,37 +258,12 @@ fun YouTubeSelectionSongMenu(
                             )
                         },
                         onClick = {
-                            if (allInLibrary) {
-                                database.query {
-                                    songSelection.forEach { song ->
-                                        inLibrary(song.id, null)
-                                    }
+                                if (membership != null) {
+                                    syncUtils.setBulkMembership(songSelection.map { it.toMediaMetadata() }, liked = false, enabled = !allInLibrary)
+                                 clearAction()
+                                 onDismiss()
                                 }
-                                coroutineScope.launch {
-
-                                    songSelection.forEach { song ->
-                                        YouTube.toggleSongLibrary(song.id, false)
-                                    }
-                                }
-                            } else {
-                                database.transaction {
-                                    songSelection.forEach { song ->
-                                        insert(song.toMediaMetadata())
-                                        inLibrary(song.id, LocalDateTime.now())
-                                    }
-                                }
-                                coroutineScope.launch {
-
-                                    songSelection.filter { song ->
-                                        song.toMediaMetadata().inLibrary == null
-                                    }.forEach { song ->
-                                        YouTube.toggleSongLibrary(song.id, true)
-                                    }
-                                }
-                            }
-                            clearAction()
-                            onDismiss()
-                        }
+                    }
                     ),
                     when (downloadState) {
                         Download.STATE_COMPLETED -> {
@@ -360,35 +332,12 @@ fun YouTubeSelectionSongMenu(
                             )
                         },
                         onClick = {
-                            database.transaction {
-                                songSelection.forEach { song ->
-                                    val metadata = song.toMediaMetadata()
-                                    if ((!allLiked && !metadata.liked) || allLiked) {
-
-                                        insert(metadata)
-
-                                        val songEntity = com.mochyy.mochymusic.db.entities.SongEntity(
-                                            id = metadata.id,
-                                            title = metadata.title,
-                                            duration = metadata.duration,
-                                            thumbnailUrl = metadata.thumbnailUrl,
-                                            albumId = metadata.album?.id,
-                                            albumName = metadata.album?.title,
-                                            liked = !metadata.liked,
-                                            totalPlayTime = 0,
-                                            inLibrary = metadata.inLibrary,
-                                            isLocal = false,
-                                            libraryAddToken = metadata.libraryAddToken,
-                                            libraryRemoveToken = metadata.libraryRemoveToken
-                                        )
-                                        update(songEntity)
-                                        syncUtils.likeSong(songEntity)
-                                    }
+                                if (membership != null) {
+                                    syncUtils.setBulkMembership(songSelection.map { it.toMediaMetadata() }, liked = true, enabled = !allLiked)
+                                    clearAction()
+                                    onDismiss()
                                 }
-                            }
-                            clearAction()
-                            onDismiss()
-                        }
+                    }
                     )
                 ),
             )
