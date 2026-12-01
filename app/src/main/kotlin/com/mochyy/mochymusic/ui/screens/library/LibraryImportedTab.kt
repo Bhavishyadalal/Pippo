@@ -81,6 +81,12 @@ internal fun LazyListScope.libraryImportedTab(
         Spacer(modifier = Modifier.height(22.dp))
     }
 
+    if (services.isNotEmpty() && services.all { it.songCount == 0 && it.playlists.isEmpty() && it.albums.count == 0 }) {
+        item(key = "imported_hint") {
+            LibraryEmptyState(text = stringResource(R.string.pippo_library_import_hint), icon = R.drawable.library_add)
+        }
+    }
+
     item(key = "imported_songs") {
         LibraryCapsLabel(stringResource(R.string.lib_all_music))
         Spacer(modifier = Modifier.height(10.dp))
