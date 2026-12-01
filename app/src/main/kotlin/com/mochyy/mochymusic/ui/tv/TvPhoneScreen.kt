@@ -102,6 +102,8 @@ private fun TvPhoneLinked(profile: TvProfile, library: LibraryHomeViewModel = hi
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(syncLine(state), style = TvText.Sub.copy(color = Color(0xFFE0E0E0), fontSize = 12.sp))
+                    if (state.failedTransfers > 0) Text(stringResource(R.string.pippo_tv_copy_failed, state.failedTransfers), style = TvText.Sub)
+                    if (state.queuedTransfers > 0) Text(stringResource(R.string.pippo_tv_copy_queued, state.queuedTransfers), style = TvText.Sub)
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvPillButton(stringResource(R.string.tv_sync_now), onClick = link.sync::syncNow, icon = R.drawable.sync, bright = true, modifier = Modifier.focusRequester(syncFocus))
