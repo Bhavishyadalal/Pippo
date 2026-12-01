@@ -544,6 +544,7 @@ class MusicService :
 
     private var lastAudioRoute: AudioRouteIdentity? = null
     private val bluetoothOutput = MutableStateFlow(false)
+    private var outputRouteKnown = false
     private val offloadFailed = MutableStateFlow(false)
     private var useAudioOffload = false
     private var lastPreferredRouteId: Int? = null
@@ -591,6 +592,7 @@ class MusicService :
             audioPass.onOutputRouteChanged()
         }
         if (route == null) {
+            outputRouteKnown = false
             if (!externalRouteWasMissing && previous?.external == true) {
                 externalRouteWasMissing = true
                 outputRouteGeneration++
@@ -605,7 +607,13 @@ class MusicService :
             (preferenceChanged && (previous?.external == true || route.external))
         externalRouteWasMissing = false
         lastAudioRoute = route
+        val wasUnknown = !outputRouteKnown
+        outputRouteKnown = true
+        val previousBluetooth = bluetoothOutput.value
         bluetoothOutput.value = route.bluetooth
+        if (wasUnknown && previousBluetooth == route.bluetooth && ::player.isInitialized) {
+            setPlaybackOffload(useAudioOffload)
+        }
         if (changed) {
             outputRouteGeneration++
             outputMonitorJob?.cancel()
@@ -1687,6 +1695,7 @@ class MusicService :
 
     private fun setPlaybackOffload(enabled: Boolean) {
         useAudioOffload = enabled && !offloadFailed.value && !bluetoothOutput.value
+        if (!outputRouteKnown && useAudioOffload) return
         (playerCrossmixProcessors.keys.filterIsInstance<ExoPlayer>() + listOf(player)).distinct()
             .forEach { it.setOffloadEnabled(useAudioOffload) }
     }
@@ -1825,7 +1834,7 @@ class MusicService :
         player.addAnalyticsListener(inspector)
         player.setPreferredAudioDevice(audioOutputs.preferredDevice())
 
-        player.setOffloadEnabled(useAudioOffload && !bluetoothOutput.value && !offloadFailed.value)
+        player.setOffloadEnabled(outputRouteKnown && useAudioOffload && !bluetoothOutput.value && !offloadFailed.value)
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this))
         if (publish) _playerFlow.value = player

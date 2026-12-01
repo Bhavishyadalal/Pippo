@@ -191,6 +191,7 @@ fun LocalPlaylistScreen(
 
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val pendingRemovals = remember { mutableSetOf<Int>() }
     val revealSeen = rememberRevealSeenState()
 
     var isSearching by rememberSaveable { mutableStateOf(false) }
@@ -672,45 +673,82 @@ fun LocalPlaylistScreen(
             ) {
                 val currentItem by rememberUpdatedState(song)
 
-                fun deleteFromPlaylist() {
-                    database.transaction {
-                        coroutineScope.launch {
-                            playlist?.playlist?.browseId?.let { browseId ->
-                                currentItem.map.setVideoId?.let { setVideoIdValue ->
-                                    YouTube.removeFromPlaylist(browseId, currentItem.map.songId, setVideoIdValue)
-                                }
-                            }
-                        }
-                        move(currentItem.map.playlistId, currentItem.map.position, Int.MAX_VALUE)
-                        delete(currentItem.map.copy(position = Int.MAX_VALUE))
-                    }
-                }
-
-                // takes the song out, with a few seconds to put it back exactly where it was
                 fun removeWithUndo() {
                     val removed = currentItem
-                    deleteFromPlaylist()
-                    val browseId = playlist?.playlist?.browseId
-                    com.mochyy.mochymusic.ui.component.TopToaster.show(
-                        text = context.getString(
-                            R.string.playlist_removed_song_from,
-                            removed.song.song.title,
-                            playlist?.playlist?.name ?: context.getString(R.string.playlist_fallback_name),
-                        ),
-                        thumbnail = removed.song.song.thumbnailUrl,
-                        iconRes = R.drawable.playlist_add,
-                        actionLabel = context.getString(R.string.undo),
-                        onAction = {
-                            coroutineScope.launch {
-                                database.transaction {
-                                    insert(removed.map.copy(position = Int.MAX_VALUE))
-                                    move(removed.map.playlistId, Int.MAX_VALUE, removed.map.position)
-                                }
-                                // a synced playlist gets it back on YouTube too (at the end there)
-                                browseId?.let { launch(Dispatchers.IO) { YouTube.addToPlaylist(it, removed.map.songId) } }
+                    if (!pendingRemovals.add(removed.map.id)) return
+                    coroutineScope.launch {
+                        try {
+                            val current = withContext(Dispatchers.IO) {
+                                database.playlistSongMaps(removed.map.playlistId, Int.MIN_VALUE)
+                                    .firstOrNull { it.id == removed.map.id }
+                            } ?: return@launch
+                            val browseId = withContext(Dispatchers.IO) {
+                                database.playlistEntity(current.playlistId)?.browseId
                             }
-                        },
-                    )
+                            val remoteId = current.setVideoId
+                            if (browseId != null && remoteId != null) {
+                                withContext(Dispatchers.IO) {
+                                    val response = YouTube.removeFromPlaylist(browseId, current.songId, remoteId).getOrThrow()
+                                    check(response.status.value in 200..299)
+                                }
+                            }
+                            var removedMap: com.mochyy.mochymusic.db.entities.PlaylistSongMap? = null
+                            database.withTransaction {
+                                if (playlistEntity(current.playlistId)?.browseId != browseId) return@withTransaction
+                                val row = playlistSongMaps(current.playlistId, Int.MIN_VALUE).firstOrNull { it.id == current.id }
+                                    ?: return@withTransaction
+                                if (row.setVideoId != remoteId) return@withTransaction
+                                delete(row)
+                                removedMap = row
+                            }
+                            val row = removedMap ?: return@launch
+                            com.mochyy.mochymusic.ui.component.TopToaster.show(
+                                text = context.getString(
+                                    R.string.playlist_removed_song_from,
+                                    removed.song.song.title,
+                                    playlist?.playlist?.name ?: context.getString(R.string.playlist_fallback_name),
+                                ),
+                                thumbnail = removed.song.song.thumbnailUrl,
+                                iconRes = R.drawable.playlist_add,
+                                actionLabel = context.getString(R.string.undo),
+                                onAction = {
+                                    coroutineScope.launch {
+                                        try {
+                                            val newRemoteId = if (browseId != null && remoteId != null) {
+                                                withContext(Dispatchers.IO) {
+                                                    check(database.playlistEntity(row.playlistId)?.browseId == browseId)
+                                                    com.mochyy.mochymusic.utils.addRemotePlaylistOccurrence(browseId, row.songId)
+                                                        .also { check(it != remoteId) }
+                                                }
+                                            } else null
+                                            database.withTransaction {
+                                                if (playlistEntity(row.playlistId)?.browseId != browseId) return@withTransaction
+                                                val entries = playlistSongMaps(row.playlistId, Int.MIN_VALUE)
+                                                if (newRemoteId != null && entries.any { it.setVideoId == newRemoteId }) return@withTransaction
+                                                if (newRemoteId != null) {
+                                                    // The remote service appends a restored occurrence.
+                                                    insert(row.copy(id = 0, setVideoId = newRemoteId, position = nextPlaylistPosition(row.playlistId)))
+                                                } else if (entries.none { it.id == row.id }) {
+                                                    insert(row.copy(position = Int.MAX_VALUE))
+                                                    move(row.playlistId, Int.MAX_VALUE, row.position)
+                                                }
+                                            }
+                                        } catch (error: kotlinx.coroutines.CancellationException) {
+                                            throw error
+                                        } catch (_: Exception) {
+                                            snackbarHostState.showSnackbar(context.getString(R.string.playlist_sync_failed))
+                                        }
+                                    }
+                                },
+                            )
+                        } catch (error: kotlinx.coroutines.CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            snackbarHostState.showSnackbar(context.getString(R.string.playlist_sync_failed))
+                        } finally {
+                            pendingRemovals.remove(removed.map.id)
+                        }
+                    }
                 }
 
                 val onCheckedChange: (Boolean) -> Unit = {

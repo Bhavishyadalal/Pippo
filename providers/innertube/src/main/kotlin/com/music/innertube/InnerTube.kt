@@ -534,7 +534,8 @@ class InnerTube {
         client: YouTubeClient,
         playlistId: String,
         videoId: String,
-    ) = withRetry {
+        maxAttempts: Int = 3,
+    ) = withRetry(maxAttempts = maxAttempts) {
         httpClient.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
