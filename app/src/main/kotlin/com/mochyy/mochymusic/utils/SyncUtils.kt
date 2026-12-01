@@ -239,6 +239,69 @@ class SyncUtils @Inject constructor(
         performFullSync()
     }
 
+    // Capture the desired operation rather than toggling stale online metadata.
+    private val bulkMembershipMutex = kotlinx.coroutines.sync.Mutex()
+
+    internal fun setBulkMembership(
+        songs: List<com.mochyy.mochymusic.models.MediaMetadata>,
+        liked: Boolean,
+        enabled: Boolean,
+    ) {
+        syncScope.launch {
+            bulkMembershipMutex.lock()
+            try {
+                val account = context.dataStore.data.first()[InnerTubeCookieKey]
+                val unique = songs.distinctBy { it.id }
+                val changed = mutableListOf<SongEntity>()
+                database.withTransaction {
+                    val records = unique.map { it.id }.chunked(400)
+                        .flatMap { database.getSongsByIds(it) }.associateBy { it.id }
+                    val now = LocalDateTime.now()
+                    for (metadata in unique) {
+                        val before = records[metadata.id]?.song
+                        val already = if (liked) before?.liked == true else before?.inLibrary != null
+                        if (already == enabled) continue
+                        if (before == null) insert(metadata)
+                        val current = database.getSongById(metadata.id)?.song ?: continue
+                        if (liked) {
+                            val updated = current.copy(
+                                liked = enabled,
+                                likedDate = if (enabled) now else null,
+                                inLibrary = if (enabled) current.inLibrary ?: now else current.inLibrary,
+                                addedByLike = current.addedByLike || (enabled && current.inLibrary == null),
+                            )
+                            update(updated)
+                            changed += updated
+                        } else {
+                            inLibrary(current.id, if (enabled) now else null)
+                            changed += current
+                        }
+                    }
+                }
+                // Remote side effects are outside the database transaction.
+                for (song in changed) {
+                    val latest = database.getSongById(song.id)?.song ?: continue
+                    if ((if (liked) latest.liked else latest.inLibrary != null) != enabled) continue
+                    if (context.dataStore.data.first()[InnerTubeCookieKey] != account) break
+                    if (liked) {
+                        executeLikeSong(latest)
+                    } else if (!latest.isLocal && account != null && isLoggedIn() &&
+                        !OfflineMode.isOn && latest.id !in excludedFromYouTube()) {
+                        try {
+                            YouTube.toggleSongLibrary(latest.id, enabled)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Timber.w(error, "Bulk library sync failed")
+                        }
+                    }
+                }
+            } finally {
+                bulkMembershipMutex.unlock()
+            }
+        }
+    }
+
     fun likeSong(s: SongEntity) {
         syncScope.launch {
             syncChannel.send(SyncOperation.LikeSong(s))
@@ -414,6 +477,7 @@ class SyncUtils @Inject constructor(
         val artist = database.song(s.id).firstOrNull()?.artists?.firstOrNull()?.name
         if (artist != null) scrobbler.love(artist, s.title, s.liked)
 
+        if (s.isLocal || OfflineMode.isOn) return@withContext
         if (!isLoggedIn()) {
             Timber.w("Skipping likeSong - user not logged in")
             return@withContext

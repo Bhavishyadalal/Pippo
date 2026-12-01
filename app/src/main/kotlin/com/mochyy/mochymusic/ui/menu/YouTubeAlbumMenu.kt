@@ -118,21 +118,7 @@ fun YouTubeAlbumMenu(
 
     LaunchedEffect(album) {
         val songs = album?.songs?.map { it.id } ?: return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it]?.state == Download.STATE_COMPLETED }) {
-                    Download.STATE_COMPLETED
-                } else if (songs.all {
-                        downloads[it]?.state == Download.STATE_QUEUED ||
-                                downloads[it]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it]?.state == Download.STATE_COMPLETED
-                    }
-                ) {
-                    Download.STATE_DOWNLOADING
-                } else {
-                    Download.STATE_STOPPED
-                }
-        }
+        downloadUtil.aggregateDownloadState(songs).collect { downloadState = it }
     }
 
     var showChoosePlaylistDialog by rememberSaveable {
@@ -491,16 +477,7 @@ fun YouTubeAlbumMenu(
                                         strokeWidth = 2.dp
                                     )
                                 },
-                                onClick = {
-                                    album?.songs?.forEach { song ->
-                                        DownloadService.sendRemoveDownload(
-                                            context,
-                                            ExoDownloadService::class.java,
-                                            song.id,
-                                            false,
-                                        )
-                                    }
-                                }
+                                onClick = { downloadUtil.stopUnfinished(album?.songs?.map { it.id }.orEmpty()) }
                             )
                         }
                         else -> {
