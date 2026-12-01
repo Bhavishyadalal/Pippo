@@ -1452,7 +1452,7 @@ class MusicService :
                 // offline: nothing was found because nothing was asked; try again when online
                 if (lyricsWithProvider.provider != com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider) {
                     database.query {
-                        upsert(
+                        insertLyricsIfAbsent(
                             LyricsEntity(
                                 id = mediaMetadata.id,
                                 lyrics = lyricsWithProvider.lyrics,
@@ -2677,7 +2677,7 @@ class MusicService :
         runwayRetryJob?.cancel()
         runwayRetryJob = scope.launch(SilentHandler) {
             delay(delayMs)
-            if (generation != queueGeneration) return@launch
+            if (generation != queueGeneration || destroying || com.mochyy.mochymusic.utils.OfflineMode.isOn) return@launch
             usedInfiniteSeeds -= failedInfiniteSeeds
             failedInfiniteSeeds.clear()
             ensureQueueRunway()
@@ -4824,7 +4824,9 @@ class MusicService :
             if (stream == null || stream.streamUrl == mediaId) {
                 downloadUtil.folderDownload(mediaId)?.let { return@Factory dataSpec.withUri(it.uri) }
             }
-            if (holdsWhole(downloadCache, mediaId, dataSpec)) return@Factory dataSpec
+            if (holdsWhole(downloadCache, mediaId, dataSpec) &&
+                (!offline || isFullyDownloaded(mediaId))
+            ) return@Factory dataSpec
             if (!shouldBypassCache) {
                 if (holdsWhole(playerCache, mediaId, dataSpec)) {
                     scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
@@ -6719,6 +6721,10 @@ class MusicService :
             return resolveModuleRoute(module, mediaItem, option)
         }
 
+        override fun timeoutReason() = getString(R.string.pc_force_open_timeout)
+
+        override fun busyReason() = getString(R.string.pippo_provider_resolvers_busy)
+
         override suspend fun switchTo(target: ProviderSwitch.Target, route: ForcedRoute): ProviderSwitch.HandoffResult {
             val transitionFinished = withTimeoutOrNull(5_000L) {
                 while (currentTarget() == target && (isCrossfading || crossmixDirector.isTransitioning)) delay(100L)
@@ -6843,7 +6849,11 @@ class MusicService :
         val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
             downloadCache.getContentMetadata(mediaId)
         )
-        length > 0 && downloadCache.isCached(mediaId, 0, length)
+        length > 0 && downloadCache.isCached(mediaId, 0, length) &&
+            hasReadableDownloadCoverage(length, downloadCache.getCachedSpans(mediaId).asSequence().map { span ->
+                val file = span.file
+                span.position to if (file != null && file.isFile && file.canRead()) minOf(file.length(), span.length) else 0L
+            })
     }.getOrDefault(false)
 
     // what the pause, play and skip fades need from the service
@@ -7007,11 +7017,11 @@ class MusicService :
             if (stored != null) return@withContext stored.takeUnless { it == LyricsEntity.LYRICS_NOT_FOUND }
             val metadata = item.metadata ?: return@withContext null
             val found = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                runCatching { lyricsHelper.getLyrics(metadata) }.getOrNull()
+                runCatching { lyricsHelper.getLyrics(metadata) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
             } ?: return@withContext null
             if (found.provider == com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider) return@withContext null
             runCatching {
-                database.query { upsert(LyricsEntity(id = metadata.id, lyrics = found.lyrics, provider = found.provider)) }
+                database.query { insertLyricsIfAbsent(LyricsEntity(id = metadata.id, lyrics = found.lyrics, provider = found.provider)) }
             }
             found.lyrics.takeUnless { it == LyricsEntity.LYRICS_NOT_FOUND }
         }

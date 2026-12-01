@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +83,7 @@ data class DownloadedSong(
     /** when the download finished, ms since 1970 */
     val downloadedAt: Long,
     val inChosenFolder: Boolean,
+    val availability: DownloadUtil.Availability = DownloadUtil.Availability.Verifying,
 )
 
 /** the drives one kind of folder could go to, where it is now, and how much a move would copy */
@@ -115,10 +117,12 @@ class StorageViewModel @Inject constructor(
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     /** Every finished download, newest first; the sheet sorts it however it likes. */
-    val downloads: StateFlow<List<DownloadedSong>?> = downloadUtil.downloads
-        .map { all -> all.values.filter { it.state == Download.STATE_COMPLETED } }
-        .distinctUntilChanged { old, new -> old.map { it.request.id } == new.map { it.request.id } }
-        .mapLatest { done ->
+    val downloads: StateFlow<List<DownloadedSong>?> = combine(
+        downloadUtil.downloads.map { all -> all.values.filter { it.state == Download.STATE_COMPLETED } }
+            .distinctUntilChanged(),
+        downloadUtil.completedAvailability,
+    ) { done, availability -> done to availability }
+        .mapLatest { (done, availability) ->
             val byId = done.associateBy { it.request.id }
             val songs = byId.keys.chunked(900).flatMap { ids -> database.getSongsByIds(ids) }
             songs.mapNotNull { song ->
@@ -126,6 +130,7 @@ class StorageViewModel @Inject constructor(
                 DownloadedSong(
                     song, download.bytesDownloaded.coerceAtLeast(0L), download.updateTimeMs,
                     inChosenFolder = downloadUtil.isFolderDownload(song.id),
+                    availability = availability[download] ?: DownloadUtil.Availability.Verifying,
                 )
             }.sortedByDescending { it.downloadedAt }
         }
