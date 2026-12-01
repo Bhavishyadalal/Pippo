@@ -102,6 +102,7 @@ fun AutoEqTab(viewModel: AudioLabViewModel, eq: EqSettings) {
     LaunchedEffect(Unit) { viewModel.openAutoEq() }
     val measurement by viewModel.measurement.collectAsState()
     val busy by viewModel.busy.collectAsState()
+    val preview by viewModel.tuningPreview.collectAsState()
     val error by viewModel.error.collectAsState()
     val correction = eq.correction
 
@@ -126,7 +127,8 @@ fun AutoEqTab(viewModel: AudioLabViewModel, eq: EqSettings) {
             correction = correction,
             enabled = eq.correctionEnabled,
             fitting = busy == "fit",
-            canTune = measurement?.entry?.path == correction.path,
+            canTune = measurement?.entry?.path == correction.path && (busy == null || busy == "fit"),
+            tuning = preview?.takeIf { it.first == correction.path }?.second ?: correction.tuning,
             viewModel = viewModel,
         )
     }
@@ -221,6 +223,7 @@ private fun SelectedHeadphone(
     enabled: Boolean,
     fitting: Boolean,
     canTune: Boolean,
+    tuning: AutoEqTuning,
     viewModel: AudioLabViewModel,
 ) {
     LabCard(padding = 16.dp) {
@@ -249,7 +252,6 @@ private fun SelectedHeadphone(
         )
         Spacer(Modifier.height(10.dp))
 
-        val tuning = correction.tuning
         Column(Modifier.graphicsLayer { alpha = if (canTune) 1f else 0.4f }) {
             LabSectionLabel(stringResource(R.string.eqx_filter_bands))
             LabChips(

@@ -2,6 +2,12 @@
 
 package com.mochyy.mochymusic.viewmodels
 
+import android.content.Context
+import com.mochyy.mochymusic.R
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mochyy.mochymusic.eq.AudioLabStore
@@ -45,6 +51,7 @@ sealed interface AutoEqIndex {
 class AudioLabViewModel @Inject constructor(
     val store: AudioLabStore,
     private val autoEq: AutoEqRepository,
+    @ApplicationContext private val context: Context,
     /** what the effects are doing right now, for the pictures' meters */
     val fx: com.mochyy.mochymusic.eq.AudioFxService,
     /** the providers and their order, for the hub's quality tile */
@@ -62,7 +69,10 @@ class AudioLabViewModel @Inject constructor(
 
     // ---- the user's curve -------------------------------------------------------------------
 
-    fun setEnabled(enabled: Boolean) = store.updateEq { it.copy(enabled = enabled) }
+    fun setEnabled(enabled: Boolean) {
+        if (!enabled) cancelPendingCorrection()
+        store.updateEq { it.copy(enabled = enabled) }
+    }
 
     fun updateNode(index: Int, transform: (ParametricEQBand) -> ParametricEQBand) = store.updateEq { s ->
         if (index !in s.nodes.indices) s
@@ -137,80 +147,150 @@ class AudioLabViewModel @Inject constructor(
 
     private var indexJob: Job? = null
     private var fitJob: Job? = null
+    private var measurementJob: Job? = null
+    private var indexRevision = 0L
+    private var fitRevision = 0L
 
-    /** the AutoEq tab opened: the list, and the current headphone's curve for the graph */
+    /** Load only a measurement that still belongs to the active correction. */
     fun openAutoEq() {
         if (_index.value !is AutoEqIndex.Ready && indexJob?.isActive != true) loadIndex(refresh = false)
-        val current = eq.value.correction
-        if (current != null && _measurement.value?.entry?.path != current.path) {
-            viewModelScope.launch {
-                runCatching { autoEq.measurement(current.toEntry()) }.onSuccess { _measurement.value = it }
+        val current = eq.value.correction ?: return
+        if (_measurement.value?.entry?.path == current.path || fitJob?.isActive == true || measurementJob?.isActive == true) return
+        val revision = fitRevision
+        measurementJob = viewModelScope.launch {
+            try {
+                val measurement = autoEq.measurement(current.toEntry())
+                currentCoroutineContext().ensureActive()
+                if (revision == fitRevision && eq.value.correction?.path == current.path) {
+                    _measurement.value = measurement
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "AutoEq measurement restore failed")
+                if (revision == fitRevision) _error.value = context.getString(R.string.pippo_autoeq_profile_failed, current.model)
             }
         }
     }
 
     fun loadIndex(refresh: Boolean) {
+        val revision = ++indexRevision
         indexJob?.cancel()
         indexJob = viewModelScope.launch {
-            if (_index.value !is AutoEqIndex.Ready) _index.value = AutoEqIndex.Loading
-            _index.value = runCatching { AutoEqIndex.Ready(autoEq.models(refresh)) }
-                .getOrElse { AutoEqIndex.Failed(it.message ?: "Couldn't reach the AutoEq database") }
+            val previous = _index.value as? AutoEqIndex.Ready
+            if (previous == null) _index.value = AutoEqIndex.Loading
+            try {
+                val models = autoEq.models(refresh)
+                currentCoroutineContext().ensureActive()
+                if (revision == indexRevision) _index.value = AutoEqIndex.Ready(models)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "AutoEq index load failed")
+                if (revision == indexRevision) {
+                    _index.value = previous ?: AutoEqIndex.Failed(context.getString(R.string.pippo_autoeq_index_failed))
+                }
+            }
         }
+    }
+
+    private fun replaceFit(): Long {
+        val revision = ++fitRevision
+        fitJob?.cancel()
+        measurementJob?.cancel()
+        measurementJob = null
+        return revision
     }
 
     fun select(entry: AutoEqEntry) {
-        fitJob?.cancel()
+        val revision = replaceFit()
+        _tuningPreview.value = null
+        _busy.value = entry.path
+        _error.value = null
         fitJob = viewModelScope.launch {
-            _busy.value = entry.path
-            _error.value = null
-            runCatching {
+            try {
                 val m = autoEq.measurement(entry)
                 val tuning = AutoEqTuning()
                 val fit = withContext(Dispatchers.Default) { AutoEqFitter.correction(m, tuning) }
+                currentCoroutineContext().ensureActive()
+                if (revision != fitRevision) return@launch
+                val correction = AutoEqCorrection(
+                    model = entry.name,
+                    source = entry.source,
+                    rig = entry.rig,
+                    path = entry.path,
+                    form = entry.form,
+                    tuning = tuning,
+                    filters = fit.bands,
+                    preamp = fit.preamp,
+                )
+                store.updateEq { it.copy(enabled = true, correctionEnabled = true, correction = correction) }
                 _measurement.value = m
-                store.updateEq {
-                    it.copy(
-                        enabled = true,
-                        correctionEnabled = true,
-                        correction = AutoEqCorrection(
-                            model = entry.name,
-                            source = entry.source,
-                            rig = entry.rig,
-                            path = entry.path,
-                            form = entry.form,
-                            tuning = tuning,
-                            filters = fit.bands,
-                            preamp = fit.preamp,
-                        ),
-                    )
-                }
-            }.onFailure { _error.value = "Couldn't load ${entry.name}. Check your connection." }
-            _busy.value = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "AutoEq profile load failed")
+                if (revision == fitRevision) _error.value = context.getString(R.string.pippo_autoeq_profile_failed, entry.name)
+            } finally {
+                if (revision == fitRevision) _busy.value = null
+            }
         }
     }
+
+    // Keep requested slider values separate from the applied DSP correction until the
+    // corresponding fit succeeds. A rapid drag still accumulates the newest values.
+    private val _tuningPreview = MutableStateFlow<Pair<String, AutoEqTuning>?>(null)
+    val tuningPreview: StateFlow<Pair<String, AutoEqTuning>?> = _tuningPreview.asStateFlow()
 
     fun tune(transform: (AutoEqTuning) -> AutoEqTuning) {
         val current = eq.value.correction ?: return
-        val m = _measurement.value ?: return
-        val tuning = transform(current.tuning)
-        // the sliders move first; the fit follows as soon as the finger rests
-        store.updateEq { it.copy(correction = current.copy(tuning = tuning)) }
-        fitJob?.cancel()
+        val m = _measurement.value?.takeIf { it.entry.path == current.path } ?: return
+        val tuning = transform(_tuningPreview.value?.takeIf { it.first == current.path }?.second ?: current.tuning)
+        val revision = replaceFit()
+        _tuningPreview.value = current.path to tuning
+        _error.value = null
+        _busy.value = "fit"
         fitJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(140)
-            _busy.value = "fit"
-            val fit = withContext(Dispatchers.Default) { AutoEqFitter.correction(m, tuning) }
-            store.updateEq { s ->
-                val c = s.correction ?: return@updateEq s
-                if (c.path != current.path) s else s.copy(correction = c.copy(tuning = tuning, filters = fit.bands, preamp = fit.preamp))
+            try {
+                kotlinx.coroutines.delay(140)
+                val fit = withContext(Dispatchers.Default) { AutoEqFitter.correction(m, tuning) }
+                currentCoroutineContext().ensureActive()
+                if (revision != fitRevision) return@launch
+                store.updateEq { s ->
+                    val correction = s.correction
+                    if (correction?.path != current.path) s
+                    else s.copy(correction = correction.copy(tuning = tuning, filters = fit.bands, preamp = fit.preamp))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "AutoEq fitting failed")
+                if (revision == fitRevision) _error.value = context.getString(R.string.pippo_autoeq_fit_failed)
+            } finally {
+                if (revision == fitRevision) {
+                    _tuningPreview.value = null
+                    _busy.value = null
+                }
             }
-            _busy.value = null
         }
     }
 
-    fun setCorrectionEnabled(on: Boolean) = store.updateEq { it.copy(correctionEnabled = on, enabled = it.enabled || on) }
+    private fun cancelPendingCorrection() {
+        replaceFit()
+        fitJob = null
+        _tuningPreview.value = null
+        _busy.value = null
+    }
+
+    fun setCorrectionEnabled(on: Boolean) {
+        if (!on) cancelPendingCorrection()
+        store.updateEq { it.copy(correctionEnabled = on, enabled = it.enabled || on) }
+        if (on) openAutoEq()
+    }
 
     fun clearCorrection() {
+        cancelPendingCorrection()
+        _error.value = null
         _measurement.value = null
         store.updateEq { it.copy(correction = null) }
     }

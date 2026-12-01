@@ -5,6 +5,8 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -84,7 +86,8 @@ fun LibraryTabChips(
         },
     ) { measurables, constraints ->
         val tracks = measurables.take(LibraryTab.entries.size)
-        val pad = ChipTrackPadding.roundToPx()
+        val desiredPad = ChipTrackPadding.roundToPx()
+        val pad = if (constraints.hasBoundedWidth) minOf(desiredPad, constraints.maxWidth / 2) else desiredPad
         val gap = ChipGap.roundToPx()
         val rowGap = ChipRowGap.roundToPx()
         val room = if (constraints.hasBoundedWidth) (constraints.maxWidth - pad * 2).coerceAtLeast(0) else Constraints.Infinity
@@ -111,7 +114,7 @@ fun LibraryTabChips(
             tracks[index].measure(Constraints.fixed(width, rowHeights[index] + pad * 2))
         }
         val width = trackPlaceables.maxOf { it.width }.coerceIn(constraints.minWidth, constraints.maxWidth)
-        val height = trackPlaceables.sumOf { it.height } + rowGap * (rows.size - 1)
+        val height = (trackPlaceables.sumOf { it.height } + rowGap * (rows.size - 1)).coerceIn(constraints.minHeight, constraints.maxHeight)
 
         layout(width, height) {
             var y = 0
@@ -217,24 +220,25 @@ class LibraryCardEntry(
 /** Cards two to a row, the last one keeping its half width when it is alone. */
 @Composable
 fun LibraryCardGrid(entries: List<LibraryCardEntry>, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = SearchHorizontalPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        entries.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                pair.forEach { entry ->
-                    LibraryCategoryCard(
-                        title = entry.title,
-                        count = entry.count,
-                        covers = entry.covers,
-                        onClick = entry.onClick,
-                        icon = entry.icon,
-                        roundCovers = entry.roundCovers,
-                        modifier = Modifier.weight(1f),
-                    )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = SearchHorizontalPadding)) {
+        // Long translations and accessibility fonts need the whole card width.
+        val columns = if (maxWidth < 280.dp || LocalDensity.current.fontScale > 1.3f) 1 else 2
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            entries.chunked(columns).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { entry ->
+                        LibraryCategoryCard(
+                            title = entry.title,
+                            count = entry.count,
+                            covers = entry.covers,
+                            onClick = entry.onClick,
+                            icon = entry.icon,
+                            roundCovers = entry.roundCovers,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(columns - pair.size) { Spacer(modifier = Modifier.weight(1f)) }
                 }
-                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
             }
         }
     }

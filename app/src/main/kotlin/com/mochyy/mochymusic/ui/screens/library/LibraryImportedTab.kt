@@ -31,7 +31,7 @@ class ImportedService(
     val playlists: List<Playlist>,
     val albums: ImportedAlbums,
 ) {
-    val isEmpty: Boolean get() = songCount == 0 && playlists.isEmpty()
+    val isEmpty: Boolean get() = songCount == 0 && playlists.isEmpty() && albums.count == 0
 }
 
 /**
@@ -46,7 +46,7 @@ internal fun importedServices(
 ): List<ImportedService> {
     val playlistsBySource = playlists.groupBy { playlistSources[it.id] }
     val songsBySource = songSources.associateBy { it.source }
-    val extra = (songsBySource.keys + playlistsBySource.keys.filterNotNull())
+    val extra = (songsBySource.keys + playlistsBySource.keys.filterNotNull() + albums.keys)
         .filter { it.isListed && it !in ImportedTabServices }
         .sortedBy { it.ordinal }
     return (ImportedTabServices + extra).map { source ->

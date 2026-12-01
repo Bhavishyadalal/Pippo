@@ -138,4 +138,9 @@
     <string name="pippo_library_loading">Loading your library…</string>
     <string name="pippo_library_no_results">No matching music</string>
     <string name="pippo_library_clear_search">Clear library search</string>
+    <string name="pippo_library_read_failed">Couldn’t read your library. Retrying…</string>
+    <string name="pippo_library_imported_search">Search imported music</string>
+    <string name="pippo_autoeq_index_failed">Couldn’t reach the AutoEq database.</string>
+    <string name="pippo_autoeq_profile_failed">Couldn’t load %1$s. Check your connection.</string>
+    <string name="pippo_autoeq_fit_failed">Couldn’t calculate the correction. The previous fit was kept.</string>
 </resources>
