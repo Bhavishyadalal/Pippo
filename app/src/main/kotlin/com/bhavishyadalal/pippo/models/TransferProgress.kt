@@ -7,7 +7,7 @@ package com.bhavishyadalal.pippo.models
 
 import androidx.compose.runtime.Immutable
 
-enum class TransferState { Waiting, Running, Done, Failed }
+enum class TransferState { Waiting, Running, Done, Failed, Paused }
 
 /** One song in a batch. */
 @Immutable
@@ -41,7 +41,7 @@ data class TransferBatch(val items: List<TransferItem> = emptyList()) {
             val sum = items.sumOf { item ->
                 when (item.state) {
                     TransferState.Done, TransferState.Failed -> 1.0
-                    TransferState.Running -> item.progress.coerceIn(0f, 1f).toDouble()
+                    TransferState.Running, TransferState.Paused -> item.progress.coerceIn(0f, 1f).toDouble()
                     TransferState.Waiting -> 0.0
                 }
             }

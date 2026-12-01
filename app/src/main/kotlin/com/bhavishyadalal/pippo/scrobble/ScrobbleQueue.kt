@@ -4,6 +4,12 @@ package com.bhavishyadalal.pippo.scrobble
 
 import android.util.AtomicFile
 import com.music.lastfm.ScrobbleTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,13 +35,15 @@ internal data class PendingScrobble(
  * with no signal. Each play remembers which services still need it, so one service being down
  * doesn't hold back the other.
  */
-internal class ScrobbleQueue(file: File) {
+internal class ScrobbleQueue(file: File, private val scope: CoroutineScope) {
     private val file = AtomicFile(file)
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(PendingScrobble.serializer())
 
     /** Read from the file on first use, then kept here. */
+    private var dirty = false
+    private var retry: Job? = null
     private var plays: MutableList<PendingScrobble>? = null
 
     private val _size = MutableStateFlow(0)
@@ -73,36 +81,53 @@ internal class ScrobbleQueue(file: File) {
         plays.removeAll { it.sites.isEmpty() }
     }
 
-    private suspend fun <T> edit(change: (MutableList<PendingScrobble>) -> T): T = mutex.withLock {
-        val plays = this.plays ?: read().also { this.plays = it }
-        val before = plays.toList()
-        val result = change(plays)
-        if (plays != before) write(plays)
-        _size.value = plays.size
-        result
-    }
+    private suspend fun <T> edit(change: (MutableList<PendingScrobble>) -> T): T =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val plays = this@ScrobbleQueue.plays ?: read().also { this@ScrobbleQueue.plays = it }
+                val before = plays.toList()
+                val result = change(plays)
+                dirty = dirty || plays != before
+                if (dirty && !persist(plays)) retryPersistence()
+                _size.value = plays.size
+                result
+            }
+        }
 
     private fun read(): MutableList<PendingScrobble> = try {
-        if (!file.baseFile.exists()) mutableListOf() else json.decodeFromString(serializer, String(file.readFully())).toMutableList()
-    } catch (e: Exception) {
-        // a file cut short when the phone died mid-write: better to start empty than never scrobble again
-        Timber.tag(LOG_TAG).w(e, "Couldn't read the scrobble queue, starting it again")
+        json.decodeFromString(serializer, file.readFully().decodeToString()).toMutableList()
+    } catch (error: java.io.FileNotFoundException) {
+        if (file.baseFile.exists()) throw error
         mutableListOf()
     }
 
-    private fun write(plays: List<PendingScrobble>) {
-        val stream = try {
-            file.startWrite()
-        } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "Couldn't save the scrobble queue")
-            return
-        }
+    private fun persist(plays: List<PendingScrobble>): Boolean {
         try {
-            stream.write(json.encodeToString(serializer, plays).toByteArray())
-            file.finishWrite(stream)
-        } catch (e: Exception) {
-            file.failWrite(stream)
-            Timber.tag(LOG_TAG).w(e, "Couldn't save the scrobble queue")
+            val stream = file.startWrite()
+            try {
+                stream.write(json.encodeToString(serializer, plays).encodeToByteArray())
+                file.finishWrite(stream)
+            } catch (error: Exception) {
+                file.failWrite(stream)
+                throw error
+            }
+            dirty = false
+            return true
+        } catch (error: Exception) {
+            Timber.tag(LOG_TAG).w(error, "Couldn't persist the pending scrobble queue")
+            return false
+        }
+    }
+
+    private fun retryPersistence() {
+        if (retry?.isActive == true) return
+        retry = scope.launch(Dispatchers.IO) {
+            var wait = 1_000L
+            while (true) {
+                delay(wait)
+                if (mutex.withLock { !dirty || plays?.let(::persist) == true }) return@launch
+                wait = (wait * 2).coerceAtMost(60_000L)
+            }
         }
     }
 

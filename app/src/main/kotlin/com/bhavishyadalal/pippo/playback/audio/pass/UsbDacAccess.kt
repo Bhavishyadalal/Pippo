@@ -49,28 +49,36 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
                     }
                     onDetached?.invoke(it.deviceId)
                 }
-                permissionAction -> synchronized(this@UsbDacAccess) { asked = null }
+                permissionAction -> synchronized(this@UsbDacAccess) {
+                    if (device?.deviceId == asked && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) asked = null
+                }
             }
             refresh()
             onChanged()
         }
     }
 
+    @Synchronized
     fun start() {
         if (started) return
-        started = true
         val filter = IntentFilter(permissionAction).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        runCatching { ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED) }
+        started = runCatching {
+            ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.onFailure { Timber.tag("UsbDacAccess").w(it, "Could not register USB receiver") }.isSuccess
         refresh()
     }
 
+    @Synchronized
     fun stop() {
+        descriptors.clear()
+        asked = null
         if (!started) return
         started = false
         runCatching { app.unregisterReceiver(receiver) }
+            .onFailure { Timber.tag("UsbDacAccess").w(it, "Could not unregister USB receiver") }
     }
 
     fun device(): UsbDevice? = manager?.let(UsbDacReader::audioDevice)
@@ -84,6 +92,8 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
     /** shows android's "allow mochy to access" dialog, once per plug */
     @Synchronized
     fun requestPermission() {
+        start()
+        if (!started) return
         val usb = manager ?: return
         val device = device() ?: return
         if (hasPermission(device) || asked == device.deviceId) return

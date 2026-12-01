@@ -99,13 +99,17 @@ constructor(
         isLoading.value = false
     }
 
+    private val refetchOwners = HashMap<String, Any>()
+
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
         lyricsEntity: LyricsEntity?,
     ) {
         // Off the main thread. This used to runBlocking a full provider lookup inside a database
         // transaction, and kept the old row deleted - no lyrics on screen - until it finished.
-        viewModelScope.launch(Dispatchers.IO) {
+        val owner = Any()
+        synchronized(refetchOwners) { refetchOwners[mediaMetadata.id] = owner }
+        val request = viewModelScope.launch(Dispatchers.IO) {
             // forceRefresh, or the helper's in-memory cache hands back the exact result being
             // replaced and the refetch becomes a no-op.
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata, forceRefresh = true)
@@ -114,9 +118,15 @@ constructor(
                 (lyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND && lyricsEntity != null)
             ) return@launch
             database.withTransaction {
-                if (lyrics(mediaMetadata.id).first() == lyricsEntity) {
+                if (lyrics(mediaMetadata.id).first() == lyricsEntity &&
+                    synchronized(refetchOwners) { refetchOwners[mediaMetadata.id] === owner }) {
                     upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
                 }
+            }
+        }
+        request.invokeOnCompletion {
+            synchronized(refetchOwners) {
+                if (refetchOwners[mediaMetadata.id] === owner) refetchOwners.remove(mediaMetadata.id)
             }
         }
     }

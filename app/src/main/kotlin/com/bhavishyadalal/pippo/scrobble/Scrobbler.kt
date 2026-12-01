@@ -49,7 +49,7 @@ class Scrobbler @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = ScrobbleQueue(File(context.filesDir, "scrobble_queue.json"))
+    private val queue = ScrobbleQueue(File(context.filesDir, "scrobble_queue.json"), scope)
     private val sending = Mutex()
 
     /** Plays still waiting to be sent, for the settings page. */
@@ -58,8 +58,14 @@ class Scrobbler @Inject constructor(
     init {
         // plays left from last time go out as soon as the app is back
         scope.launch {
-            queue.load()
-            if (queue.size.value > 0) send()
+            try {
+                queue.load()
+                if (queue.size.value > 0) send()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Timber.tag(LOG_TAG).w(error, "Could not load the scrobble queue")
+            }
         }
     }
 
@@ -86,8 +92,14 @@ class Scrobbler @Inject constructor(
         scope.launch {
             val sites = sites(includePaused = false).map { it.first }.toSet()
             if (sites.isEmpty()) return@launch
-            queue.add(PendingScrobble(track, startedAt, sites))
-            send()
+            try {
+                queue.add(PendingScrobble(track, startedAt, sites))
+                send()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Timber.tag(LOG_TAG).w(error, "Could not enqueue scrobble")
+            }
         }
     }
 
@@ -98,6 +110,7 @@ class Scrobbler @Inject constructor(
             if (context.dataStore.data.first()[LastFMUseSendLikes] != true) return@launch
             for ((site, session) in sites(includePaused = false)) {
                 try {
+                    if (OfflineMode.isOn) return@launch
                     site.api.love(session, artist, track, love)
                 } catch (e: CancellationException) {
                     throw e
@@ -121,7 +134,16 @@ class Scrobbler @Inject constructor(
         // paused services still get plays from before the pause
         for ((site, session) in sites(includePaused = true)) {
             while (true) {
-                val batch = queue.nextFor(site, Audioscrobbler.MAX_BATCH)
+                if (OfflineMode.isOn) return@withLock false
+                val batch = try {
+                    queue.nextFor(site, Audioscrobbler.MAX_BATCH)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Timber.tag(LOG_TAG).w(error, "Could not read pending scrobbles")
+                    allSent = false
+                    break
+                }
                 if (batch.isEmpty()) break
                 try {
                     site.api.scrobble(session, batch.map { it.track to it.startedAt })

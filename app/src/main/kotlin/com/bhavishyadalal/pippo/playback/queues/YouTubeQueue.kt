@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import android.os.SystemClock
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
@@ -27,7 +28,7 @@ class YouTubeQueue(
     } ?: true
 
     private var continuation: String? = null
-    private var failedPageLoads = 0
+    private var retryPageAfter = 0L
     private val consumedContinuations = mutableSetOf<String>()
 
     override suspend fun getInitialStatus(): Queue.Status {
@@ -55,7 +56,7 @@ class YouTubeQueue(
                     endpoint = nextResult.endpoint
                     consumedContinuations.clear()
                     continuation = nextResult.continuation
-                    failedPageLoads = 0
+                    retryPageAfter = 0
                     var index = nextResult.currentIndexFor(requestedId)
                     if (isMix && preloadItem != null && items.getOrNull(index)?.mediaId != preloadItem.id) {
                         val preloadIndex = items.indexOfFirst { it.mediaId == preloadItem.id }
@@ -90,6 +91,7 @@ class YouTubeQueue(
 
     override suspend fun nextPage(): List<MediaItem> {
         return withContext(IO) {
+            if (SystemClock.elapsedRealtime() < retryPageAfter) return@withContext emptyList()
             val currentContinuation = continuation ?: return@withContext emptyList()
             var lastException: Throwable? = null
 
@@ -101,7 +103,7 @@ class YouTubeQueue(
                     endpoint = nextResult.endpoint
                     consumedContinuations.add(currentContinuation)
                     continuation = nextResult.continuation?.takeUnless { it in consumedContinuations }
-                    failedPageLoads = 0
+                    retryPageAfter = 0
                     return@withContext if (isMix) items.filter { it.mediaId !in NotRecommended } else items
                 } catch (e: CancellationException) {
                     throw e
@@ -114,11 +116,7 @@ class YouTubeQueue(
                     if (attempt < MAX_RETRIES) delay(RETRY_DELAY_MS * (attempt + 1))
                 }
             }
-            // Only give up on the continuation after repeated failed loads, so one network
-            // blip doesn't permanently end the queue.
-            if (++failedPageLoads >= MAX_FAILED_PAGE_LOADS) {
-                continuation = null
-            }
+            retryPageAfter = SystemClock.elapsedRealtime() + PAGE_BACKOFF_MS
             throw lastException ?: Exception("Failed to get next page")
         }
     }
@@ -136,7 +134,7 @@ class YouTubeQueue(
 
     companion object {
         private const val MAX_RETRIES = 2
-        private const val MAX_FAILED_PAGE_LOADS = 3
+        private const val PAGE_BACKOFF_MS = 5_000L
         private const val RETRY_DELAY_MS = 750L
 
         fun radio(song: MediaMetadata): YouTubeQueue {

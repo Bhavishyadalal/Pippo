@@ -155,6 +155,7 @@ fun DownloadSettingsScreen(
                 )
                 setFolder(result.toString())
                 permissionRefresh++
+                (context.applicationContext as com.bhavishyadalal.pippo.App).downloadRequests.get().storageChanged()
             }.isFailure
         }
     }

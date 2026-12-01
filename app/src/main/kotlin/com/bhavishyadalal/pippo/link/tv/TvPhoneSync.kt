@@ -55,6 +55,8 @@ data class PhoneSyncState(
     val phoneName: String = "",
     val lastSyncAt: Long = 0L,
     val transferring: Int = 0,
+    val failedTransfers: Int = 0,
+    val queuedTransfers: Int = 0,
     // a refresh only for plays, which comes every few minutes while music plays, so the banner keeps quiet about it
     val quiet: Boolean = false,
 ) {
@@ -73,6 +75,7 @@ class TvPhoneSync @Inject constructor(
     private val syncing = Mutex()
     private var loop: Job? = null
     private var manualSync: Job? = null
+    private var transferJob: Job? = null
     private var lastRevision: Long? = null
 
     // the phone's sum of likes, library songs and playlists at the last good sync
@@ -113,6 +116,7 @@ class TvPhoneSync @Inject constructor(
         loop = null
         manualSync?.cancel()
         manualSync = null
+        transferJob?.cancel()
     }
 
     fun syncNow() {
@@ -454,29 +458,64 @@ class TvPhoneSync @Inject constructor(
     // copies songs the phone has onto the tv: its downloads join the tv's downloads, its own files land in the profile's folder
     fun transfer(songIds: Collection<String>) {
         val profile = TvProfiles.active() ?: return
+        val phone = profile.phone ?: return
+        if (transferJob?.isActive == true) return
         val files = PhoneFiles.files.value
-        val wanted = songIds.mapNotNull { files[it] }
+        val wanted = songIds.distinct().mapNotNull { files[it] }
         if (wanted.isEmpty()) return
-        _state.update { it.copy(transferring = it.transferring + wanted.size) }
-        scope.launch {
+        _state.update { it.copy(transferring = wanted.size, failedTransfers = 0, queuedTransfers = 0) }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             for (file in wanted) {
-                runCatching { if (file.isLocalFile) copyLocalFile(profile.id, file) else queueDownload(file.id) }
-                    .onFailure { Timber.tag("Link").w(it, "couldn't copy ${file.id}") }
-                _state.update { it.copy(transferring = (it.transferring - 1).coerceAtLeast(0)) }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!ownsTransfer(profile.id, phone)) break
+                try {
+                    if (database.getSongById(file.id) == null) throw IOException("Sync song details before copying")
+                    val result = if (file.isLocalFile) {
+                        copyLocalFile(profile.id, phone, file)
+                        DownloadUtil.Admission.Available
+                    } else queueDownload(profile.id, phone, file.id)
+                    if (!ownsTransfer(profile.id, phone)) break
+                    _state.update {
+                        when (result) {
+                            DownloadUtil.Admission.Accepted, DownloadUtil.Admission.Deferred, DownloadUtil.Admission.Pending ->
+                                it.copy(queuedTransfers = it.queuedTransfers + 1)
+                            DownloadUtil.Admission.Available -> it
+                            else -> it.copy(failedTransfers = it.failedTransfers + 1)
+                        }
+                    }
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Timber.tag("Link").w(error, "Could not copy phone song")
+                    if (ownsTransfer(profile.id, phone)) _state.update { it.copy(failedTransfers = it.failedTransfers + 1) }
+                } finally {
+                    if (ownsTransfer(profile.id, phone)) _state.update { it.copy(transferring = (it.transferring - 1).coerceAtLeast(0)) }
+                }
             }
         }
-    }
-
-    private suspend fun queueDownload(songId: String) {
-        val title = withContext(Dispatchers.IO) { database.getSongByIdBlocking(songId)?.song?.title }.orEmpty()
-        val request = newSongDownload(context, songId, title) ?: error("Download settings unavailable")
-        val manager = withContext(Dispatchers.Main.immediate) {
-            (context.applicationContext as com.bhavishyadalal.pippo.App).downloadRequests.get()
+        transferJob = job
+        job.invokeOnCompletion {
+            if (transferJob === job && ownsTransfer(profile.id, phone)) _state.update { it.copy(transferring = 0) }
         }
-        manager.enqueueRequests(listOf(request))
+        job.start()
     }
 
-    private fun copyLocalFile(profileId: String, file: PhoneFile) {
+    private fun ownsTransfer(profileId: String, phone: LinkedPhone): Boolean {
+        val active = TvProfiles.active() ?: return false
+        val linked = active.phone ?: return false
+        return active.id == profileId && linked.id == phone.id && linked.key == phone.key
+    }
+
+    private suspend fun queueDownload(profileId: String, phone: LinkedPhone, songId: String): DownloadUtil.Admission {
+        val title = database.getSongById(songId)?.song?.title?.takeIf(String::isNotBlank)
+            ?: context.getString(com.bhavishyadalal.pippo.R.string.pc_song_fallback)
+        val request = newSongDownload(context, songId, title) ?: return DownloadUtil.Admission.Rejected
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!ownsTransfer(profileId, phone)) throw kotlinx.coroutines.CancellationException("Phone link changed")
+        return downloadUtil.enqueueRequests(listOf(request))[songId] ?: DownloadUtil.Admission.Rejected
+    }
+
+    private suspend fun copyLocalFile(profileId: String, phone: LinkedPhone, file: PhoneFile) {
         val url = PhoneFiles.streamUrl(file.id) ?: throw IOException("phone is away")
         val extension = when {
             file.mime.contains("flac") -> "flac"
@@ -486,17 +525,51 @@ class TvPhoneSync @Inject constructor(
             else -> "mp3"
         }
         val folder = File(TvProfiles.folder(context, profileId), "songs").apply { mkdirs() }
-        val target = File(folder, "${file.id.hashCode().toUInt()}.$extension")
+        val target = File(folder, "${java.util.UUID.randomUUID()}.$extension")
         val partial = File(target.path + ".part")
-        LinkWire.get(url, null).use { response ->
-            if (!response.isSuccessful) throw IOException("phone didn't send ${file.id}")
-            partial.outputStream().use { response.body.byteStream().copyTo(it, 64 * 1024) }
+        val job = kotlinx.coroutines.currentCoroutineContext()
+        var committed = false
+        try {
+            LinkWire.get(url, null).use { response ->
+                if (!response.isSuccessful) throw IOException("Phone file unavailable")
+                partial.outputStream().use { output ->
+                    val input = response.body.byteStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        job.ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (partial.length() <= 0 || (file.bytes > 0 && partial.length() != file.bytes)) {
+                throw IOException("Incomplete phone file")
+            }
+            synchronized(TvProfiles) {
+                job.ensureActive()
+                if (!ownsTransfer(profileId, phone)) throw kotlinx.coroutines.CancellationException("Phone link changed")
+                if (!partial.renameTo(target)) throw IOException("Could not save phone file")
+                val db = database.openHelper.writableDatabase
+                db.execSQL("UPDATE song SET localUri = ? WHERE id = ?", arrayOf<Any?>("file://${target.absolutePath}", file.id))
+                committed = true
+                val copied = readCopied(profileId) + (file.id to target.absolutePath)
+                val record = android.util.AtomicFile(File(TvProfiles.folder(context, profileId), CopiedName))
+                val stream = record.startWrite()
+                try {
+                    stream.write(JSONObject(copied).toString().encodeToByteArray())
+                    record.finishWrite(stream)
+                } catch (error: IOException) {
+                    record.failWrite(stream)
+                    throw error
+                } finally {
+                    internalDatabase.invalidationTracker.refreshVersionsAsync()
+                }
+            }
+        } finally {
+            partial.delete()
+            if (!committed) target.delete()
         }
-        partial.renameTo(target)
-        val copied = readCopied(profileId) + (file.id to target.absolutePath)
-        File(TvProfiles.folder(context, profileId), CopiedName).writeText(JSONObject(copied).toString())
-        database.openHelper.writableDatabase.execSQL("UPDATE song SET localUri = ? WHERE id = ?", arrayOf<Any?>("file://${target.absolutePath}", file.id))
-        internalDatabase.invalidationTracker.refreshVersionsAsync()
     }
 
     // the songs on the tv itself, whether downloaded here or copied over from the phone

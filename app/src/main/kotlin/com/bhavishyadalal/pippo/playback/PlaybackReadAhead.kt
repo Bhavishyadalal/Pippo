@@ -12,7 +12,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import timber.log.Timber
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 
 @UnstableApi
 internal class PlaybackReadAhead(
@@ -27,10 +26,13 @@ internal class PlaybackReadAhead(
     )
 
     // Keep separate renditions separate. Permanent downloads live in a different cache.
-    private val written = ConcurrentHashMap<String, MutableSet<String>>()
+    private val written = LinkedHashMap<String, Set<String>>(128, 0.75f, true)
 
     fun markWritten(mediaId: String, key: String) {
-        written.getOrPut(mediaId) { ConcurrentHashMap.newKeySet<String>() }.add(key)
+        synchronized(written) {
+            written[mediaId] = (written[mediaId].orEmpty() + key).toList().takeLast(8).toSet()
+            while (written.size > 128) written.remove(written.keys.first())
+        }
     }
 
     suspend fun fill(file: File, limit: Long, allowRead: () -> Boolean) {
@@ -49,7 +51,9 @@ internal class PlaybackReadAhead(
                     .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
                     .setLength(target - start)
                     .build()
+                if (!allowRead()) return@runInterruptible
                 source.open(request)
+                if (!allowRead()) return@runInterruptible
                 val buffer = ByteArray(32 * 1024)
                 var position = start
                 var nextNetworkCheck = start
@@ -79,7 +83,7 @@ internal class PlaybackReadAhead(
 
     suspend fun evict(mediaId: String, allowed: () -> Boolean) {
         runInterruptible(Dispatchers.IO) {
-            val keys = written[mediaId] ?: return@runInterruptible
+            val keys = synchronized(written) { written[mediaId] } ?: return@runInterruptible
             for (key in keys) {
                 if (!allowed()) return@runInterruptible
                 try {
@@ -91,9 +95,11 @@ internal class PlaybackReadAhead(
                     Timber.d(error, "Couldn't remove old read-ahead audio for %s", mediaId)
                     continue
                 }
-                keys.remove(key)
+                synchronized(written) {
+                    val current = written[mediaId].orEmpty() - key
+                    if (current.isEmpty()) written.remove(mediaId) else written[mediaId] = current
+                }
             }
-            if (keys.isEmpty()) written.remove(mediaId, keys)
         }
     }
 

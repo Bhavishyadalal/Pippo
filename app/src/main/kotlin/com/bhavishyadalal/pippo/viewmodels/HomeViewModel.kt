@@ -1035,27 +1035,38 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private val loadMutex = Mutex()
+    private val refreshRequests = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val refreshLock = Any()
+    private var pendingManualRefresh = false
+    @Volatile private var loadingHome = false
 
-    @Volatile
-    private var reloadRequested = false
-
-    /**
-     * init, pull-to-refresh and the network-back reload can all ask at once. overlapping runs used to
-     * race each other's writes, so a request that lands mid-load now just queues one more pass.
-     */
-    private suspend fun load() {
-        if (!loadMutex.tryLock()) {
-            reloadRequested = true
-            return
+    private fun load(manual: Boolean = false) {
+        synchronized(refreshLock) {
+            if (manual) {
+                pendingManualRefresh = true
+                isRefreshing.value = true
+            }
+            refreshRequests.trySend(Unit)
         }
-        try {
-            do {
-                reloadRequested = false
+    }
+
+    private fun startRefreshWorker() = viewModelScope.launch(Dispatchers.IO) {
+        for (request in refreshRequests) {
+            synchronized(refreshLock) { pendingManualRefresh = false }
+            loadingHome = true
+            try {
                 loadOnce()
-            } while (reloadRequested)
-        } finally {
-            loadMutex.unlock()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportException(error)
+            } finally {
+                loadingHome = false
+                isLoading.value = false
+                synchronized(refreshLock) {
+                    if (!pendingManualRefresh) isRefreshing.value = false
+                }
+            }
         }
     }
 
@@ -1069,11 +1080,8 @@ class HomeViewModel @Inject constructor(
             pageGeneration
         }
 
-        try {
-            loadLocalDataPhase()
-        } finally {
-            isLoading.value = false
-        }
+        loadLocalDataPhase()
+        if (homePage.value != null) isLoading.value = false
 
         val offlineMode = context.dataStore.get(OfflineModeKey, false)
         if (!offlineMode) {
@@ -1086,6 +1094,9 @@ class HomeViewModel @Inject constructor(
         }
         lastLoadAt = SystemClock.elapsedRealtime()
     }
+
+    private val _pagingFailed = MutableStateFlow(false)
+    val pagingFailed: StateFlow<Boolean> = _pagingFailed
 
     private val _isLoadingMore = MutableStateFlow(false)
     val isLoadingMore: StateFlow<Boolean> = _isLoadingMore
@@ -1105,6 +1116,7 @@ class HomeViewModel @Inject constructor(
         pagingJob = null
         _isLoadingMore.value = false
         consumedTokens.clear()
+        _pagingFailed.value = false
     }
 
     private fun filteredHomeSections(sections: List<HomePage.Section>, defaultFeed: Boolean): List<HomePage.Section> {
@@ -1131,6 +1143,7 @@ class HomeViewModel @Inject constructor(
         }
 
     private suspend fun publishDefaultFeed(source: HomePage, owner: Long) {
+        val feedCookie = YouTube.cookie
         val preview = source.copy(sections = previewSections(source.sections), continuation = null)
         val displayed = withContext(Dispatchers.Main.immediate) {
             if (owner != pageGeneration || desiredChip != null || selectedChip.value != null) false
@@ -1140,7 +1153,7 @@ class HomeViewModel @Inject constructor(
             }
         }
         if (!displayed) return
-        homeFeedCache.saveHomePage(preview.copy(continuation = source.continuation))
+        isLoading.value = false
         val enriched = try {
             source.copy(sections = songVersionsOf(source.sections))
         } catch (error: CancellationException) {
@@ -1151,12 +1164,14 @@ class HomeViewModel @Inject constructor(
         }
         val published = withContext(Dispatchers.Main.immediate) {
             currentCoroutineContext().ensureActive()
-            if (pageGeneration == owner && homePage.value == preview && desiredChip == null) {
+            if (pageGeneration == owner && homePage.value == preview && desiredChip == null && feedCookie == YouTube.cookie) {
                 homePage.value = enriched
                 true
             } else false
         }
-        if (published) homeFeedCache.saveHomePage(enriched)
+        if (published && feedCookie.isNullOrEmpty() && context.dataStore.get(InnerTubeCookieKey, "").isEmpty()) {
+            homeFeedCache.saveHomePage(enriched.copy(continuation = null))
+        }
     }
 
     fun loadMoreYouTubeItems(continuation: String?) {
@@ -1166,27 +1181,39 @@ class HomeViewModel @Inject constructor(
             context.dataStore.get(OfflineModeKey, false)) return
         val owner = pageGeneration
         val defaultFeed = selectedChip.value == null
+        _pagingFailed.value = false
         _isLoadingMore.value = true
         pagingJob = viewModelScope.launch {
             try {
-                val next = withContext(Dispatchers.IO) { YouTube.home(continuation).getOrNull() } ?: return@launch
-                currentCoroutineContext().ensureActive()
-                if (owner != pageGeneration || homePage.value != page) return@launch
-                val resolved = withContext(Dispatchers.IO) {
-                    songVersionsOf(filteredHomeSections(next.sections, defaultFeed))
+                var token = continuation
+                val visited = linkedSetOf<String>()
+                repeat(4) {
+                    val requested = token ?: return@launch
+                    if (!visited.add(requested)) return@launch
+                    val next = withContext(Dispatchers.IO) { YouTube.home(requested).getOrThrow() }
+                    val filtered = filteredHomeSections(next.sections, defaultFeed)
+                    val resolved = try {
+                        withContext(Dispatchers.IO) { songVersionsOf(filtered) }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        reportException(error)
+                        previewSections(filtered)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (owner != pageGeneration || homePage.value != page) return@launch
+                    token = next.continuation?.takeUnless { it in consumedTokens || it in visited }
+                    if (resolved.isNotEmpty() || token == null || it == 3) {
+                        consumedTokens += visited
+                        homePage.value = next.copy(chips = page.chips, sections = page.sections + resolved, continuation = token)
+                        return@launch
+                    }
                 }
-                currentCoroutineContext().ensureActive()
-                if (owner != pageGeneration || homePage.value != page) return@launch
-                consumedTokens += continuation
-                homePage.value = next.copy(
-                    chips = page.chips,
-                    sections = page.sections + resolved,
-                    continuation = next.continuation?.takeUnless { it in consumedTokens || resolved.isEmpty() },
-                )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 reportException(error)
+                if (owner == pageGeneration) _pagingFailed.value = true
             } finally {
                 if (owner == pageGeneration) _isLoadingMore.value = false
             }
@@ -1213,7 +1240,7 @@ class HomeViewModel @Inject constructor(
         if (selectedChip.value == null && previousHomePage.value == null) previousHomePage.value = homePage.value
         chipJob = viewModelScope.launch {
             try {
-                val next = withContext(Dispatchers.IO) { YouTube.home(params = nextChip.endpoint?.params).getOrNull() } ?: return@launch
+                val next = withContext(Dispatchers.IO) { YouTube.home(params = nextChip.endpoint?.params).getOrThrow() }
                 currentCoroutineContext().ensureActive()
                 if (owner != pageGeneration) return@launch
                 val filtered = filteredHomeSections(next.sections, false)
@@ -1235,6 +1262,9 @@ class HomeViewModel @Inject constructor(
                 throw error
             } catch (error: Exception) {
                 reportException(error)
+                if (owner == pageGeneration) {
+                    android.widget.Toast.makeText(context, R.string.pippo_home_category_failed, android.widget.Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 if (owner == pageGeneration) desiredChip = selectedChip.value
             }
@@ -1255,7 +1285,7 @@ class HomeViewModel @Inject constructor(
     }
 
     @Volatile
-    private var lastLoadAt = 0L
+    @Volatile private var lastLoadAt = 0L
     private val listeningRefresh = Mutex()
 
     /**
@@ -1266,7 +1296,7 @@ class HomeViewModel @Inject constructor(
      */
     fun onListeningBreak() {
         val sinceLoad = SystemClock.elapsedRealtime() - lastLoadAt
-        if (lastLoadAt == 0L || sinceLoad < 60_000L || loadMutex.isLocked || listeningRefresh.isLocked) return
+        if (lastLoadAt == 0L || sinceLoad < 60_000L || loadingHome || listeningRefresh.isLocked) return
         val stale = sinceLoad > 30 * 60_000L
         val tasteMoved = signals.skipsSinceRefresh >= 2 || signals.playsSinceRefresh >= 4
         if (!stale && !tasteMoved) return
@@ -1337,14 +1367,7 @@ class HomeViewModel @Inject constructor(
 
     fun refresh() {
         if (isRefreshing.value) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                isRefreshing.value = true
-                load()
-            } finally {
-                isRefreshing.value = false
-            }
-        }
+        load(manual = true)
 
         viewModelScope.launch(Dispatchers.IO) {
             syncUtils.tryAutoSync()
@@ -1352,6 +1375,7 @@ class HomeViewModel @Inject constructor(
     }
 
     init {
+        startRefreshWorker()
         viewModelScope.launch {
             var first = true
             context.dataStore.data.map {
@@ -1385,7 +1409,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             homeFeedCache.loadHomePage()?.let { cached ->
                 withContext(Dispatchers.Main.immediate) {
-                    if (homePage.value == null && desiredChip == null && selectedChip.value == null) homePage.value = cached
+                    if (homePage.value == null && desiredChip == null && selectedChip.value == null) homePage.value = cached.copy(sections = filteredHomeSections(cached.sections, true), continuation = null)
                 }
             }
             homeFeedCache.loadCommunityPlaylists()?.let { communityPlaylists.value = it }

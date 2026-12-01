@@ -52,7 +52,10 @@ constructor(
 
     private data class LyricsSearchKey(val mediaId: String, val title: String, val artist: String, val duration: Int, val album: String?, val providers: List<String>)
     private val cache = LruCache<LyricsSearchKey, List<LyricsResult>>(MAX_CACHE_SIZE)
-    private val bestCache = LruCache<String, LyricsWithProvider>(MAX_CACHE_SIZE)
+    private val bestCache = LruCache<LyricsSearchKey, LyricsWithProvider>(MAX_CACHE_SIZE)
+    private val manualChoices = LruCache<String, LyricsWithProvider>(MAX_CACHE_SIZE)
+    private val bestLock = Any()
+    private val bestOwners = HashMap<String, Any>()
     private val searchLock = Any()
     private var currentLyricsJob: Job? = null
 
@@ -81,51 +84,70 @@ constructor(
         mediaMetadata: MediaMetadata,
         forceRefresh: Boolean = false,
     ): LyricsWithProvider {
-        if (forceRefresh) {
-            bestCache.remove(mediaMetadata.id)
-        } else {
-            bestCache.get(mediaMetadata.id)?.let { return it }
+        val providers = resolveLyricsProviders().filter { it.isEnabled(context) }
+        val key = LyricsSearchKey(mediaMetadata.id, mediaMetadata.title,
+            mediaMetadata.artists.joinToString { it.name }, mediaMetadata.duration, mediaMetadata.album?.title,
+            providers.map { it.name })
+        val owner = Any()
+        synchronized(bestLock) {
+            if (forceRefresh) {
+                manualChoices.remove(mediaMetadata.id)
+                bestCache.snapshot().keys.filter { it.mediaId == mediaMetadata.id }.forEach(bestCache::remove)
+            } else {
+                manualChoices.get(mediaMetadata.id)?.let { return it }
+                if (mediaMetadata.localUri == null) bestCache.get(key)?.let { return it }
+            }
+            bestOwners[mediaMetadata.id] = owner
         }
+        try {
+            // An imported file's own lyrics, from its tags: they're the file's, and they're there
+            // offline. Read before anything goes online, so offline mode still has them.
+            // Off the caller's thread: the player asks from the main one, and this reads the file.
+            mediaMetadata.localUri?.let { uri ->
+                withContext(Dispatchers.IO) { readEmbeddedLyrics(context, android.net.Uri.parse(uri)) }?.let { lyrics ->
+                    return LyricsWithProvider(lyrics, EmbeddedLyrics.Provider)
+                }
+            }
 
-        // An imported file's own lyrics, from its tags: they're the file's, and they're there
-        // offline. Read before anything goes online, so offline mode still has them.
-        // Off the caller's thread: the player asks from the main one, and this reads the file.
-        mediaMetadata.localUri?.let { uri ->
-            withContext(Dispatchers.IO) { readEmbeddedLyrics(context, android.net.Uri.parse(uri)) }?.let { lyrics ->
-                return LyricsWithProvider(lyrics, EmbeddedLyrics.Provider).also { bestCache.put(mediaMetadata.id, it) }
+            // offline mode counts as no network: lyrics already saved for the song still show
+            val isNetworkAvailable = !com.bhavishyadalal.pippo.utils.OfflineMode.isOn && try {
+                networkConnectivity.isCurrentlyConnected()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportException(error)
+                false
+            }
+
+            if (!isNetworkAvailable) {
+                // not "not found": nothing was asked, and saying so would be saved as the answer
+                return LyricsWithProvider(LYRICS_NOT_FOUND, NoConnectionProvider)
+            }
+
+            // YouTube's auto captions only count when nothing else has lyrics (see [eligible]), so
+            // they're only asked for then: asked every time, they cost every song YouTube requests
+            // whose answer was nearly always thrown away.
+            val (lastResort, regular) = providers.withIndex()
+                .partition { it.value.name == YouTubeCaptionsLyricsProvider.name }
+            var candidates = fetchIndexed(mediaMetadata, regular)
+            // picking parses every candidate's lyrics, so it runs off the main thread the player calls from
+            var best = withContext(Dispatchers.Default) { pickBest(mediaMetadata, candidates, providers.size) }
+            if (best == null && lastResort.isNotEmpty()) {
+                candidates = candidates + fetchIndexed(mediaMetadata, lastResort)
+                best = withContext(Dispatchers.Default) { pickBest(mediaMetadata, candidates, providers.size) }
+            }
+            if (best == null) return LyricsWithProvider(LYRICS_NOT_FOUND, "Unknown")
+            val result = LyricsWithProvider(best.lyrics, best.providerName)
+            currentCoroutineContext().ensureActive()
+            synchronized(bestLock) {
+                if (bestOwners[mediaMetadata.id] === owner && mediaMetadata.localUri == null) bestCache.put(key, result)
+            }
+            return result
+        } finally {
+            synchronized(bestLock) {
+                if (bestOwners[mediaMetadata.id] === owner) bestOwners.remove(mediaMetadata.id)
             }
         }
-
-        // offline mode counts as no network: lyrics already saved for the song still show
-        val isNetworkAvailable = !com.bhavishyadalal.pippo.utils.OfflineMode.isOn && try {
-            networkConnectivity.isCurrentlyConnected()
-        } catch (e: Exception) {
-
-            true
-        }
-
-        if (!isNetworkAvailable) {
-            // not "not found": nothing was asked, and saying so would be saved as the answer
-            return LyricsWithProvider(LYRICS_NOT_FOUND, NoConnectionProvider)
-        }
-
-        val providers = resolveLyricsProviders()
-        // YouTube's auto captions only count when nothing else has lyrics (see [eligible]), so
-        // they're only asked for then: asked every time, they cost every song YouTube requests
-        // whose answer was nearly always thrown away.
-        val (lastResort, regular) = providers.withIndex()
-            .partition { it.value.name == YouTubeCaptionsLyricsProvider.name }
-        var candidates = fetchIndexed(mediaMetadata, regular)
-        // picking parses every candidate's lyrics, so it runs off the main thread the player calls from
-        var best = withContext(Dispatchers.Default) { pickBest(mediaMetadata, candidates, providers.size) }
-        if (best == null && lastResort.isNotEmpty()) {
-            candidates = candidates + fetchIndexed(mediaMetadata, lastResort)
-            best = withContext(Dispatchers.Default) { pickBest(mediaMetadata, candidates, providers.size) }
-        }
-        if (best == null) return LyricsWithProvider(LYRICS_NOT_FOUND, "Unknown")
-        val result = LyricsWithProvider(best.lyrics, best.providerName)
-        bestCache.put(mediaMetadata.id, result)
-        return result
     }
 
     /**
@@ -189,7 +211,7 @@ constructor(
                     mediaMetadata.artists.joinToString { it.name },
                     mediaMetadata.duration,
                     mediaMetadata.album?.title,
-                ).onFailure { reportException(it) }.getOrNull()
+                ).onFailure { if (it is CancellationException) throw it; reportException(it) }.getOrNull()
             }
         } catch (e: CancellationException) {
             throw e
@@ -210,7 +232,10 @@ constructor(
 
     /** Remembers a source the user picked by hand, so the next lookup returns it. */
     fun rememberChoice(mediaId: String, choice: LyricsWithProvider) {
-        bestCache.put(mediaId, choice)
+        synchronized(bestLock) {
+            bestOwners.remove(mediaId)
+            manualChoices.put(mediaId, choice)
+        }
     }
 
     /**
@@ -482,7 +507,7 @@ constructor(
         duration: Int,
         album: String? = null,
         callback: (LyricsResult) -> Unit,
-    ) {
+    ) = coroutineScope {
         val owner = currentCoroutineContext()[Job]
         synchronized(searchLock) {
             if (currentLyricsJob !== owner) currentLyricsJob?.cancel()
@@ -492,13 +517,11 @@ constructor(
             val providers = resolveLyricsProviders().filter { it.isEnabled(context) }
             val cacheKey = LyricsSearchKey(mediaId, songTitle, songArtists, duration, album, providers.map { it.name })
             fun publish(result: LyricsResult) {
-                synchronized(searchLock) {
-                    if (currentLyricsJob === owner && owner?.isActive != false) callback(result)
-                }
+                if (synchronized(searchLock) { currentLyricsJob === owner && owner?.isActive != false }) callback(result)
             }
             cache.get(cacheKey)?.let { results ->
                 results.forEach(::publish)
-                return
+                return@coroutineScope
             }
             val connected = try {
                 networkConnectivity.isCurrentlyConnected()
@@ -506,9 +529,9 @@ constructor(
                 throw cancelled
             } catch (error: Exception) {
                 reportException(error)
-                true
+                false
             }
-            if (com.bhavishyadalal.pippo.utils.OfflineMode.isOn || !connected) return
+            if (com.bhavishyadalal.pippo.utils.OfflineMode.isOn || !connected) return@coroutineScope
 
             val allResult = mutableListOf<LyricsResult>()
             var complete = true
@@ -524,15 +547,13 @@ constructor(
                     val finished = withTimeoutOrNull(minOf(ProviderTimeoutMs, remaining)) {
                         val providerJob = currentCoroutineContext()[Job]
                         provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
-                            synchronized(searchLock) {
+                            val result = synchronized(searchLock) {
                                 if (currentLyricsJob === owner && owner?.isActive != false && providerJob?.isActive == true &&
+                                    !com.bhavishyadalal.pippo.utils.OfflineMode.isOn &&
                                     android.os.SystemClock.elapsedRealtime() - startedAt < SearchTimeoutMs
-                                ) {
-                                    val result = LyricsResult(provider.name, lyrics)
-                                    allResult += result
-                                    callback(result)
-                                }
+                                ) LyricsResult(provider.name, lyrics).also { allResult += it } else null
                             }
+                            if (result != null) publish(result)
                         }
                         true
                     }

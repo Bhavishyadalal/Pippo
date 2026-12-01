@@ -661,6 +661,7 @@ fun HomeScreen(
         }
     }
     val homePage by viewModel.homePage.collectAsStateWithLifecycle()
+    val pagingFailed by viewModel.pagingFailed.collectAsStateWithLifecycle()
     val dailyDiscover by viewModel.dailyDiscover.collectAsStateWithLifecycle()
     val similarRecommendations by viewModel.similarRecommendations.collectAsStateWithLifecycle()
     val communityPlaylists by viewModel.communityPlaylists.collectAsStateWithLifecycle()
@@ -1706,6 +1707,13 @@ fun HomeScreen(
                         HomeArtworkFooter(artworkRotation, bottomChrome)
                     }
                 } else {
+                    if (pagingFailed) {
+                        item(key = "home_page_retry") {
+                            androidx.compose.material3.TextButton(
+                                onClick = { viewModel.loadMoreYouTubeItems(homePage?.continuation) },
+                            ) { Text(stringResource(R.string.pippo_home_page_retry)) }
+                        }
+                    }
                     item(key = "bottom_spacer", contentType = "spacer") {
                         Spacer(modifier = Modifier.height(30.dp))
                     }
