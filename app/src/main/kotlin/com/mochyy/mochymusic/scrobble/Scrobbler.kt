@@ -51,6 +51,10 @@ class Scrobbler @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = ScrobbleQueue(File(context.filesDir, "scrobble_queue.json"), scope)
     private val sending = Mutex()
+    // Lock order: sending -> accountChanges -> queue. Account paths never acquire
+    // sending, and accountChanges is not held during a network request.
+    private val accountChanges = Mutex()
+    private val loginOwners = HashMap<ScrobbleSite, Any>()
 
     /** Plays still waiting to be sent, for the settings page. */
     val pending: StateFlow<Int> get() = queue.size
@@ -75,6 +79,8 @@ class Scrobbler @Inject constructor(
             if (context.dataStore.data.first()[LastFMUseNowPlaying] == false) return@launch
             for ((site, session) in sites(includePaused = false)) {
                 try {
+                    if (OfflineMode.isOn) return@launch
+                    if (context.dataStore.data.first()[site.sessionKey] != session) continue
                     site.api.updateNowPlaying(session, track)
                 } catch (e: CancellationException) {
                     throw e
@@ -90,11 +96,20 @@ class Scrobbler @Inject constructor(
     /** A play that counted, which started at [startedAt] (seconds since 1970). */
     fun scrobble(track: ScrobbleTrack, startedAt: Long) {
         scope.launch {
-            val owners = sites(includePaused = false).associate { (site, session) -> site to queueOwner(session) }
-            if (owners.isEmpty()) return@launch
             try {
-                queue.add(PendingScrobble(track, startedAt, owners.keys, owners))
-                send()
+                val queued = accountChanges.withLock {
+                    val prefs = context.dataStore.data.first()
+                    val owners = ScrobbleSite.entries.mapNotNull { site ->
+                        val session = prefs[site.sessionKey]?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        if (prefs[site.enabledKey] == false) return@mapNotNull null
+                        site to ownerFor(site, prefs[site.usernameKey], session)
+                    }.toMap()
+                    if (owners.isEmpty()) false else {
+                        queue.add(PendingScrobble(track, startedAt, owners.keys, owners))
+                        true
+                    }
+                }
+                if (queued) send()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -111,6 +126,7 @@ class Scrobbler @Inject constructor(
             for ((site, session) in sites(includePaused = false)) {
                 try {
                     if (OfflineMode.isOn) return@launch
+                    if (context.dataStore.data.first()[site.sessionKey] != session) continue
                     site.api.love(session, artist, track, love)
                 } catch (e: CancellationException) {
                     throw e
@@ -136,7 +152,13 @@ class Scrobbler @Inject constructor(
             while (true) {
                 if (OfflineMode.isOn) return@withLock false
                 val batch = try {
-                    queue.nextFor(site, queueOwner(session), Audioscrobbler.MAX_BATCH)
+                    accountChanges.withLock batchLock@{
+                        val prefs = context.dataStore.data.first()
+                        if (prefs[site.sessionKey] != session) return@batchLock emptyList<PendingScrobble>()
+                        val owner = ownerFor(site, prefs[site.usernameKey], session)
+                        queue.rebind(site, queueOwner(session), owner)
+                        queue.nextFor(site, owner, Audioscrobbler.MAX_BATCH)
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -146,6 +168,7 @@ class Scrobbler @Inject constructor(
                 }
                 if (batch.isEmpty()) break
                 try {
+                    if (OfflineMode.isOn) return@withLock false
                     if (context.dataStore.data.first()[site.sessionKey] != session) break
                     site.api.scrobble(session, batch.map { it.track to it.startedAt })
                     queue.markSent(site, batch)
@@ -183,34 +206,86 @@ class Scrobbler @Inject constructor(
 
     /** signs in from mochy's own form and keeps only the session key, the password is never stored; gives back the account's name */
     suspend fun signIn(site: ScrobbleSite, username: String, password: String): String {
-        val session = site.api.getMobileSession(username.trim(), password)
-        sending.withLock {
-            val previous = context.dataStore.data.first()
-            if (!previous[site.usernameKey].equals(session.name, ignoreCase = true)) queue.forget(site)
-            context.dataStore.edit {
-                it[site.sessionKey] = session.key
-                it[site.usernameKey] = session.name
-                it[site.enabledKey] = true
+        val owner = Any()
+        accountChanges.withLock { loginOwners[site] = owner }
+        try {
+            val session = site.api.getMobileSession(username.trim(), password)
+            accountChanges.withLock {
+                if (loginOwners[site] !== owner) throw CancellationException("Sign-in superseded")
+                val previous = context.dataStore.data.first()
+                val previousName = previous[site.usernameKey]
+                val previousSession = previous[site.sessionKey]
+                if (!previousName.isNullOrBlank() && !previousSession.isNullOrBlank()) {
+                    queue.rebind(site, queueOwner(previousSession), ownerFor(site, previousName, previousSession))
+                }
+                // Histories belonging to different accounts remain isolated.
+                context.dataStore.edit {
+                    it[site.sessionKey] = session.key
+                    it[site.usernameKey] = session.name
+                    it[site.enabledKey] = true
+                }
+            }
+            scope.launch {
+                try {
+                    send()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Timber.tag(LOG_TAG).w(error, "Could not resume scrobbling after sign-in")
+                    sendLater()
+                }
+            }
+            return session.name
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                accountChanges.withLock {
+                    if (loginOwners[site] === owner) loginOwners.remove(site)
+                }
             }
         }
-        return session.name
     }
 
     suspend fun signOut(site: ScrobbleSite) {
+        accountChanges.withLock {
+            loginOwners.remove(site)
+            clearAccount(site)
+            queue.forget(site)
+        }
+    }
+
+    private suspend fun clearAccount(site: ScrobbleSite) {
         context.dataStore.editRemovingSecrets(site.sessionKey) {
             it.remove(site.sessionKey)
             it.remove(site.usernameKey)
             it.remove(site.enabledKey)
         }
-        queue.forget(site)
     }
 
-    /** The service took back Mochy's access, so the account is forgotten here too. */
+    /** Remote authentication failures may only clear the session which actually failed. */
     private suspend fun signedOut(site: ScrobbleSite, expectedSession: String) {
-        if (context.dataStore.data.first()[site.sessionKey] != expectedSession) return
-        signOut(site)
-        val message = context.getString(R.string.scrobble_signed_out, site.label)
-        Handler(Looper.getMainLooper()).post { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+        val cleared = try {
+            accountChanges.withLock {
+                val prefs = context.dataStore.data.first()
+                if (prefs[site.sessionKey] != expectedSession) return@withLock false
+                val name = prefs[site.usernameKey]
+                if (!name.isNullOrBlank()) {
+                    // Preserve this account's plays for reauthentication; persist before clearing.
+                    queue.rebind(site, queueOwner(expectedSession), ownerFor(site, name, expectedSession))
+                }
+                clearAccount(site)
+                true
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Timber.tag(LOG_TAG).w(error, "Could not safely retire scrobble credentials")
+            sendLater()
+            false
+        }
+        if (cleared) {
+            val message = context.getString(R.string.scrobble_signed_out, site.label)
+            Handler(Looper.getMainLooper()).post { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+        }
     }
 
     /** Signed-in services and their session keys; paused ones only with [includePaused]. */
@@ -232,6 +307,10 @@ class Scrobbler @Inject constructor(
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
     }
+
+    private fun ownerFor(site: ScrobbleSite, username: String?, session: String): String =
+        if (username.isNullOrBlank()) queueOwner(session)
+        else queueOwner("pippo-account-v1:" + site.name + ":" + username.trim().lowercase(java.util.Locale.ROOT))
 
     private fun queueOwner(session: String): String = android.util.Base64.encodeToString(
         java.security.MessageDigest.getInstance("SHA-256").digest(session.encodeToByteArray()),
