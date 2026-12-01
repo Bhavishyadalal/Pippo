@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -147,8 +150,14 @@ fun AudioLabPage(
             }.map { it.measure(constraints) }
 
             val body = subcompose("body") {
-                // its own layer: scrolling repaints the sheet, not the backdrop and title behind it
-                Box(Modifier.fillMaxSize().graphicsLayer()) {
+                val reorderViewport = remember(scroll) { com.bhavishyadalal.pippo.ui.component.ReorderViewport(scroll) }
+                val bottom = with(LocalDensity.current) { bottomInset.toPx() }
+                val top = with(LocalDensity.current) { (statusTop + BackSize + 14.dp).toPx() }
+                Box(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInRoot()
+                    reorderViewport.top = bounds.top + top
+                    reorderViewport.bottom = (bounds.bottom - bottom).coerceAtLeast(reorderViewport.top)
+                }) {
                     Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
                         Spacer(Modifier.height(headerDp))
                         Column(
@@ -166,8 +175,11 @@ fun AudioLabPage(
                                     .fillMaxWidth()
                                     .padding(horizontal = SideMargin)
                                     .padding(top = 30.dp, bottom = bottomInset + 32.dp),
-                                content = content,
-                            )
+                            ) {
+                                CompositionLocalProvider(
+                                    com.bhavishyadalal.pippo.ui.component.LocalReorderViewport provides reorderViewport,
+                                ) { content() }
+                            }
                         }
                     }
                     TopScrim(scroll, headerHeight, statusTop)
@@ -199,11 +211,11 @@ private fun LabBackdrop(scroll: ScrollState, headerHeight: Int, content: @Compos
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = TransformOrigin(0.5f, 0f)
-                alpha = 1f - 0.4f * covered
+                alpha = if (scroll.value >= headerHeight + 64.dp.toPx()) 0f else 1f - 0.4f * covered
                 shape = RoundedCornerShape((30f * covered).dp)
                 clip = covered > 0f
                 // DECAL is android 12's, named outside this check it fails to load on older phones
-                renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                renderEffect = if (alpha > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     BlurEffectCache.element(18.dp.toPx() * covered, android.graphics.Shader.TileMode.DECAL)
                 } else {
                     null

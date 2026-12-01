@@ -26,11 +26,6 @@ import com.mochyy.mochymusic.module.SourceModule
 import com.mochyy.mochymusic.module.StreamDrm
 import com.mochyy.mochymusic.module.TrackQuery
 import com.bhavishyadalal.pippo.constants.DownloadQuality
-import com.bhavishyadalal.pippo.constants.DownloadQualityKey
-import com.bhavishyadalal.pippo.extensions.toEnum
-import com.bhavishyadalal.pippo.utils.dataStore
-import com.bhavishyadalal.pippo.utils.PreferencesCache
-import com.bhavishyadalal.pippo.utils.retryPreferenceReads
 import com.bhavishyadalal.pippo.modules.CatalogModule
 import com.bhavishyadalal.pippo.modules.ModuleCatalog
 import com.bhavishyadalal.pippo.modules.ModuleRegistry
@@ -47,9 +42,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,15 +67,22 @@ class ModulesViewModel @Inject constructor(
     /** the order downloads are looked for in, apart from the one songs play in */
     val downloadOrder = modules.downloadOrder
 
-    fun setVisibleDownloadOrder(ids: List<String>) = modules.setVisibleDownloadOrder(ids)
-
-    val downloadQuality = context.dataStore.data.retryPreferenceReads()
-        .map { it[DownloadQualityKey].toEnum(DownloadQuality.HIGH) }
-        .stateIn<DownloadQuality?>(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    fun setDownloadQuality(quality: DownloadQuality) {
-        PreferencesCache.set(context.dataStore, DownloadQualityKey, quality.name, context)
+    fun setVisibleDownloadOrder(ids: List<String>, onResult: (Boolean) -> Unit) {
+        val app = context.applicationContext as com.bhavishyadalal.pippo.App
+        app.applicationScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val saved = kotlinx.coroutines.withContext(downloadOrderWriter) { modules.commitVisibleDownloadOrder(ids) }
+            onResult(saved)
+            if (!saved) android.widget.Toast.makeText(app, com.bhavishyadalal.pippo.R.string.pippo_settings_save_failed,
+                android.widget.Toast.LENGTH_LONG).show()
+        }
     }
+
+
+
+    val downloadQuality = com.bhavishyadalal.pippo.playback.DownloadQualitySettings.observe(context)
+
+    fun setDownloadQuality(quality: DownloadQuality) =
+        com.bhavishyadalal.pippo.playback.DownloadQualitySettings.select(context, quality)
 
     /** YouTube Music's switch; it's not a module, so it isn't in [entries] */
     val youTubeEnabled = modules.youTubeEnabled
@@ -122,9 +121,16 @@ class ModulesViewModel @Inject constructor(
     val checkingUpdate: StateFlow<String?> = _checkingUpdate.asStateFlow()
 
     init {
-        modules.refresh()
-        // a quiet look for newer copies each time the modules open; each source is only really asked a few times a day
-        viewModelScope.launch { runCatching { registry.checkUpdates(force = false) } }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                modules.refresh()
+                registry.checkUpdates(force = false)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "Module metadata refresh failed")
+            }
+        }
     }
 
     /** asks one module's github project or link for a newer copy right now */
@@ -557,6 +563,8 @@ class ModulesViewModel @Inject constructor(
     }
 
     private companion object {
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        val downloadOrderWriter = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
         const val AppleApi = "https://amp-api.music.apple.com/"
         const val StepLyrics = "Lyrics"
         const val StepInfo = "Song info"

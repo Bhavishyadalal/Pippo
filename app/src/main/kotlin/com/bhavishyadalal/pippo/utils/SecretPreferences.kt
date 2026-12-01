@@ -57,12 +57,15 @@ class SecretPreferences(
         initialized = true
     }
 
+    private var lastMirrored: Preferences? = null
+
     private suspend fun refreshBackup(stored: Preferences) {
+        val sanitized = androidx.datastore.preferences.core.mutablePreferencesOf()
+        copyOrdinarySettings(stored, sanitized)
+        if (lastMirrored == sanitized) return
         try {
-            ordinaryBackup.edit { backup ->
-                backup.clear()
-                copyOrdinarySettings(stored, backup)
-            }
+            ordinaryBackup.updateData { sanitized.toPreferences() }
+            lastMirrored = sanitized
         } catch (_: IOException) {
             android.util.Log.w("PippoSettings", "Could not refresh the ordinary settings backup")
         }
@@ -83,16 +86,31 @@ class SecretPreferences(
         emitAll(decodedSettings())
     }
 
+    private data class Decoded(val raw: Preferences, val value: Preferences, val retryAt: Long)
+    private var lastDecoded: Decoded? = null
+
+    @Synchronized
+    private fun decodeSnapshot(raw: Preferences): Preferences {
+        val now = android.os.SystemClock.elapsedRealtime()
+        lastDecoded?.let { if (it.raw == raw && now < it.retryAt) return it.value }
+        val value = unseal(raw)
+        val hasOpaqueValues = SecretKeys.any { key ->
+            raw[key]?.let(SecretVault::isSealed) == true && value[key] == null
+        }
+        lastDecoded = Decoded(raw, value, now + if (hasOpaqueValues) 30_000L else 60_000L)
+        return value
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun decodedSettings() = raw.data.transformLatest { stored ->
-        var decoded = unseal(stored)
+        var decoded = decodeSnapshot(stored)
         emit(decoded)
         repeat(3) {
             if (SecretKeys.none { key -> stored[key]?.let(SecretVault::isSealed) == true && decoded[key] == null }) {
                 return@transformLatest
             }
             delay(30_000L)
-            val recovered = unseal(stored)
+            val recovered = decodeSnapshot(stored)
             if (recovered != decoded) emit(recovered)
             decoded = recovered
         }
@@ -107,14 +125,14 @@ class SecretPreferences(
     ): Preferences = writes.withLock {
         ensureInitialized()
         val stored = raw.updateData { stored ->
-            val before = unseal(stored)
+            val before = decodeSnapshot(stored)
             val after = transform(before.toMutablePreferences())
             seal(after, stored, before, removals).toMutablePreferences().also {
                 it[BackupInitialized] = true
             }
         }
         refreshBackup(stored)
-        unseal(stored)
+        decodeSnapshot(stored)
     }
 
     // secrets written before the vault existed are still plain on disk; one pass at start-up seals them

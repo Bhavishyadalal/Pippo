@@ -2,6 +2,8 @@ package com.bhavishyadalal.pippo.ui.player
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,9 +35,9 @@ internal fun AdaptiveArtwork(
     val context = LocalContext.current
     val allowNetwork = LocalArtworkNetworkAllowed.current
     val offline by OfflineMode.changes.collectAsState()
-    var frame by remember(context, url) { mutableStateOf<ArtworkFrame?>(null) }
+    var frame by remember(context, url, allowNetwork) { mutableStateOf<ArtworkFrame?>(null) }
     LaunchedEffect(context, url, large, allowNetwork, offline) {
-        if (url == null) return@LaunchedEffect
+        if (url == null || !allowNetwork) return@LaunchedEffect
         ArtworkLoader.display(context, url, large, allowNetwork) { image ->
             val previous = frame
             val pixels = maxOf(image.width, image.height)
@@ -52,9 +54,16 @@ internal fun AdaptiveArtwork(
             frame = ArtworkFrame(next, painter, pixels)
         }
     }
+    LaunchedEffect(frame) {
+        val current = frame ?: return@LaunchedEffect
+        if (current.still !== current.painter) {
+            kotlinx.coroutines.delay(maxOf(initialFadeMs, UpgradeFadeMs).toLong())
+            if (frame === current) frame = current.copy(painter = current.still)
+        }
+    }
     val painter = frame?.painter
     if (painter == null) {
-        Spacer(modifier)
+        Spacer(modifier.background(Color(0xFF19191B)))
     } else {
         Image(painter, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
     }

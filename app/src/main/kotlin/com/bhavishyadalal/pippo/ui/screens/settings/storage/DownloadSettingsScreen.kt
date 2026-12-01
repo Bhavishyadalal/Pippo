@@ -24,8 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import com.bhavishyadalal.pippo.ui.screens.audiolab.qualityChoiceInput
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -303,13 +303,7 @@ private fun DownloadQualityChoices(quality: DownloadQuality?, onPick: (DownloadQ
                                 .clip(shape)
                                 .background(fill)
                                 .border(1.dp, if (selected) Color.White.copy(alpha = 0.28f) else LabColors.StageLine, shape)
-                                .selectable(
-                                    selected = selected,
-                                    enabled = quality != null,
-                                    interactionSource = press,
-                                    indication = RemoteFocus,
-                                    role = Role.RadioButton,
-                                ) { onPick(option) }
+                                .qualityChoiceInput(selected, quality != null, press) { onPick(option) }
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {

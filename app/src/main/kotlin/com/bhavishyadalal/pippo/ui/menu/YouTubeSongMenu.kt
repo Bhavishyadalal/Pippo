@@ -2,6 +2,7 @@
 
 package com.bhavishyadalal.pippo.ui.menu
 
+import com.bhavishyadalal.pippo.playback.enqueueSongDownload
 import com.bhavishyadalal.pippo.ui.component.SheetActionCard
 import com.bhavishyadalal.pippo.ui.component.SheetActionCardRow
 import com.bhavishyadalal.pippo.ui.component.SheetDownloadCard
@@ -50,8 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
@@ -236,17 +235,7 @@ fun YouTubeSongMenu(
                         database.transaction {
                             insert(song.toMediaMetadata())
                         }
-                        val downloadRequest = DownloadRequest
-                            .Builder(song.id, song.id.toUri())
-                            .setCustomCacheKey(song.id)
-                            .setData(song.title.toByteArray())
-                            .build()
-                        DownloadService.sendAddDownload(
-                            context,
-                            ExoDownloadService::class.java,
-                            downloadRequest,
-                            false,
-                        )
+                        enqueueSongDownload(context, song.id, song.title)
                     },
                     onRemove = {
                         DownloadService.sendRemoveDownload(

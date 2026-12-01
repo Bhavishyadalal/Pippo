@@ -2,7 +2,7 @@
 
 package com.bhavishyadalal.pippo.ui.menu
 
-import com.bhavishyadalal.pippo.playback.newSongDownload
+import com.bhavishyadalal.pippo.playback.enqueueSongDownloads
 import com.bhavishyadalal.pippo.ui.component.SheetHeaderGap
 import com.bhavishyadalal.pippo.ui.component.SheetHeaderButton
 import com.bhavishyadalal.pippo.ui.component.SheetHeader
@@ -51,7 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import coil3.compose.AsyncImage
@@ -577,16 +576,7 @@ fun YouTubePlaylistMenu(
                                             )
                                         },
                                         onClick = {
-                                            songs.forEach { song ->
-                                                val downloadRequest =
-                                                    newSongDownload(context, song.id, song.title)
-                                                DownloadService.sendAddDownload(
-                                                    context,
-                                                    ExoDownloadService::class.java,
-                                                    downloadRequest,
-                                                    false
-                                                )
-                                            }
+                                            enqueueSongDownloads(context, songs.map { song -> song.id to song.title })
                                         }
                                     )
                                 }

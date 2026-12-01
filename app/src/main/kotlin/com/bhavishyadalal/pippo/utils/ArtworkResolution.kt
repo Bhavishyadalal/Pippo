@@ -14,6 +14,7 @@ internal object ArtworkResolution {
     fun atSize(url: String, pixels: Int): String {
         val uri = runCatching { URI(url) }.getOrNull() ?: return url
         if (uri.scheme !in setOf("http", "https") || uri.rawUserInfo != null) return url
+        if (uri.rawQuery != null || uri.rawFragment != null) return url
         if (uri.host == "i.ytimg.com") {
             val name = when {
                 pixels >= Preferred -> "maxresdefault.jpg"
@@ -22,8 +23,7 @@ internal object ArtworkResolution {
             }
             return YouTubeThumbnail.replace(url) { "${it.groupValues[1]}$name" }
         }
-        // Leave signed and third-party URLs intact. The decoder still limits the decoded size.
-        if (uri.rawQuery != null || uri.rawFragment != null) return url
+        // Third-party URLs stay intact; only their decoded size is bounded.
         val host = uri.host ?: return url
         val googlePhoto = GooglePhotoHost.matches(host)
         if (!googlePhoto && host != "yt3.ggpht.com") return url

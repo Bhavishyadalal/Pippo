@@ -17,7 +17,6 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.bhavishyadalal.pippo.extensions.toEnum
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -26,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.retryWhen
 import java.io.IOException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlin.properties.ReadOnlyProperty
 
@@ -65,7 +65,7 @@ object PreferencesCache {
 
     fun start(context: Context, scope: CoroutineScope) {
         val store = context.applicationContext.dataStore
-        scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+        scope.launch(Dispatchers.IO) {
             store.data.retryPreferenceReads().collect { prefs ->
                 plain = prefs
                 warm = true
@@ -73,6 +73,8 @@ object PreferencesCache {
             }
         }
     }
+
+    internal fun loaded(): Preferences? = if (warm) plain else null
 
     fun current(store: DataStore<Preferences>): Preferences {
         if (warm) return plain
@@ -88,9 +90,21 @@ object PreferencesCache {
         return prefs
     }
 
-    fun <T> set(store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context? = null) {
+    internal suspend fun committedAfterWrites(store: DataStore<Preferences>): Preferences {
+        val result = CompletableDeferred<Preferences>()
+        if (!writer.submit(null, write = { result.complete(store.data.first()) }, failed = { result.completeExceptionally(it) })) {
+            throw IOException("Settings writer is busy")
+        }
+        return result.await()
+    }
+
+    fun <T> set(
+        store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context? = null,
+        onCommitted: (() -> Unit)? = null, onFailure: (() -> Unit)? = null,
+    ) {
         val app = context?.applicationContext
         val failed: (Exception) -> Unit = { error ->
+            onFailure?.invoke()
             android.util.Log.w("PippoSettings", "Settings write failed (${error.javaClass.simpleName})")
             if (app != null) writeScope.launch(Dispatchers.Main) {
                 android.widget.Toast.makeText(
@@ -100,7 +114,10 @@ object PreferencesCache {
         }
         // Continuous float controls replace only consecutive writes to the same setting.
         val replaceKey = if (value is Float) store to key else null
-        if (!writer.submit(replaceKey, write = { store.edit { it[key] = value } }, failed = failed)) {
+        if (!writer.submit(replaceKey, write = {
+            store.edit { it[key] = value }
+            onCommitted?.invoke()
+        }, failed = failed)) {
             failed(IllegalStateException("Settings write unavailable"))
         }
     }
@@ -134,7 +151,6 @@ fun <T> rememberPreference(
     val appContext = LocalContext.current.applicationContext
     val store = appContext.dataStore
 
-    PreferencesCache.current(store)
 
     val valueState = remember(key, defaultValue) {
         derivedStateOf { PreferencesCache.snapshot.value[key] ?: defaultValue }
@@ -160,7 +176,6 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
 ): MutableState<T> {
     val appContext = LocalContext.current.applicationContext
     val store = appContext.dataStore
-    PreferencesCache.current(store)
 
     val valueState = remember(key, defaultValue) {
         derivedStateOf { PreferencesCache.snapshot.value[key].toEnum(defaultValue) }

@@ -6,7 +6,7 @@
 
 package com.bhavishyadalal.pippo.ui.player.studio
 
-import com.bhavishyadalal.pippo.playback.newSongDownload
+import com.bhavishyadalal.pippo.playback.enqueueSongDownload
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -16,7 +16,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import com.bhavishyadalal.pippo.LocalDatabase
@@ -84,9 +83,9 @@ class PlayerMenuExtras internal constructor(
         }
         // the song has to be in the database for its download to be listed and played from there
         database.transaction { insert(song) }
-        val request = newSongDownload(context, song.id, song.title)
-        DownloadService.sendAddDownload(context, ExoDownloadService::class.java, request, false)
-        toast(context.getString(R.string.ps_extras_downloading, song.title))
+        enqueueSongDownload(context, song.id, song.title) {
+            toast(context.getString(R.string.ps_extras_downloading, song.title))
+        }
     }
 
     private fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()

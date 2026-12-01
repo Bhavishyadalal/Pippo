@@ -77,6 +77,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -159,7 +161,8 @@ constructor(
                     if (isAvailableOffline(download)) add(id)
                 }
             }
-        }.flowOn(Dispatchers.IO)
+        }.flowOn(Dispatchers.IO).distinctUntilChanged()
+            .shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0), replay = 1)
 
     private class NoLosslessDownload : java.io.IOException("No downloadable FLAC or ALAC stream")
     private class SelectedDownloadUnavailable(val providerId: String, val quality: DownloadQuality) :
@@ -714,7 +717,7 @@ constructor(
         val song = database.song(songId).first() ?: return
         // an imported file has no youtube id to download from
         if (song.song.isLocal) return
-        val request = newSongDownload(context, songId, song.song.title)
+        val request = newSongDownload(context, songId, song.song.title) ?: return
         kotlinx.coroutines.withContext(Dispatchers.Main) {
             val latest = downloads.value[songId]
             if (OfflineMode.isOn || (latest != null && latest.state != Download.STATE_FAILED) ||
@@ -800,7 +803,7 @@ constructor(
                     if (!canSubmit) continue
                     if (known?.state == Download.STATE_FAILED) forgetStream(song.id)
                     failedProviders.remove(song.id)
-                    val request = known?.request ?: newSongDownload(context, song.id, song.song.title)
+                    val request = known?.request ?: newSongDownload(context, song.id, song.song.title) ?: continue
                     kotlinx.coroutines.withContext(Dispatchers.Main) submit@{
                         if (OfflineMode.isOn || downloads.value[song.id] !== known ||
                             !pendingDownloadRequests.add(song.id)
