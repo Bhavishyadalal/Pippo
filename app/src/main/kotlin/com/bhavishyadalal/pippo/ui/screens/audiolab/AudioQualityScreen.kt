@@ -11,7 +11,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
 import com.bhavishyadalal.pippo.ui.component.RoundedHighlight
@@ -61,6 +60,7 @@ import com.bhavishyadalal.pippo.constants.AudioQualityKey
 import com.bhavishyadalal.pippo.constants.DownloadQuality
 import com.bhavishyadalal.pippo.constants.DownloadProviderKey
 import com.bhavishyadalal.pippo.eq.audio.AudioTap
+import com.bhavishyadalal.pippo.ui.screens.settings.storage.DownloadQualityChoices
 import com.bhavishyadalal.pippo.ui.theme.InterFontFamily
 import com.bhavishyadalal.pippo.utils.rememberEnumPreference
 import com.bhavishyadalal.pippo.utils.rememberPreference
@@ -217,7 +217,9 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
 
         Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.aq_section_download))
-        DownloadQualityGroup(downloadQuality, modules::setDownloadQuality)
+        LabGroup {
+            DownloadQualityChoices(downloadQuality, modules::setDownloadQuality, allowGrid = false)
+        }
         Footnote(stringResource(R.string.download_settings_quality_note))
         LabTextAction(stringResource(R.string.download_settings_title), R.drawable.download) {
             navController.navigate(com.bhavishyadalal.pippo.ui.screens.settings.storage.DownloadSettingsRoute)
@@ -257,28 +259,9 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
             },
             onReorder = {},
             onCommit = modules::setVisibleDownloadOrder,
-            dragFromHandle = true,
+            showMoveMenuOnTap = true,
         )
         Footnote(stringResource(R.string.quality_download_order_footnote))
-    }
-}
-
-@Composable
-internal fun DownloadQualityGroup(
-    quality: DownloadQuality?,
-    onQuality: (DownloadQuality) -> Unit,
-) {
-    LabGroup(Modifier.selectableGroup()) {
-        DownloadQuality.entries.forEach { option ->
-            QualityRow(
-                stringResource(option.downloadTitleRes),
-                stringResource(option.downloadDetailRes),
-                selected = quality == option,
-                enabled = true,
-            ) {
-                onQuality(option)
-            }
-        }
     }
 }
 

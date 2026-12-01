@@ -5,8 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,8 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
@@ -43,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.bhavishyadalal.pippo.R
 import kotlin.math.roundToInt
-import kotlin.math.abs
 import kotlin.math.sign
 import kotlinx.coroutines.delay
 
@@ -70,7 +67,7 @@ internal fun ReorderableRows(
     rowGap: Dp,
     name: (String) -> String,
     onReorder: (List<String>) -> Unit,
-    dragFromHandle: Boolean = false,
+    showMoveMenuOnTap: Boolean = false,
     onCommit: ((List<String>, (Boolean) -> Unit) -> Unit)? = null,
     row: @Composable (id: String, index: Int, lifted: Boolean, modifier: Modifier, handle: @Composable () -> Unit) -> Unit,
 ) {
@@ -85,7 +82,7 @@ internal fun ReorderableRows(
     val viewport = LocalReorderViewport.current
     val edge = with(LocalDensity.current) { 56.dp.toPx() }
     val maxStep = with(LocalDensity.current) { 12.dp.toPx() }
-    var fingerY by remember { mutableFloatStateOf(0f) }
+    var fingerY by remember { mutableFloatStateOf(Float.NaN) }
     fun movePreview(dy: Float) {
         val id = dragging ?: return
         val list = preview ?: return
@@ -99,8 +96,8 @@ internal fun ReorderableRows(
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
-    LaunchedEffect(dragging, viewport, edge, maxStep, dragFromHandle) {
-        if (dragging == null || viewport == null || !dragFromHandle) return@LaunchedEffect
+    LaunchedEffect(dragging, viewport, edge, maxStep, showMoveMenuOnTap) {
+        if (dragging == null || viewport == null || !showMoveMenuOnTap) return@LaunchedEffect
         var previousFrame = 0L
         var fraction = 0f
         while (true) {
@@ -108,6 +105,7 @@ internal fun ReorderableRows(
             val frameScale = if (previousFrame == 0L) 1f else ((now - previousFrame) / 16_666_667f).coerceIn(0f, 2f)
             previousFrame = now
             val direction = when {
+                !fingerY.isFinite() || viewport.bottom <= viewport.top -> 0f
                 fingerY < viewport.top + edge -> -((viewport.top + edge - fingerY) / edge).coerceIn(0f, 1f)
                 fingerY > viewport.bottom - edge -> ((fingerY - viewport.bottom + edge) / edge).coerceIn(0f, 1f)
                 else -> 0f
@@ -206,7 +204,7 @@ internal fun ReorderableRows(
                 row(id, index, lifted, modifier) {
                     if (rows.size > 1) {
                         val savedIndex = order.indexOf(id)
-                        val actions = if (dragFromHandle) {
+                        val actions = if (showMoveMenuOnTap) {
                             val up = stringResource(R.string.pippo_download_move_up)
                             val down = stringResource(R.string.pippo_download_move_down)
                             buildList {
@@ -224,9 +222,12 @@ internal fun ReorderableRows(
                         RowReorderHandle(
                             name = name(id),
                             actions = actions,
+                            onTap = if (actions.isNotEmpty()) {
+                                { if (dragging == null && saveToken == null) showMoveMenu = true }
+                            } else null,
                             menuOpen = showMoveMenu,
                             onDismissMenu = { showMoveMenu = false },
-                            drag = Modifier.onGloballyPositioned { coordinates = it }.pointerInput(id, dragFromHandle) {
+                            drag = Modifier.onGloballyPositioned { coordinates = it }.pointerInput(id, showMoveMenuOnTap) {
                                 fun start() {
                                     if (dragging != null || saveToken != null) return
                                     val start = latestOrder.indexOf(id)
@@ -238,11 +239,10 @@ internal fun ReorderableRows(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
 
-                                fun drag(change: PointerInputChange, dy: Float) {
-                                    if (dragging != id) return
-                                    change.consume()
-                                    fingerY += dy
-                                    movePreview(dy)
+                                fun trackFinger(position: Offset) {
+                                    if (showMoveMenuOnTap) {
+                                        fingerY = coordinates?.takeIf { it.isAttached }?.localToRoot(position)?.y ?: Float.NaN
+                                    }
                                 }
 
                                 fun finish(commitDrop: Boolean) {
@@ -265,62 +265,21 @@ internal fun ReorderableRows(
                                     }
                                 }
 
-                                if (dragFromHandle) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        if (dragging != null || saveToken != null) return@awaitEachGesture
-                                        val handle = coordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
-                                        val downRoot = handle.localToRoot(down.position)
-                                        var previousRoot = downRoot
-                                        var moved = false
-                                        // Only the 48dp handle claims a pointer from down; the rest
-                                        // of the provider row and the page remain normal scroll/tap targets.
-                                        down.consume()
-                                        try {
-                                            while (true) {
-                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (event.changes.any { it.id != down.id && it.pressed }) break
-                                                change.consume()
-                                                if (!change.pressed) {
-                                                    if (dragging == id) finish(commitDrop = true)
-                                                    else if (!moved && saveToken == null) showMoveMenu = true
-                                                    break
-                                                }
-                                                val currentHandle = coordinates?.takeIf { it.isAttached } ?: break
-                                                val root = currentHandle.localToRoot(change.position)
-                                                val total = root - downRoot
-                                                val slop = viewConfiguration.touchSlop
-                                                if (dragging == id) {
-                                                    fingerY = root.y
-                                                    movePreview(root.y - previousRoot.y)
-                                                } else {
-                                                    if (abs(total.x) > slop && abs(total.x) >= abs(total.y)) {
-                                                        moved = true
-                                                        break
-                                                    }
-                                                    if (abs(total.y) > slop) {
-                                                        moved = true
-                                                        fingerY = root.y
-                                                        start()
-                                                        if (dragging != id) break
-                                                        movePreview(total.y - sign(total.y) * slop)
-                                                    }
-                                                }
-                                                previousRoot = root
-                                            }
-                                        } finally {
-                                            finish(commitDrop = false)
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { position ->
+                                        start()
+                                        if (dragging == id) trackFinger(position)
+                                    },
+                                    onDragEnd = { finish(commitDrop = true) },
+                                    onDragCancel = { finish(commitDrop = false) },
+                                    onDrag = { change, amount ->
+                                        if (dragging == id) {
+                                            change.consume()
+                                            trackFinger(change.position)
+                                            movePreview(amount.y)
                                         }
-                                    }
-                                } else {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { start() },
-                                        onDragEnd = { finish(commitDrop = true) },
-                                        onDragCancel = { finish(commitDrop = false) },
-                                        onDrag = { change, amount -> drag(change, amount.y) },
-                                    )
-                                }
+                                    },
+                                )
                             },
                         )
                     }
@@ -334,19 +293,24 @@ internal fun ReorderableRows(
 private fun RowReorderHandle(
     name: String,
     actions: List<CustomAccessibilityAction>,
+    onTap: (() -> Unit)?,
     menuOpen: Boolean,
     onDismissMenu: () -> Unit,
     drag: Modifier,
 ) {
     val label = stringResource(R.string.quality_reorder_provider, name)
     Box {
+        val tap = if (onTap != null) Modifier.clickable(
+            interactionSource = null, indication = null, role = Role.Button, onClick = onTap,
+        ) else Modifier
         Canvas(
             Modifier.size(48.dp)
                 .semantics {
                     contentDescription = label
                     customActions = actions
                 }
-                .then(drag),
+                .then(drag)
+                .then(tap),
         ) {
             val half = 11.dp.toPx()
             val gap = 4.dp.toPx()

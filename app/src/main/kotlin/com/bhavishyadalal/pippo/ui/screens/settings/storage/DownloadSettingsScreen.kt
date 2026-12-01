@@ -287,9 +287,13 @@ private fun DownloadCardHeader(icon: Int, title: String, detail: String? = null)
 }
 
 @Composable
-private fun DownloadQualityChoices(quality: DownloadQuality?, onPick: (DownloadQuality) -> Unit) {
+internal fun DownloadQualityChoices(
+    quality: DownloadQuality?,
+    onPick: (DownloadQuality) -> Unit,
+    allowGrid: Boolean = true,
+) {
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-        val columns = if (maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.25f) 2 else 1
+        val columns = if (allowGrid && maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.25f) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DownloadQuality.entries.chunked(columns).forEach { row ->
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
