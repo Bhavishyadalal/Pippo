@@ -19,7 +19,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -33,32 +41,55 @@ import kotlin.math.abs
  */
 object SongVersions {
 
-    // video id -> what plays in its place, for the whole session; a miss maps to the video itself
-    private val resolved = ConcurrentHashMap<String, SongItem>()
+    private data class Key(val id: String, val title: String, val artists: String, val locale: String, val account: Int)
+    private data class Cached(val song: SongItem, val expires: Long)
+    private val resolved = LruCache<Key, Cached>(384)
+    private val pending = com.mochyy.mochymusic.modules.SharedLookups<Key, SongItem>(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    )
+    private fun key(video: SongItem) = Key(video.id, video.title,
+        video.artists.joinToString { it.name }, YouTube.locale.toString(), YouTube.cookie?.hashCode() ?: 0)
+    private fun cached(key: Key): SongItem? = resolved.get(key)?.takeIf {
+        it.expires > android.os.SystemClock.elapsedRealtime()
+    }?.song
+
+    internal fun cachedSongs(items: List<YTItem>): List<YTItem> = items.mapNotNull { item ->
+        if (item is SongItem && item.isVideoSong) cached(key(item)) else item
+    }.distinctBy { it.id }
     private val gate = Semaphore(4)
 
     private val client by lazy {
         OkHttpClient.Builder()
+            .followAppProxy()
+            .callTimeout(12, TimeUnit.SECONDS)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
     suspend fun preferSongs(items: List<YTItem>): List<YTItem> = coroutineScope {
-        items.map { item ->
-            async {
-                if (item is SongItem && item.isVideoSong) songVersion(item) else item
-            }
-        }.awaitAll().distinctBy { it.id }
+        items.chunked(16).flatMap { chunk ->
+            chunk.map { item ->
+                async { if (item is SongItem && item.isVideoSong) songVersion(item) else item }
+            }.awaitAll()
+        }.distinctBy { it.id }
     }
 
     suspend fun songVersion(video: SongItem): SongItem {
-        resolved[video.id]?.let { return it }
-        val result = gate.withPermit {
-            findSong(video) ?: withItunesCover(video)
-        } ?: video
-        resolved[video.id] = result
-        return result
+        val lookupKey = key(video)
+        cached(lookupKey)?.let { return it }
+        if (OfflineMode.isOn) return video
+        return pending.get(lookupKey) {
+            gate.withPermit {
+                cached(lookupKey)?.let { return@withPermit it }
+                if (OfflineMode.isOn || key(video) != lookupKey) return@withPermit video
+                val result = findSong(video) ?: withItunesCover(video) ?: video
+                currentCoroutineContext().ensureActive()
+                if (key(video) == lookupKey) resolved.put(lookupKey, Cached(result,
+                    android.os.SystemClock.elapsedRealtime() + if (result == video) 60_000L else 1_800_000L))
+                result
+            }
+        }
     }
 
     // the album version of a music video known only by its name and artists, for lining the video up with it; null when there isn't one
@@ -112,16 +143,17 @@ object SongVersions {
         val title = normalizeCanvasSongTitle(stripArtistPrefix(video.title, artist))
         if (title.length < 2 || artist.length < 2) return@withContext null
 
-        val cover = runCatching {
+        if (OfflineMode.isOn) return@withContext null
+        val cover = try {
             val term = URLEncoder.encode("$title $artist", Charsets.UTF_8.name())
             val request = Request.Builder()
                 .url("https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=5")
                 .header("User-Agent", "Mozilla/5.0")
                 .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val results = JSONObject(response.body.string()).optJSONArray("results")
-                    ?: return@use null
+            val body = fetchCoverJson(request) ?: return@withContext null
+            run {
+                val results = JSONObject(body).optJSONArray("results")
+                    ?: return@run null
                 (0 until results.length())
                     .mapNotNull { results.optJSONObject(it) }
                     .firstOrNull { track ->
@@ -133,9 +165,37 @@ object SongVersions {
                     // the same artwork at full size
                     ?.replace("100x100bb", "1200x1200bb")
             }
-        }.getOrNull() ?: return@withContext null
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext null
 
         video.copy(thumbnail = cover, musicVideoType = MUSIC_VIDEO_TYPE_ATV)
+    }
+
+    private suspend fun fetchCoverJson(request: Request): String? = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                try {
+                    val body = response.use {
+                        if (!it.isSuccessful) null else {
+                            val source = it.body.source()
+                            if (source.request(512L * 1024L + 1)) null else source.readUtf8()
+                        }
+                    }
+                    if (continuation.isActive) continuation.resume(body)
+                } catch (error: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+            }
+        })
     }
 
     // "Artist - Title" is how most video titles read
