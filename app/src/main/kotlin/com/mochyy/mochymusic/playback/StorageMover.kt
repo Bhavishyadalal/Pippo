@@ -118,13 +118,15 @@ class StorageMover @Inject constructor(
                 for (file in files) {
                     val out = File(staging, file.relativeTo(from).path)
                     out.parentFile?.mkdirs()
+                    val expected = java.security.MessageDigest.getInstance("SHA-256")
                     file.inputStream().use { input ->
-                        out.outputStream().use { output ->
+                        java.io.FileOutputStream(out).use { output ->
                             while (true) {
                                 currentCoroutineContext().ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 output.write(buffer, 0, read)
+                                expected.update(buffer, 0, read)
                                 copied += read
                                 val progress = (copied.toFloat() / total.coerceAtLeast(1L)).coerceAtMost(0.99f)
                                 if (progress - shown >= 0.005f) {
@@ -132,7 +134,20 @@ class StorageMover @Inject constructor(
                                     _step.value = MoveStep.Working(StoredKind.Downloads, progress)
                                 }
                             }
+                            output.fd.sync()
                         }
+                    }
+                    val actual = java.security.MessageDigest.getInstance("SHA-256")
+                    out.inputStream().use { input ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            actual.update(buffer, 0, read)
+                        }
+                    }
+                    if (!actual.digest().contentEquals(expected.digest())) {
+                        throw IOException("Couldn't verify the copied download data")
                     }
                     if (out.length() != file.length()) throw IOException("${file.name} came out a different size")
                 }
