@@ -512,14 +512,22 @@ constructor(
 
             val allResult = mutableListOf<LyricsResult>()
             var complete = true
+            val startedAt = android.os.SystemClock.elapsedRealtime()
             for (provider in providers) {
                 currentCoroutineContext().ensureActive()
+                val remaining = SearchTimeoutMs - (android.os.SystemClock.elapsedRealtime() - startedAt)
+                if (remaining <= 0) {
+                    complete = false
+                    break
+                }
                 try {
-                    val finished = withTimeoutOrNull(ProviderTimeoutMs) {
+                    val finished = withTimeoutOrNull(minOf(ProviderTimeoutMs, remaining)) {
                         val providerJob = currentCoroutineContext()[Job]
                         provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
                             synchronized(searchLock) {
-                                if (currentLyricsJob === owner && owner?.isActive != false && providerJob?.isActive == true) {
+                                if (currentLyricsJob === owner && owner?.isActive != false && providerJob?.isActive == true &&
+                                    android.os.SystemClock.elapsedRealtime() - startedAt < SearchTimeoutMs
+                                ) {
                                     val result = LyricsResult(provider.name, lyrics)
                                     allResult += result
                                     callback(result)
@@ -571,6 +579,7 @@ constructor(
          * days, so songs like duets lost their left/right layout to an untagged copy.
          */
         private const val ProviderTimeoutMs = 35_000L
+        private const val SearchTimeoutMs = 45_000L
 
         /**
          * Providers whose answer comes from this exact video rather than a title search, so their

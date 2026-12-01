@@ -79,6 +79,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     private val _pageError = MutableStateFlow(false)
     val pageError = _pageError.asStateFlow()
 
+    private val occurrenceSession = java.util.UUID.randomUUID().toString()
     private var generation = 0
     private var loadJob: Job? = null
     private var completeJob: Job? = null
@@ -147,7 +148,7 @@ class OnlinePlaylistViewModel @Inject constructor(
         val rows =
             previous + (previous.size until songs.size).map { index ->
                 val song = songs[index]
-                val key = song.setVideoId?.takeIf(String::isNotBlank)?.let { "remote:${song.id}:$it" } ?: "row:$generation:$index"
+                val key = song.setVideoId?.takeIf(String::isNotBlank)?.let { "remote:${song.id}:$it" } ?: "row:$occurrenceSession:$generation:$index"
                 Occurrence(key, song)
             }
         page.value = PlaybackPage(rows, next, visited.toSet())

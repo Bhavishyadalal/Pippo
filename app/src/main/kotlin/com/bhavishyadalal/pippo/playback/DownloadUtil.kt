@@ -68,12 +68,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -130,6 +134,32 @@ constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
+
+    private val completedDownloads = downloads.map { current ->
+        current.filterValues { it.state == Download.STATE_COMPLETED }
+    }.distinctUntilChanged()
+
+    private val recheckOnForeground = callbackFlow<Unit> {
+        val lifecycle = androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle
+        val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                trySend(Unit)
+            }
+        }
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        main.post { lifecycle.addObserver(observer) }
+        awaitClose { main.post { lifecycle.removeObserver(observer) } }
+    }
+
+    internal val readableDownloads: Flow<Set<String>> =
+        combine(completedDownloads, recheckOnForeground) { complete, _ ->
+            buildSet {
+                for ((id, download) in complete) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (isAvailableOffline(download)) add(id)
+                }
+            }
+        }.flowOn(Dispatchers.IO)
 
     private class NoLosslessDownload : java.io.IOException("No downloadable FLAC or ALAC stream")
     private class SelectedDownloadUnavailable(val providerId: String, val quality: DownloadQuality) :
