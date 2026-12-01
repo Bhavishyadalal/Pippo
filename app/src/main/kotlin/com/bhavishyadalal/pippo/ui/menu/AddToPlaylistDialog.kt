@@ -82,6 +82,7 @@ internal fun announceAddedToPlaylist(
     playlist: Playlist,
     ids: List<String>,
     context: android.content.Context? = null,
+    addedOccurrences: List<Long> = emptyList(),
 ) {
     if (ids.isEmpty()) return
     kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -102,8 +103,12 @@ internal fun announceAddedToPlaylist(
                 },
             thumbnail = first?.thumbnailUrl,
             iconRes = R.drawable.playlist_add,
-            actionLabel = if (playlist.playlist.browseId == null) (context?.getString(R.string.undo) ?: "Undo") else null,
-            onAction = { database.query { removeAddedSongs(playlist.id, ids, playlist.songCount) } },
+            actionLabel = if (addedOccurrences.isNotEmpty()) (context?.getString(R.string.undo) ?: "Undo") else null,
+            onAction = {
+                database.transaction {
+                    addedOccurrences.chunked(900).forEach { removePlaylistOccurrences(playlist.id, it) }
+                }
+            },
         )
     }
 }
@@ -117,13 +122,14 @@ internal suspend fun addToPlaylistKeepingSync(
 ) {
     if (ids.isEmpty()) return
     val browseId = playlist.playlist.browseId
-    if (browseId != null) {
+    val addedOccurrences = if (browseId != null) {
         com.bhavishyadalal.pippo.importer.PlaylistAddedHere.add(context, playlist.id, ids)
         database.addSongsToPlaylistTop(playlist, ids)
+        emptyList()
     } else {
-        database.addSongToPlaylist(playlist, ids)
+        database.appendPlaylistSongs(playlist.id, ids)
     }
-    announceAddedToPlaylist(database, playlist, ids, context)
+    announceAddedToPlaylist(database, playlist, ids, context, addedOccurrences)
     browseId?.let { ids.forEach { id -> YouTube.addToPlaylist(it, id) } }
 }
 
