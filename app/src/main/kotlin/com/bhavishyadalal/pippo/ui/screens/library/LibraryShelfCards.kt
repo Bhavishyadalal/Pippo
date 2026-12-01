@@ -21,9 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.bhavishyadalal.pippo.R
-import com.mochyy.mochymusic.db.entities.Artist
-import com.mochyy.mochymusic.db.entities.Playlist
-import com.mochyy.mochymusic.db.entities.Song
+import com.bhavishyadalal.pippo.db.entities.Artist
+import com.bhavishyadalal.pippo.db.entities.Playlist
+import com.bhavishyadalal.pippo.db.entities.Song
 import com.bhavishyadalal.pippo.ui.component.LikedCover
 import com.bhavishyadalal.pippo.ui.screens.search.SearchHorizontalPadding
 import com.bhavishyadalal.pippo.viewmodels.LibraryHomeViewModel
@@ -50,16 +50,28 @@ class ShelfTabData(
  * couple of seconds, which has no business going on while the app is in the background.
  */
 @Composable
-fun collectShelfTabData(viewModel: LibraryHomeViewModel, kind: LibraryShelfKind): ShelfTabData? {
+fun collectShelfTabData(viewModel: LibraryHomeViewModel, kind: LibraryShelfKind): ShelfTabData? =
+    collectShelfTabRead(viewModel, kind).data
+
+internal data class ShelfTabRead(val data: ShelfTabData?, val failed: Boolean)
+
+@Composable
+internal fun collectShelfTabRead(viewModel: LibraryHomeViewModel, kind: LibraryShelfKind): ShelfTabRead {
     val shelf = viewModel.shelf(kind)
-    val loaded by shelf.isLoaded.collectAsStateWithLifecycle()
-    val songs by shelf.songs.collectAsStateWithLifecycle()
-    val liked by shelf.liked.collectAsStateWithLifecycle()
-    val albums by shelf.albums.collectAsStateWithLifecycle()
-    val artists by shelf.artists.collectAsStateWithLifecycle()
-    val playlists by shelf.playlists.collectAsStateWithLifecycle()
-    return remember(kind, loaded, songs, liked, albums, artists, playlists) {
-        if (loaded) ShelfTabData(kind, songs, liked, albums, artists, playlists) else null
+    val songsRead by shelf.songsRead.collectAsStateWithLifecycle()
+    val albumsRead by shelf.albumsRead.collectAsStateWithLifecycle()
+    val artistsRead by shelf.artistsRead.collectAsStateWithLifecycle()
+    val playlistsRead by shelf.playlistsRead.collectAsStateWithLifecycle()
+    return remember(kind, songsRead, albumsRead, artistsRead, playlistsRead) {
+        val songs = songsRead.value
+        val albums = albumsRead.value
+        val artists = artistsRead.value
+        val playlists = playlistsRead.value
+        val failed = songsRead.failed || albumsRead.failed || artistsRead.failed || playlistsRead.failed
+        val data = if (songs != null && albums != null && artists != null && playlists != null) {
+            ShelfTabData(kind, songs, songs.filter { it.song.liked }, albums, artists, playlists)
+        } else null
+        ShelfTabRead(data, failed)
     }
 }
 

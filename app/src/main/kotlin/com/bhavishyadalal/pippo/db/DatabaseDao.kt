@@ -21,44 +21,44 @@ import com.bhavishyadalal.pippo.constants.ArtistSongSortType
 import com.bhavishyadalal.pippo.constants.ArtistSortType
 import com.bhavishyadalal.pippo.constants.PlaylistSortType
 import com.bhavishyadalal.pippo.constants.SongSortType
-import com.mochyy.mochymusic.db.entities.Album
-import com.mochyy.mochymusic.db.entities.AlbumArtistMap
-import com.mochyy.mochymusic.db.entities.AlbumEntity
-import com.mochyy.mochymusic.db.entities.AlbumSongRow
-import com.mochyy.mochymusic.db.entities.AlbumWithSongs
-import com.mochyy.mochymusic.db.entities.Artist
-import com.mochyy.mochymusic.db.entities.ArtistEntity
-import com.mochyy.mochymusic.db.entities.Event
-import com.mochyy.mochymusic.db.entities.EventWithSong
-import com.mochyy.mochymusic.db.entities.FormatEntity
-import com.mochyy.mochymusic.db.entities.LyricsEntity
-import com.mochyy.mochymusic.db.entities.PlayCountEntity
-import com.mochyy.mochymusic.db.entities.Playlist
-import com.mochyy.mochymusic.db.entities.PlaylistEntity
-import com.mochyy.mochymusic.db.entities.ImportSession
-import com.mochyy.mochymusic.db.entities.ImportSessionSong
-import com.mochyy.mochymusic.db.entities.ImportedPlaylist
-import com.mochyy.mochymusic.db.entities.ImportedPlaylistTrack
-import com.mochyy.mochymusic.db.entities.ImportedSong
-import com.mochyy.mochymusic.db.entities.ImportedAlbumRow
-import com.mochyy.mochymusic.db.entities.ImportedSourceCount
-import com.mochyy.mochymusic.db.entities.PlaylistEvent
-import com.mochyy.mochymusic.db.entities.PlaylistSong
-import com.mochyy.mochymusic.db.entities.PlaylistSongMap
-import com.mochyy.mochymusic.db.entities.RecognitionHistory
-import com.mochyy.mochymusic.db.entities.RelatedSongMap
-import com.mochyy.mochymusic.db.entities.SearchHistory
-import com.mochyy.mochymusic.db.entities.SetVideoIdEntity
-import com.mochyy.mochymusic.db.entities.Song
-import com.mochyy.mochymusic.db.entities.SongAlbumMap
-import com.mochyy.mochymusic.db.entities.SongArtistMap
-import com.mochyy.mochymusic.db.entities.SongEdit
-import com.mochyy.mochymusic.db.entities.SongEntity
-import com.mochyy.mochymusic.db.entities.SongWithStats
+import com.bhavishyadalal.pippo.db.entities.Album
+import com.bhavishyadalal.pippo.db.entities.AlbumArtistMap
+import com.bhavishyadalal.pippo.db.entities.AlbumEntity
+import com.bhavishyadalal.pippo.db.entities.AlbumSongRow
+import com.bhavishyadalal.pippo.db.entities.AlbumWithSongs
+import com.bhavishyadalal.pippo.db.entities.Artist
+import com.bhavishyadalal.pippo.db.entities.ArtistEntity
+import com.bhavishyadalal.pippo.db.entities.Event
+import com.bhavishyadalal.pippo.db.entities.EventWithSong
+import com.bhavishyadalal.pippo.db.entities.FormatEntity
+import com.bhavishyadalal.pippo.db.entities.LyricsEntity
+import com.bhavishyadalal.pippo.db.entities.PlayCountEntity
+import com.bhavishyadalal.pippo.db.entities.Playlist
+import com.bhavishyadalal.pippo.db.entities.PlaylistEntity
+import com.bhavishyadalal.pippo.db.entities.ImportSession
+import com.bhavishyadalal.pippo.db.entities.ImportSessionSong
+import com.bhavishyadalal.pippo.db.entities.ImportedPlaylist
+import com.bhavishyadalal.pippo.db.entities.ImportedPlaylistTrack
+import com.bhavishyadalal.pippo.db.entities.ImportedSong
+import com.bhavishyadalal.pippo.db.entities.ImportedAlbumRow
+import com.bhavishyadalal.pippo.db.entities.ImportedSourceCount
+import com.bhavishyadalal.pippo.db.entities.PlaylistEvent
+import com.bhavishyadalal.pippo.db.entities.PlaylistSong
+import com.bhavishyadalal.pippo.db.entities.PlaylistSongMap
+import com.bhavishyadalal.pippo.db.entities.RecognitionHistory
+import com.bhavishyadalal.pippo.db.entities.RelatedSongMap
+import com.bhavishyadalal.pippo.db.entities.SearchHistory
+import com.bhavishyadalal.pippo.db.entities.SetVideoIdEntity
+import com.bhavishyadalal.pippo.db.entities.Song
+import com.bhavishyadalal.pippo.db.entities.SongAlbumMap
+import com.bhavishyadalal.pippo.db.entities.SongArtistMap
+import com.bhavishyadalal.pippo.db.entities.SongEdit
+import com.bhavishyadalal.pippo.db.entities.SongEntity
+import com.bhavishyadalal.pippo.db.entities.SongWithStats
 import com.bhavishyadalal.pippo.extensions.reversed
 import com.bhavishyadalal.pippo.extensions.toSQLiteQuery
-import com.mochyy.mochymusic.models.MediaMetadata
-import com.mochyy.mochymusic.models.toMediaMetadata
+import com.bhavishyadalal.pippo.models.MediaMetadata
+import com.bhavishyadalal.pippo.models.toMediaMetadata
 import com.bhavishyadalal.pippo.playlistcover.PlaylistCoverStore
 import com.bhavishyadalal.pippo.ui.utils.resize
 import kotlinx.coroutines.flow.Flow
@@ -1765,6 +1765,10 @@ interface DatabaseDao {
             "ORDER BY song.title"
     )
     fun importedSongsByNameAsc(source: String): Flow<List<Song>>
+
+    @Transaction
+    @Query("SELECT song.* FROM song WHERE (song.inLibrary IS NOT NULL OR song.liked) AND EXISTS(SELECT 1 FROM imported_song WHERE imported_song.songId = song.id AND imported_song.source IN (:sources)) ORDER BY song.title")
+    fun importedLibrarySongs(sources: List<String>): Flow<List<Song>>
 
     // one row per service and album, newest import first, for the imported tab's album cards
     @Query(

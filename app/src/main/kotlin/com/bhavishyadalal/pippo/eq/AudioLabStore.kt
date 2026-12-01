@@ -18,11 +18,6 @@ import com.bhavishyadalal.pippo.eq.data.FilterType
 import com.bhavishyadalal.pippo.eq.data.ParametricEQ
 import com.bhavishyadalal.pippo.eq.data.ParametricEQBand
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +25,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import timber.log.Timber
@@ -135,7 +129,7 @@ data class VolumeSettings(
     fun toCurve() = VolumeCurve(enabled, exponent, limit)
 }
 
-/** everything audio lab sets (equalizer and audio fx), each change goes to the players live and is saved a moment later, so a slider can be dragged freely */
+/** Audio Lab settings are applied live and each changed preference is submitted for persistence. */
 @Singleton
 class AudioLabStore @Inject constructor(
     @ApplicationContext context: Context,
@@ -148,8 +142,7 @@ class AudioLabStore @Inject constructor(
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var saveJob: Job? = null
+    private val saveLock = Any()
     private val headroomCurve = ResponseCurve(ResponseCurve.logSpaced(160))
     private val boostRoom = headroomCurve.frequencies.map(PeakLimiter::boostRoomDb).toDoubleArray()
 
@@ -196,49 +189,51 @@ class AudioLabStore @Inject constructor(
     fun updateReverb(transform: (ReverbSettings) -> ReverbSettings) {
         _reverb.update(transform)
         pushFx()
-        scheduleSave()
+        persist("reverb", ReverbSettings.serializer(), _reverb)
     }
 
     fun updateLoudness(transform: (LoudnessSettings) -> LoudnessSettings) {
         _loudness.update(transform)
         pushFx()
-        scheduleSave()
+        persist("loudness", LoudnessSettings.serializer(), _loudness)
     }
 
     fun updateSpatial(transform: (SpatialSettings) -> SpatialSettings) {
         _spatial.update(transform)
         pushFx()
-        scheduleSave()
+        persist("spatial", SpatialSettings.serializer(), _spatial)
     }
 
     fun updatePlayback(transform: (PlaybackSettings) -> PlaybackSettings) {
         _playback.update { transform(it).let { s -> s.copy(speed = s.speed.coerceIn(MinSpeed, MaxSpeed)) } }
-        scheduleSave()
+        persist("playback", PlaybackSettings.serializer(), _playback)
     }
 
     fun updateNormalize(transform: (NormalizeSettings) -> NormalizeSettings) {
         _normalize.update(transform)
         pushFx()
-        scheduleSave()
+        persist("normalize", NormalizeSettings.serializer(), _normalize)
     }
 
     fun updateVolume(transform: (VolumeSettings) -> VolumeSettings) {
         _volume.update(transform)
         pushFx()
-        scheduleSave()
+        persist("volume", VolumeSettings.serializer(), _volume)
     }
 
     fun updateEq(transform: (EqSettings) -> EqSettings) {
         _eq.update(transform)
         pushEq()
-        scheduleSave()
+        persist("eq", EqSettings.serializer(), _eq)
     }
 
     fun savePreset(name: String) {
         val current = _eq.value
         val preset = EqPreset("user_${System.currentTimeMillis()}", name.trim(), current.nodes, current.preamp)
         _presets.update { it + preset }
-        updateEq { it.copy(presetId = preset.id) }
+        _eq.update { it.copy(presetId = preset.id) }
+        pushEq()
+        persistEqAndPresets()
     }
 
     // a song's own preset while it plays, null to go back to the user's curve; the headphone correction stays on either way
@@ -255,7 +250,11 @@ class AudioLabStore @Inject constructor(
 
     fun deletePreset(id: String) {
         _presets.update { list -> list.filterNot { it.id == id } }
-        if (_eq.value.presetId == id) updateEq { it.copy(presetId = null) } else scheduleSave()
+        if (_eq.value.presetId == id) {
+            _eq.update { it.copy(presetId = null) }
+            pushEq()
+        }
+        persistEqAndPresets()
     }
 
     /** the db the auto preamp takes off for settings (0 or less): only the boost the limiter can't catch, taking off all of it left a bass boost no louder than no eq */
@@ -302,23 +301,23 @@ class AudioLabStore @Inject constructor(
         if (curve != audioFx.volumeCurve) audioFx.volumeCurve = curve
     }
 
-    private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(400)
-            prefs.edit {
-                putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
-                putString("reverb", json.encodeToString(ReverbSettings.serializer(), _reverb.value))
-                putString("loudness", json.encodeToString(LoudnessSettings.serializer(), _loudness.value))
-                putString("spatial", json.encodeToString(SpatialSettings.serializer(), _spatial.value))
-                putString("playback", json.encodeToString(PlaybackSettings.serializer(), _playback.value))
-                putString("volume", json.encodeToString(VolumeSettings.serializer(), _volume.value))
-                putString("normalize", json.encodeToString(NormalizeSettings.serializer(), _normalize.value))
-                putString(
-                    "presets",
-                    json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value),
-                )
-            }
+    // Apply immediately to SharedPreferences memory; disk writes remain asynchronous.
+    // Serialize only the changed setting, rather than the whole Audio Lab on every slider event.
+    private fun <T> persist(key: String, serializer: kotlinx.serialization.KSerializer<T>, state: StateFlow<T>) {
+        synchronized(saveLock) {
+            runCatching { prefs.edit { putString(key, json.encodeToString(serializer, state.value)) } }
+                .onFailure { Timber.tag("AudioLab").e(it, "Couldn't save %s", key) }
+        }
+    }
+
+    private fun persistEqAndPresets() {
+        synchronized(saveLock) {
+            runCatching {
+                prefs.edit {
+                    putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
+                    putString("presets", json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value))
+                }
+            }.onFailure { Timber.tag("AudioLab").e(it, "Couldn't save equalizer presets") }
         }
     }
 
@@ -343,11 +342,21 @@ class AudioLabStore @Inject constructor(
             }
             val saved = legacyProfiles.getSortedProfiles().filter { it.id != "musicfy_custom_eq" && it.bands.isNotEmpty() }
             if (saved.isNotEmpty()) {
-                _presets.update { it + saved.map { p -> EqPreset("legacy_${p.id}", p.name, p.bands, p.preamp) } }
+                _presets.update { existing ->
+                    (existing + saved.map { p -> EqPreset("legacy_${p.id}", p.name, p.bands, p.preamp) }).distinctBy { it.id }
+                }
+            }
+            // Persist the completion marker and migrated data together.
+            val committed = prefs.edit()
+                .putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
+                .putString("presets", json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value))
+                .putBoolean("migrated_legacy_eq", true)
+                .commit()
+            if (!committed) {
+                prefs.edit().remove("migrated_legacy_eq").apply()
+                throw java.io.IOException("Couldn't persist legacy equalizer migration")
             }
         }.onFailure { Timber.tag("AudioLab").w(it, "Legacy equalizer migration failed") }
-        prefs.edit { putBoolean("migrated_legacy_eq", true) }
-        scheduleSave()
     }
 }
 
