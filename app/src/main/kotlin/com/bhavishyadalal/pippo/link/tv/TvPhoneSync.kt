@@ -469,7 +469,7 @@ class TvPhoneSync @Inject constructor(
     fun transfer(songIds: Collection<String>) {
         val profile = TvProfiles.active() ?: return
         val phone = profile.phone ?: return
-        if (transferJob?.isActive == true) {
+        if (transferJob?.isCompleted == false) {
             android.widget.Toast.makeText(context, com.bhavishyadalal.pippo.R.string.pippo_tv_copy_busy,
                 android.widget.Toast.LENGTH_SHORT).show()
             return
@@ -479,6 +479,7 @@ class TvPhoneSync @Inject constructor(
         if (wanted.isEmpty()) return
         _state.update { it.copy(transferring = wanted.size, failedTransfers = 0, queuedTransfers = 0) }
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            if (ownsTransfer(profile.id, phone)) cleanupOldParts(profile.id)
             for (file in wanted) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (!ownsTransfer(profile.id, phone)) break
@@ -541,9 +542,9 @@ class TvPhoneSync @Inject constructor(
         val folder = File(TvProfiles.folder(context, profileId), "songs").apply { mkdirs() }
         val existing = database.getSongById(file.id)?.song?.localUri?.takeIf { it.startsWith("file://") }
             ?.removePrefix("file://")?.let(::File)?.canonicalFile
-        if (file.bytes > 0 && existing != null && existing.parentFile == folder.canonicalFile &&
-            existing.isFile && existing.length() == file.bytes
-        ) return
+        val reusable = existing?.takeIf {
+            it.parentFile == folder.canonicalFile && it.isFile && it.canRead() && it.length() > 0
+        }
         val target = File(folder, "${java.util.UUID.randomUUID()}.$extension")
         val partial = File(target.path + ".part")
         val job = kotlinx.coroutines.currentCoroutineContext()
@@ -565,9 +566,18 @@ class TvPhoneSync @Inject constructor(
             if (partial.length() <= 0 || (file.bytes > 0 && partial.length() != file.bytes)) {
                 throw IOException("Incomplete phone file")
             }
+            // Compare actual staged bytes on explicit copy, not during screen inventory.
+            val sameBytes = reusable != null && reusable.length() == partial.length() &&
+                sameAudioBytes(reusable, partial, job)
             synchronized(TvProfiles) {
                 job.ensureActive()
                 if (!ownsTransfer(profileId, phone)) throw kotlinx.coroutines.CancellationException("Phone link changed")
+                if (sameBytes && reusable != null) {
+                    val uri = database.openHelper.readableDatabase.query(
+                        "SELECT localUri FROM song WHERE id = ?", arrayOf<Any?>(file.id),
+                    ).use { row -> if (row.moveToFirst()) row.getString(0) else null }
+                    if (uri == "file://${reusable.absolutePath}") return
+                }
                 if (!partial.renameTo(target)) throw IOException("Could not save phone file")
                 val statement = database.openHelper.writableDatabase.compileStatement(
                     "UPDATE song SET localUri = ? WHERE id = ?",
@@ -583,6 +593,50 @@ class TvPhoneSync @Inject constructor(
         } finally {
             partial.delete()
             if (!committed) target.delete()
+        }
+    }
+
+    // Only abandoned app-private staging files, never a published or legacy audio file.
+    // Admission waits for even a cancelling previous transfer to finish before this runs.
+    private fun cleanupOldParts(profileId: String) {
+        val folder = File(TvProfiles.folder(context, profileId), "songs")
+        val oldest = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        val stagedName = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.[a-z0-9]{2,8}\\.part")
+        try {
+            val root = folder.canonicalFile
+            for (candidate in root.listFiles().orEmpty()) {
+                if (!stagedName.matches(candidate.name) || !candidate.isFile) continue
+                val modified = candidate.lastModified()
+                if (modified <= 0 || modified >= oldest) continue
+                if (candidate.canonicalFile == candidate.absoluteFile && candidate.parentFile == root) {
+                    candidate.delete()
+                }
+            }
+        } catch (error: IOException) {
+            Timber.tag("Link").w(error, "Could not clean abandoned phone-copy staging files")
+        } catch (error: SecurityException) {
+            Timber.tag("Link").w(error, "Could not access phone-copy staging files")
+        }
+    }
+
+    private fun sameAudioBytes(first: File, second: File, job: kotlin.coroutines.CoroutineContext): Boolean {
+        fun digest(file: File): ByteArray {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    job.ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) hash.update(buffer, 0, count)
+                }
+            }
+            return hash.digest()
+        }
+        return try {
+            digest(first).contentEquals(digest(second))
+        } catch (_: IOException) {
+            false
         }
     }
 
@@ -619,23 +673,16 @@ class TvPhoneSync @Inject constructor(
     private fun readCopied(profileId: String): Map<String, String> {
         val folder = File(TvProfiles.folder(context, profileId), "songs").canonicalFile
         val db = database.openHelper.readableDatabase
-        val legacy = runCatching {
-            JSONObject(File(TvProfiles.folder(context, profileId), "copied.json").readText())
-        }.getOrNull()
         return db.query(
             "SELECT id, localUri FROM song WHERE localUri LIKE ?",
             arrayOf<Any?>("file://${folder.absolutePath}/%"),
         ).use { rows ->
             buildMap {
-                legacy?.let { index ->
-                    for (id in index.keys()) {
-                        val path = File(index.optString(id)).canonicalFile
-                        if (path.parentFile == folder && path.isFile && path.length() > 0) put(id, path.absolutePath)
-                    }
-                }
+                // Preserve legacy copied.json and its files, but do not let it
+                // override authoritative current URIs or resurrect removed songs.
                 while (rows.moveToNext()) {
                     val file = File(rows.getString(1).removePrefix("file://")).canonicalFile
-                    if (file.parentFile == folder && file.isFile && file.length() > 0) {
+                    if (file.parentFile == folder && file.isFile && file.canRead() && file.length() > 0) {
                         put(rows.getString(0), file.absolutePath)
                     }
                 }

@@ -110,6 +110,21 @@ internal class FolderDownloads(private val context: Context) {
         return tree
     }
 
+    // A provider error or an incomplete directory listing is not proof of deletion.
+    // Only retire an old record when both its URI and its exact owned names are absent.
+    private fun definitelyMissing(doc: Document): Boolean {
+        if (!hasFolderAccess(doc.tree)) return false
+        val uri = doc.uri ?: return false
+        val absent = resolver.query(
+            uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null,
+        )?.use { cursor ->
+            !cursor.moveToFirst() && !cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+        } ?: false
+        if (!absent) return false
+        val tree = DocumentTree(resolver, doc.tree)
+        return tree.findDocument(doc.name) == null && tree.findDocument("${doc.name}.partial") == null
+    }
+
     private val songLocks = Array(32) { java.util.concurrent.locks.ReentrantLock() }
     private fun lockFor(id: String) = songLocks[(id.hashCode() and Int.MAX_VALUE) % songLocks.size]
 
@@ -166,9 +181,18 @@ internal class FolderDownloads(private val context: Context) {
         private fun downloadOwned(progressListener: Downloader.ProgressListener?) {
             checkActive()
             // A completed document can survive a process stop before Media3 committed its state.
-            val previous = document(request.id)
-            if (previous != null && previous.attempt != null && previous.attempt != attempt && previous.length > 0) {
-                throw StorageFailure(IOException("Another download attempt owns this file"))
+            var previous = document(request.id)
+            val older = previous
+            if (older != null && older.attempt != null && older.attempt != attempt && older.length > 0) {
+                storage {
+                    if (!definitelyMissing(older)) throw IOException("Another download attempt owns this file")
+                    // No audio deletion here. The per-song lock protects the stale metadata,
+                    // and a new destination can now follow the current request's policy.
+                    if (!prefs.edit().remove(request.id).remove("destination:${request.id}").commit()) {
+                        throw IOException("Couldn't retire missing download metadata")
+                    }
+                }
+                previous = null
             }
             val tree = previous?.tree ?: storage { destinationFor(request.id, destination) }
             if (tree == null) {

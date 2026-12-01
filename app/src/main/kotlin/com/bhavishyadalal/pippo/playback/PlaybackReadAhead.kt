@@ -92,29 +92,10 @@ internal class PlaybackReadAhead(
     }
 
     suspend fun evict(mediaId: String, allowed: () -> Boolean) {
-        runInterruptible(Dispatchers.IO) {
-            val keys = synchronized(written) { written[mediaId] } ?: return@runInterruptible
-            for (key in keys) {
-                if (!allowed()) return@runInterruptible
-                val lock = keyLock(key)
-                if (!lock.tryLock()) continue
-                try {
-                    if (!allowed() || synchronized(written) { key !in written[mediaId].orEmpty() }) continue
-                    val size = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-                    // A prefetched recording may since have been played in full. Leave
-                    // complete audio to the cache's normal LRU rather than deleting it.
-                    if ((size <= 0 || !cache.isCached(key, 0L, size)) && allowed()) cache.removeResource(key)
-                    synchronized(written) {
-                        val current = written[mediaId].orEmpty() - key
-                        if (current.isEmpty()) written.remove(mediaId) else written[mediaId] = current
-                    }
-                } catch (error: IOException) {
-                    Timber.d(error, "Couldn't remove old read-ahead audio for %s", mediaId)
-                } finally {
-                    lock.unlock()
-                }
-            }
-        }
+        // Playback data sources do not participate in prefetch locks. Speculative
+        // removeResource can race a newly selected or preparing player. Retire only
+        // bookkeeping; the configured playback cache policy owns its bytes.
+        if (allowed()) synchronized(written) { written.remove(mediaId) }
     }
 
     companion object {
