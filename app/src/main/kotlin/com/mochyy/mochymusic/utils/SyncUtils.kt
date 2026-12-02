@@ -258,6 +258,22 @@ class SyncUtils @Inject constructor(
         serialized { executeFullSync(manual) }
     }
 
+    internal suspend fun <T : Any> withManualOperation(
+        account: Long,
+        block: suspend (suspend () -> Boolean) -> T,
+    ): T? {
+        val generation = syncGeneration.get()
+        fun owns() = generation == syncGeneration.get() &&
+            com.mochyy.mochymusic.App.ownsAccountChange(account)
+        return operationLock.withLock {
+            if (!owns()) return@withLock null
+            val result = block {
+                if (owns()) executeFullSync(manual = true) else false
+            }
+            result.takeIf { owns() }
+        }
+    }
+
     fun tryAutoSync() {
         val queued = QueuedSync(SyncOperation.FullSync, syncGeneration.get(),
             com.mochyy.mochymusic.App.currentAccountRevision(), scheduled = true)
