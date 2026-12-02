@@ -171,13 +171,15 @@ class StorageMover @Inject constructor(
                 moved = true
             } finally {
                 if (moved) {
-                    journal.clear()
+                    // Selection is already committed; leave recovery evidence if cleanup fails.
+                    // Do not resume the old download manager against a now-retired location.
+                    runCatching { journal.clear() }
+                        .onFailure { Log.w("StorageMover", "Download move journal cleanup deferred", it) }
                 } else {
                     val returnedToStaging = !installed || target.renameTo(staging)
                     val restored = returnedToStaging && (previous?.let { it.renameTo(target) } != false)
-                    if (restored) {
+                    if (restored && staging.deleteRecursively()) {
                         previous?.parentFile?.delete()
-                        staging.deleteRecursively()
                         journal.clear()
                     }
                 }

@@ -4666,7 +4666,13 @@ class MusicService :
                             }
                             request
                         },
-                    ),
+                    ).let { cacheFactory ->
+                        // Track actual access to the player-cache key (not the outer
+                        // download cache), including playback, analysis and read-ahead.
+                        DataSource.Factory {
+                            PlaybackCacheAccess.wrap(cacheFactory.createDataSource())
+                        }
+                    },
             ).setCacheWriteDataSinkFactory(null)
             .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
 

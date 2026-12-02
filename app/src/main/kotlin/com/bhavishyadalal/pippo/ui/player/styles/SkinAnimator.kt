@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.media3.common.Player
@@ -197,8 +198,14 @@ internal fun rememberBlockMotion(block: SkinBlock.Styled, context: SkinContext):
     val events = context.events
     if (runs.isNotEmpty() && events != null) {
         LaunchedEffect(runs, events) {
+            // Each trigger owns one collector and one cancellable animation.
+            // Rapid repeated events replace the old run instead of accumulating jobs.
             coroutineScope {
-                events.flow.collect { event -> runs.filter { it.trigger.event == event }.forEach { run -> launch { run.play() } } }
+                runs.forEach { run ->
+                    launch {
+                        events.flow.filter { it == run.trigger.event }.collectLatest { run.play() }
+                    }
+                }
             }
         }
     }

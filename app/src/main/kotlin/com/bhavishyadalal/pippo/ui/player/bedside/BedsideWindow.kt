@@ -20,6 +20,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.bhavishyadalal.pippo.ui.component.LocalPlayerBottomSheetState
 import com.bhavishyadalal.pippo.ui.player.findActivity
@@ -36,20 +38,50 @@ private const val OpenEnough = 0.9f
 internal fun BedsideWindowFlags(keepAwake: Boolean, overLockScreen: Boolean) {
     val activity = LocalContext.current.findActivity() ?: return
     val sheet = LocalPlayerBottomSheetState.current ?: return
-    LaunchedEffect(activity, sheet, keepAwake, overLockScreen) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val started = remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            started.value = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(activity, sheet, keepAwake, overLockScreen, lifecycle) {
+        val owner = Any()
+        val originalAwake = bedsideWindowOwners[activity]?.originalAwake
+            ?: (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
+        bedsideWindowOwners[activity] = BedsideWindowOwner(owner, originalAwake)
         try {
-            snapshotFlow { sheet.isExpandedOrExpanding && !sheet.isHeld && sheet.progress > OpenEnough }
-                .distinctUntilChanged()
-                .collect { open ->
-                    activity.keepAwake(open && keepAwake)
+            snapshotFlow {
+                val open = sheet.isExpandedOrExpanding && !sheet.isHeld && sheet.progress > OpenEnough
+                open to started.value
+            }.distinctUntilChanged().collect { (open, visible) ->
+                if (bedsideWindowOwners[activity]?.token === owner && !activity.isDestroyed) {
+                    activity.keepAwake(originalAwake || (open && visible && keepAwake))
+                    // Keep the explicit lock-screen opt-in while this style remains open,
+                    // including when the display sleeps. Do not alter unlock permissions.
                     activity.standOverLockScreen(open && overLockScreen)
                 }
+            }
         } finally {
-            activity.keepAwake(false)
-            activity.standOverLockScreen(false)
+            // A retiring style must not clear flags already claimed by its replacement.
+            if (bedsideWindowOwners[activity]?.token === owner) {
+                bedsideWindowOwners.remove(activity)
+                if (!activity.isDestroyed) {
+                    activity.keepAwake(originalAwake)
+                    activity.standOverLockScreen(false)
+                }
+            }
         }
     }
 }
+
+// Accessed only by Compose effects on the activity's main thread.
+private data class BedsideWindowOwner(val token: Any, val originalAwake: Boolean)
+private val bedsideWindowOwners = java.util.WeakHashMap<Activity, BedsideWindowOwner>()
 
 // a window flag of its own, so it never fights the app wide keep screen on setting that sits on the view
 private fun Activity.keepAwake(on: Boolean) {
@@ -77,7 +109,9 @@ private fun askToUnlock(activity: Activity, keyguard: KeyguardManager, then: () 
     keyguard.requestDismissKeyguard(
         activity,
         object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() = then()
+            override fun onDismissSucceeded() {
+                if (!activity.isFinishing && !activity.isDestroyed && !keyguard.isKeyguardLocked) then()
+            }
         },
     )
 }

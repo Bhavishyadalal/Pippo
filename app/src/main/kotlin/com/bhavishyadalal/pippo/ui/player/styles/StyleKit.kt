@@ -56,6 +56,12 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -127,11 +133,25 @@ fun rememberStyleTones(): StyleTones {
         ColorUtils.colorToHSL(seed.toArgb(), hsl)
         val saturation = (hsl[1] * 0.42f).coerceIn(0.06f, 0.24f)
         fun tone(lightness: Float) = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], saturation, lightness)))
+        // Preserve the hue and split, but make room for the existing white foreground
+        // and the soft light overlay. These are the shared native-style surface tones,
+        // not the album artwork or look-module palette.
+        val ink = Color(0xFFF1ECEC)
+        fun readableTone(lightness: Float): Color {
+            var result = tone(lightness)
+            repeat(18) {
+                val lit = ColorUtils.blendARGB(result.toArgb(), android.graphics.Color.WHITE, .10f)
+                val soft = ColorUtils.blendARGB(lit, ink.toArgb(), .88f)
+                if (ColorUtils.calculateContrast(soft, lit) >= 4.5) return result
+                result = ColorUtils.blendARGB(result.toArgb(), android.graphics.Color.BLACK, .06f).let { Color(it) }
+            }
+            return result
+        }
         StyleTones(
-            played = tone(0.45f),
-            remaining = tone(0.30f),
-            ink = Color(0xFFF1ECEC),
-            inkSoft = Color(0xFFF1ECEC).copy(alpha = 0.62f),
+            played = readableTone(0.45f),
+            remaining = readableTone(0.30f),
+            ink = ink,
+            inkSoft = ink.copy(alpha = 0.88f),
             chip = Color.White.copy(alpha = 0.22f),
         )
     }
@@ -283,12 +303,14 @@ fun StyleCircle(
     glyph: (@Composable (Color) -> Unit)? = null,
     // a module's own picture in place of the icon, in its own colours
     picture: Any? = null,
+    accessibilityLabel: String? = null,
 ) {
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val interactive = LocalStyleInteractive.current
     // the tap handler below lives as long as its pointerInput, so it calls the latest onClick
     val currentOnClick by rememberUpdatedState(onClick)
+    val accessible = remember(interactive) { derivedStateOf { interactive() } }.value
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -305,16 +327,30 @@ fun StyleCircle(
                     else -> tones.chip
                 }
             )
+            .then(if (accessible) Modifier.semantics {
+                role = Role.Button
+                accessibilityLabel?.let { contentDescription = it }
+                if (!enabled) disabled()
+                else this.onClick {
+                    if (interactive()) { currentOnClick(); true } else false
+                }
+            } else Modifier)
             .pointerInput(enabled, interactive) {
                 if (!enabled) return@pointerInput
                 whileStyleInteractive(interactive) {
                     detectTapGestures(
                         onPress = {
-                            scope.launch { press.animateTo(0.86f, spring(dampingRatio = 0.6f, stiffness = 900f)) }
-                            tryAwaitRelease()
-                            scope.launch { press.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 500f)) }
+                            val down = scope.launch {
+                                press.animateTo(0.90f, spring(dampingRatio = 0.82f, stiffness = 900f))
+                            }
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                down.cancel()
+                                scope.launch { press.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 650f)) }
+                            }
                         },
-                        onTap = { currentOnClick() },
+                        onTap = { if (interactive()) currentOnClick() },
                     )
                 }
             },
@@ -394,6 +430,7 @@ fun TransportCircles(tones: StyleTones, size: Dp = 30.dp, vertical: Boolean = fa
             tones = tones,
             size = size,
             enabled = transport.canSkipPrevious,
+            accessibilityLabel = stringResource(R.string.pippo_previous_track),
             onClick = {
                 scope.launch { previous.step() }
                 connection.seekToPrevious()
@@ -403,6 +440,7 @@ fun TransportCircles(tones: StyleTones, size: Dp = 30.dp, vertical: Boolean = fa
         StyleCircle(
             tones = tones,
             size = size,
+            accessibilityLabel = stringResource(if (transport.isPlaying) R.string.pause else R.string.play),
             glyph = { tint -> AnimatedPlayGlyph(playing = transport.isPlaying, color = tint, height = size * CirclePlayHeight) },
             onClick = { connection.togglePlayPause() },
         )
@@ -410,6 +448,7 @@ fun TransportCircles(tones: StyleTones, size: Dp = 30.dp, vertical: Boolean = fa
             tones = tones,
             size = size,
             enabled = transport.canSkipNext,
+            accessibilityLabel = stringResource(R.string.pippo_next_track),
             onClick = {
                 scope.launch { next.step() }
                 connection.seekToNext()
@@ -648,7 +687,7 @@ fun BoxScope.StyleMenu(
                         Text(text = item.label, style = com.bhavishyadalal.pippo.ui.player.chevronMenuLabelStyle(if (pill) Color.White else tones.ink, 13.sp))
                     }
                     if (!atStart) label()
-                    StyleCircle(icon = item.icon, tones = tones, size = buttonSize + 6.dp, onClick = item.onClick, pill = pill, active = item.active, picture = item.picture)
+                    StyleCircle(icon = item.icon, tones = tones, size = buttonSize + 6.dp, onClick = item.onClick, pill = pill, active = item.active, picture = item.picture, accessibilityLabel = item.label)
                     if (atStart) label()
                 }
             }
@@ -684,6 +723,7 @@ private fun MenuChevron(open: Boolean, tones: StyleTones, size: Dp, pill: Boolea
         size = size,
         pill = pill,
         onClick = { onOpenChange(!open) },
+        accessibilityLabel = stringResource(R.string.more_options),
         // up-pointing art: turned to point down at rest when the menu drops below it
         modifier = Modifier.graphicsLayer { rotationZ = (if (opensDown) 180f else 0f) + turn.value * 180f },
     )

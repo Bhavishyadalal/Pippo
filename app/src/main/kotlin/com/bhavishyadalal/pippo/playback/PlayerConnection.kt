@@ -249,7 +249,7 @@ class PlayerConnection(
 
     /** Opaque occurrence identity for a remote queue row, read only on the player's thread. */
     internal fun queueWireToken(index: Int): String? {
-        if (attachedPlayer !== player || index !in 0 until player.mediaItemCount) return null
+        if (attachedPlayer !== player || index !in 0 until player.currentTimeline.windowCount) return null
         val uid = player.currentTimeline.getWindow(index, Timeline.Window()).uid
         return "$queueWireEpoch:${queueIds.getOrPut(uid) { nextQueueId++ }}"
     }
@@ -284,6 +284,15 @@ class PlayerConnection(
             currentIndex = currentWindowIndex.value,
             title = queueTitle.value.orEmpty(),
         )
+    }
+
+    private fun refreshQueue(owner: Player, refreshWindows: Boolean) {
+        if (owner !== attachedPlayer || owner !== service.player) return
+        if (refreshWindows) queueWindows.value = owner.getQueueWindows()
+        queueTitle.value = service.queueTitle
+        currentMediaItemIndex.value = owner.currentMediaItemIndex
+        currentWindowIndex.value = owner.getCurrentQueueIndex()
+        publishQueueSnapshot()
     }
 
     // mainactivity turns this off while the app is hidden, the poll below rests then instead of recomposing the player for nobody
@@ -362,8 +371,9 @@ class PlayerConnection(
         try {
             scope.launch {
                 service.queueTitleState.collect { title ->
-                    queueTitle.value = title
-                    if (attachedPlayer != null && attachedPlayer === player) publishQueueSnapshot()
+                    val owner = attachedPlayer
+                    if (owner != null && owner === player) refreshQueue(owner, refreshWindows = true)
+                    else queueTitle.value = title
                 }
             }
             scope.launch {
@@ -399,13 +409,9 @@ class PlayerConnection(
         playWhenReady.value = newPlayer.playWhenReady
         error.value = newPlayer.playerError
         showMetadata(newPlayer.currentMetadata)
-        queueTitle.value = service.queueTitle
-        queueWindows.value = newPlayer.getQueueWindows()
-        currentWindowIndex.value = newPlayer.getCurrentQueueIndex()
-        currentMediaItemIndex.value = newPlayer.currentMediaItemIndex
         shuffleModeEnabled.value = newPlayer.shuffleModeEnabled
         repeatMode.value = newPlayer.repeatMode
-        publishQueueSnapshot()
+        refreshQueue(newPlayer, refreshWindows = true)
         updateCanSkipPreviousAndNext()
 
         Timber.tag(TAG).d("Attached to new player instance: $newPlayer")
@@ -771,6 +777,7 @@ class PlayerConnection(
     }
 
     override fun onPlaybackStateChanged(state: Int) {
+        if (attachedPlayer !== player) return
         playbackState.value = state
         error.value = player.playerError
     }
@@ -779,6 +786,7 @@ class PlayerConnection(
         newPlayWhenReady: Boolean,
         reason: Int,
     ) {
+        if (attachedPlayer !== player) return
         playWhenReady.value = newPlayWhenReady
     }
 
@@ -789,10 +797,7 @@ class PlayerConnection(
         if (attachedPlayer !== player) return
         publishProgress(newPlayback = true)
         showMetadata(mediaItem?.metadata)
-        currentMediaItemIndex.value = player.currentMediaItemIndex
-        currentWindowIndex.value = player.getCurrentQueueIndex()
-        publishQueueSnapshot()
-        updateCanSkipPreviousAndNext()
+        // Queue and skip state publish after the whole event batch in onEvents.
     }
 
     override fun onPositionDiscontinuity(
@@ -806,11 +811,22 @@ class PlayerConnection(
     override fun onEvents(player: Player, events: Player.Events) {
         if (player !== attachedPlayer || player !== service.player) return
         if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) positionAdvancing.value = player.isPlaying
+        val rebuildWindows = events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+            events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)
+        if (rebuildWindows || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY)
+        ) refreshQueue(player, refreshWindows = rebuildWindows)
+        if (rebuildWindows || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+            events.contains(Player.EVENT_REPEAT_MODE_CHANGED) ||
+            events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)
+        ) updateCanSkipPreviousAndNext()
         publishProgress()
     }
 
     override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
         super.onTracksChanged(tracks)
+        if (attachedPlayer !== player) return
         val format = player.audioFormat ?: return
         val mediaItem = player.currentMediaItem ?: return
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -834,6 +850,8 @@ class PlayerConnection(
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "Error updating local format entity")
             }
@@ -881,28 +899,21 @@ class PlayerConnection(
     ) {
         if (attachedPlayer !== player) return
         publishProgress()
-        queueWindows.value = player.getQueueWindows()
-        queueTitle.value = service.queueTitle
-        currentMediaItemIndex.value = player.currentMediaItemIndex
-        currentWindowIndex.value = player.getCurrentQueueIndex()
-        publishQueueSnapshot()
-        updateCanSkipPreviousAndNext()
+        // Timeline, current occurrence and shuffle are sampled together in onEvents.
     }
 
     override fun onShuffleModeEnabledChanged(enabled: Boolean) {
+        if (attachedPlayer !== player) return
         shuffleModeEnabled.value = enabled
-        queueWindows.value = player.getQueueWindows()
-        currentWindowIndex.value = player.getCurrentQueueIndex()
-        publishQueueSnapshot()
-        updateCanSkipPreviousAndNext()
     }
 
     override fun onRepeatModeChanged(mode: Int) {
+        if (attachedPlayer !== player) return
         repeatMode.value = mode
-        updateCanSkipPreviousAndNext()
     }
 
     override fun onPlayerErrorChanged(playbackError: PlaybackException?) {
+        if (attachedPlayer !== player) return
         if (playbackError != null) {
             reportException(playbackError)
         }
@@ -910,9 +921,10 @@ class PlayerConnection(
     }
 
     private fun updateCanSkipPreviousAndNext() {
-        if (!player.currentTimeline.isEmpty) {
-            val window =
-                player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+        val timeline = player.currentTimeline
+        val index = player.currentMediaItemIndex
+        if (index in 0 until timeline.windowCount) {
+            val window = timeline.getWindow(index, Timeline.Window())
             canSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
                     !window.isLive ||
                     player.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)

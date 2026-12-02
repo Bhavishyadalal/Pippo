@@ -883,7 +883,10 @@ class BottomSheetState(
     val isExpandedOrExpanding by derivedStateOf { anchor() == expandedAnchor }
 
     val progress by derivedStateOf {
-        1f - (animatable.upperBound!! - animatable.value) / (animatable.upperBound!! - collapsedBound)
+        val travel = (animatable.upperBound!! - collapsedBound).value
+        if (travel <= 0f) {
+            if (anchor() == expandedAnchor) 1f else 0f
+        } else ((animatable.value - collapsedBound).value / travel).takeIf { it.isFinite() } ?: 0f
     }
 
     var horizontalOffset by androidx.compose.runtime.mutableFloatStateOf(0f)
@@ -1153,7 +1156,16 @@ fun rememberBottomSheetState(
             // running within a frame, and this then stands down
             delay(SheetSettleGraceMs)
             // launched on its own, so the next emission (the animation starting) can't cancel it
-            coroutineScope.launch { animatable.animateTo(target, PlayerSheetAnimationSpec) }
+            coroutineScope.launch {
+                val latestTarget = when (previousAnchor) {
+                    expandedAnchor -> state.expandedBound
+                    collapsedAnchor -> state.collapsedBound
+                    else -> state.dismissedBound
+                }
+                if (!state.isHeld && !animatable.isRunning && latestTarget == target && animatable.value != target) {
+                    animatable.animateTo(target, PlayerSheetAnimationSpec)
+                }
+            }
         }
     }
     return state

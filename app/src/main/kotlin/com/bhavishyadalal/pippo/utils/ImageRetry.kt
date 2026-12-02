@@ -6,6 +6,9 @@ import coil3.network.HttpException
 import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import timber.log.Timber
 import java.io.IOException
 
@@ -19,12 +22,15 @@ object ImageRetry : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         if (chain.request.extras[Skip] == true) return chain.proceed()
         var result = chain.proceed()
-        if (!chain.request.networkCachePolicy.readEnabled || !isFromWeb(chain.request.data)) return result
+        if (!chain.request.networkCachePolicy.readEnabled || !isFromWeb(chain.request.data) || OfflineMode.isOn) return result
         var tries = 0
         for (wait in RetryWaitsMs) {
             val error = result as? ErrorResult ?: return result
+            (error.throwable as? CancellationException)?.let { throw it }
             if (!worthAnotherTry(error.throwable)) return result
             delay(wait)
+            currentCoroutineContext().ensureActive()
+            if (OfflineMode.isOn) return result
             tries++
             result = chain.proceed()
         }

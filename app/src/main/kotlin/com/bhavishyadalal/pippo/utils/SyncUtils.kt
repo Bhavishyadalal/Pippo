@@ -112,20 +112,27 @@ class SyncUtils @Inject constructor(
     private val syncJob = SupervisorJob()
     private val syncScope = CoroutineScope(Dispatchers.IO + syncJob + exceptionHandler)
 
-    private data class QueuedSync(val operation: SyncOperation, val generation: Long, val account: Long)
+    private data class QueuedSync(val operation: SyncOperation, val generation: Long, val account: Long, val scheduled: Boolean = false)
     private val operationLock = Mutex()
+    private val autoSyncPending = java.util.concurrent.atomic.AtomicReference<QueuedSync?>(null)
     private val syncGeneration = java.util.concurrent.atomic.AtomicLong()
-    private val syncChannel = Channel<QueuedSync>(Channel.BUFFERED)
+    private val syncChannel = Channel<QueuedSync>(Channel.BUFFERED, onUndeliveredElement = { queued ->
+        if (queued.scheduled) autoSyncPending.compareAndSet(queued, null)
+    })
 
     private suspend fun enqueue(operation: SyncOperation) {
         syncChannel.send(QueuedSync(operation, syncGeneration.get(), com.bhavishyadalal.pippo.App.currentAccountRevision()))
     }
 
-    private suspend fun serialized(block: suspend () -> Unit) {
+    private fun ownsSync(generation: Long, account: Long): Boolean =
+        generation == syncGeneration.get() && com.bhavishyadalal.pippo.App.ownsAccountChange(account)
+
+    private suspend fun serialized(block: suspend (() -> Boolean) -> Unit) {
         val generation = syncGeneration.get()
         val account = com.bhavishyadalal.pippo.App.currentAccountRevision()
+        val owns = { ownsSync(generation, account) }
         operationLock.withLock {
-            if (generation == syncGeneration.get() && com.bhavishyadalal.pippo.App.ownsAccountChange(account)) block()
+            if (owns()) block(owns)
         }
     }
 
@@ -163,7 +170,11 @@ class SyncUtils @Inject constructor(
                 try {
                     operationLock.withLock {
                         if (queued.generation == syncGeneration.get() && com.bhavishyadalal.pippo.App.ownsAccountChange(queued.account)) {
-                            processOperation(queued.operation)
+                            if (queued.scheduled) {
+                                executeScheduledFullSync(queued)
+                            } else {
+                                processOperation(queued)
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
@@ -171,23 +182,26 @@ class SyncUtils @Inject constructor(
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Timber.e(e, "Error processing sync operation: ${queued.operation.javaClass.simpleName}")
+                } finally {
+                    if (queued.scheduled) autoSyncPending.compareAndSet(queued, null)
                 }
             }
         }
     }
 
-    private suspend fun processOperation(operation: SyncOperation) {
-        when (operation) {
-            is SyncOperation.FullSync -> executeFullSync(manual = false)
+    private suspend fun processOperation(queued: QueuedSync) {
+        val owns = { ownsSync(queued.generation, queued.account) }
+        when (val operation = queued.operation) {
+            is SyncOperation.FullSync -> executeFullSync(false, queued.generation, queued.account)
             is SyncOperation.LikedSongs -> executeSyncLikedSongs()
             is SyncOperation.LibrarySongs -> executeSyncLibrarySongs()
             is SyncOperation.UploadedSongs -> executeSyncUploadedSongs()
             is SyncOperation.LikedAlbums -> executeSyncLikedAlbums()
             is SyncOperation.UploadedAlbums -> executeSyncUploadedAlbums()
             is SyncOperation.ArtistsSubscriptions -> executeSyncArtistsSubscriptions()
-            is SyncOperation.SavedPlaylists -> executeSyncSavedPlaylists()
-            is SyncOperation.AutoSyncPlaylists -> executeSyncAutoSyncPlaylists()
-            is SyncOperation.SinglePlaylist -> executeSyncPlaylistUnlocked(operation.browseId, operation.playlistId)
+            is SyncOperation.SavedPlaylists -> executeSyncSavedPlaylists(owns)
+            is SyncOperation.AutoSyncPlaylists -> executeSyncAutoSyncPlaylists(owns)
+            is SyncOperation.SinglePlaylist -> executeSyncPlaylistUnlocked(operation.browseId, operation.playlistId, owns)
             is SyncOperation.LikeSong -> executeLikeSong(operation.song)
             is SyncOperation.CleanupDuplicates -> executeCleanupDuplicatePlaylists()
             is SyncOperation.ClearAllSynced -> executeClearAllSyncedContent()
@@ -242,34 +256,63 @@ class SyncUtils @Inject constructor(
     }
 
     suspend fun performFullSyncSuspend(manual: Boolean = false) {
-        if (!isLoggedIn()) {
-            Timber.w("Skipping full sync - user not logged in")
-            return
+        val generation = syncGeneration.get()
+        val account = com.bhavishyadalal.pippo.App.currentAccountRevision()
+        operationLock.withLock {
+            executeFullSync(manual, generation, account)
         }
-        serialized { executeFullSync(manual) }
+    }
+
+    internal suspend fun <T : Any> withManualOperation(
+        account: Long,
+        block: suspend (suspend () -> Boolean, () -> Boolean) -> T,
+    ): T? {
+        val generation = syncGeneration.get()
+        val owns = { ownsSync(generation, account) }
+        return operationLock.withLock {
+            if (!owns()) return@withLock null
+            val result = block(
+                { if (owns()) executeFullSync(true, generation, account) else false },
+                owns,
+            )
+            result.takeIf { owns() }
+        }
     }
 
     fun tryAutoSync() {
+        val queued = QueuedSync(SyncOperation.FullSync, syncGeneration.get(),
+            com.bhavishyadalal.pippo.App.currentAccountRevision(), scheduled = true)
+        if (!autoSyncPending.compareAndSet(null, queued)) return
         syncScope.launch {
-            if (!isLoggedIn()) {
-                Timber.d("Skipping auto sync - user not logged in")
-                return@launch
+            try {
+                syncChannel.send(queued)
+            } catch (failure: Exception) {
+                autoSyncPending.compareAndSet(queued, null)
+                throw failure
             }
+        }
+    }
 
-            if (!context.isSyncEnabled() || !context.isInternetConnected()) {
-                return@launch
-            }
+    // Called only by the existing queue processor under operationLock. Cancellation
+    // of that processor therefore cancels scheduled full syncs as well.
+    private suspend fun executeScheduledFullSync(queued: QueuedSync) {
+        if (!isLoggedIn() || !context.isSyncEnabled() || !context.isInternetConnected() ||
+            context.dataStore.get(YtSyncHoldKey, false)) return
+        val lastSync = context.dataStore.data.first()[LastFullSyncKey] ?: 0L
+        val now = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+        if (lastSync > 0 && now >= lastSync && now - lastSync < SYNC_COOLDOWN) return
+        if (queued.generation != syncGeneration.get() ||
+            !com.bhavishyadalal.pippo.App.ownsAccountChange(queued.account)) return
 
-            val lastSync = context.dataStore.get(LastFullSyncKey, 0L)
-            val currentTime = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
-            if (lastSync > 0 && (currentTime - lastSync) < SYNC_COOLDOWN) {
-                return@launch
-            }
-
-            enqueue(SyncOperation.FullSync)
-
+        if (executeFullSync(false, queued.generation, queued.account) &&
+            queued.generation == syncGeneration.get() &&
+            com.bhavishyadalal.pippo.App.ownsAccountChange(queued.account)
+        ) {
             context.dataStore.edit { settings ->
-                settings[LastFullSyncKey] = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+                if (queued.generation == syncGeneration.get() &&
+                    com.bhavishyadalal.pippo.App.ownsAccountChange(queued.account)) {
+                    settings[LastFullSyncKey] = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+                }
             }
         }
     }
@@ -432,8 +475,8 @@ class SyncUtils @Inject constructor(
     suspend fun syncLikedAlbumsSuspend() = serialized { executeSyncLikedAlbums() }
     suspend fun syncUploadedAlbumsSuspend() = serialized { executeSyncUploadedAlbums() }
     suspend fun syncArtistsSubscriptionsSuspend() = serialized { executeSyncArtistsSubscriptions() }
-    suspend fun syncSavedPlaylistsSuspend() = serialized { executeSyncSavedPlaylists() }
-    suspend fun syncAutoSyncPlaylistsSuspend() = serialized { executeSyncAutoSyncPlaylists() }
+    suspend fun syncSavedPlaylistsSuspend() = serialized { owns -> executeSyncSavedPlaylists(owns) }
+    suspend fun syncAutoSyncPlaylistsSuspend() = serialized { owns -> executeSyncAutoSyncPlaylists(owns) }
     suspend fun cleanupDuplicatePlaylistsSuspend() = serialized { executeCleanupDuplicatePlaylists() }
     suspend fun clearAllSyncedContentSuspend() = serialized { executeClearAllSyncedContent() }
 
@@ -444,56 +487,87 @@ class SyncUtils @Inject constructor(
 
     suspend fun syncAllArtistsSuspend() = serialized { executeSyncArtistsSubscriptions() }
 
-    private suspend fun executeFullSync(manual: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun executeFullSync(
+        manual: Boolean,
+        generation: Long,
+        account: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        // Use the owner captured at admission, not one read after a suspend point.
+        val stillOwned = { ownsSync(generation, account) }
+        if (!stillOwned()) return@withContext false
         if (!isLoggedIn()) {
             Timber.w("Skipping full sync - user not logged in")
-            return@withContext
+            return@withContext false
         }
         if (!manual && context.dataStore.get(YtSyncHoldKey, false)) {
             Timber.d("Skipping auto sync - an undo is holding YouTube pulls")
-            return@withContext
+            return@withContext false
         }
 
-        SyncUndo.begin(context, database)
-
-        updateState { copy(overallStatus = SyncStatus.Syncing, currentOperation = "Starting full sync") }
+        if (!stillOwned()) return@withContext false
+        updateState { SyncState(overallStatus = SyncStatus.Syncing, currentOperation = "Starting full sync") }
 
         try {
-
-            if (context.dataStore.get(YtSyncLikedSongsKey, true)) {
+            if (!stillOwned()) return@withContext false
+            SyncUndo.begin(context, database)
+            val syncLiked = context.dataStore.get(YtSyncLikedSongsKey, true)
+            if (!stillOwned()) return@withContext false
+            if (syncLiked) {
                 executeSyncLikedSongs()
                 delay(DB_OPERATION_DELAY_MS)
             }
 
+            if (!stillOwned()) return@withContext false
             executeSyncLibrarySongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncUploadedSongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncLikedAlbums()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncUploadedAlbums()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncArtistsSubscriptions()
             delay(DB_OPERATION_DELAY_MS)
 
-            executeSyncSavedPlaylists()
+            if (!stillOwned()) return@withContext false
+            executeSyncSavedPlaylists(stillOwned)
             delay(DB_OPERATION_DELAY_MS)
 
-            executeSyncAutoSyncPlaylists()
-
-            context.dataStore.edit { it[YtSyncSourcesTaggedKey] = true }
+            if (!stillOwned()) return@withContext false
+            val autoPlaylistsComplete = executeSyncAutoSyncPlaylists(stillOwned)
+            val state = _syncState.value
+            val expected = listOf(state.librarySongs, state.uploadedSongs, state.likedAlbums,
+                state.uploadedAlbums, state.artists, state.playlists) +
+                if (syncLiked) listOf(state.likedSongs) else emptyList()
+            if (!stillOwned()) return@withContext false
+            if (!autoPlaylistsComplete || expected.any { it != SyncStatus.Completed }) {
+                updateState { copy(overallStatus = SyncStatus.Error("Sync incomplete"), currentOperation = "") }
+                return@withContext false
+            }
+            context.dataStore.edit { if (stillOwned()) it[YtSyncSourcesTaggedKey] = true }
+            if (!stillOwned()) return@withContext false
             updateState { copy(overallStatus = SyncStatus.Completed, currentOperation = "") }
             Timber.d("Full sync completed successfully")
+            true
         } catch (e: CancellationException) {
+            if (stillOwned()) updateState { SyncState() }
             throw e
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
             Timber.e(e, "Error during full sync")
-            updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
+            if (stillOwned()) updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
+            false
+        } finally {
+            // Every caller owns operationLock. No newer sync has acquired it yet.
+            // Do not leave stale per-section progress on screen after ownership changes.
+            if (!stillOwned()) updateState { SyncState() }
         }
     }
 
@@ -998,8 +1072,8 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    private suspend fun executeSyncSavedPlaylists() = withContext(Dispatchers.IO) {
-        if (!isLoggedIn()) {
+    private suspend fun executeSyncSavedPlaylists(owns: () -> Boolean) = withContext(Dispatchers.IO) {
+        if (!owns() || !isLoggedIn()) {
             Timber.w("Skipping syncSavedPlaylists - user not logged in")
             return@withContext
         }
@@ -1025,9 +1099,11 @@ class SyncUtils @Inject constructor(
                     val linkedIds = localPlaylists.mapNotNull { it.playlist.browseId }.toSet()
                     val remotePlaylists = if (picked.isEmpty()) allRemotePlaylists
                     else allRemotePlaylists.filter { it.id in picked || it.id in linkedIds }
+                    if (!owns()) return@withContext
                     localPlaylists.filterNot { it.playlist.browseId in remoteIds }
                         .filterNot { it.playlist.browseId == null }
                         .forEach { playlist ->
+                            if (!owns()) return@withContext
                             try {
                                 database.update(playlist.playlist.localToggleLike())
                                 delay(DB_OPERATION_DELAY_MS)
@@ -1039,6 +1115,7 @@ class SyncUtils @Inject constructor(
 
                     val tagAll = !sourcesTagged()
                     for (playlist in remotePlaylists) {
+                        if (!owns()) return@withContext
                         try {
                             var playlistEntity = localPlaylists.find { it.playlist.browseId == playlist.id }?.playlist
                             val created = playlistEntity == null
@@ -1064,7 +1141,7 @@ class SyncUtils @Inject constructor(
                                 Timber.d("syncSavedPlaylists: Updated existing playlist ${playlist.title} (${playlist.id})")
                             }
 
-                            if (created || tagAll) {
+                            if (owns() && (created || tagAll)) {
                                 database.insert(
                                     ImportedPlaylist(
                                         playlistId = playlistEntity.id,
@@ -1075,7 +1152,7 @@ class SyncUtils @Inject constructor(
                                 )
                             }
 
-                            executeSyncPlaylistUnlocked(playlist.id, playlistEntity.id)
+                            executeSyncPlaylistUnlocked(playlist.id, playlistEntity.id, owns)
                             delay(DB_OPERATION_DELAY_MS)
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
@@ -1083,6 +1160,7 @@ class SyncUtils @Inject constructor(
                         }
                     }
 
+                    if (!owns()) return@withContext
                     updateState { copy(playlists = SyncStatus.Completed) }
                     Timber.d("Synced ${remotePlaylists.size} saved playlists")
                 } catch (e: Exception) {
@@ -1100,30 +1178,37 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    private suspend fun executeSyncAutoSyncPlaylists() = withContext(Dispatchers.IO) {
-        if (!isLoggedIn()) {
+    private suspend fun executeSyncAutoSyncPlaylists(owns: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!owns() || !isLoggedIn()) {
             Timber.w("Skipping syncAutoSyncPlaylists - user not logged in")
-            return@withContext
+            return@withContext false
         }
 
         try {
+            var complete = true
             val autoSyncPlaylists = database.playlistsByNameAsc().first()
                 .filter { it.playlist.isAutoSync && it.playlist.browseId != null }
 
             Timber.d("syncAutoSyncPlaylists: Found ${autoSyncPlaylists.size} playlists to sync")
 
             autoSyncPlaylists.forEach { playlist ->
+                if (!owns()) return@withContext false
                 try {
-                    executeSyncPlaylistUnlocked(playlist.playlist.browseId!!, playlist.playlist.id)
+                    if (executeSyncPlaylistUnlocked(playlist.playlist.browseId!!, playlist.playlist.id, owns) != PlaylistSyncResult.Applied) {
+                        complete = false
+                    }
                     delay(DB_OPERATION_DELAY_MS)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
+                    complete = false
+                    Timber.e(e, "Failed to sync playlist")
                 }
             }
+            complete && owns()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Timber.e(e, "Error syncing auto-sync playlists")
+            false
         }
     }
 
@@ -1132,22 +1217,24 @@ class SyncUtils @Inject constructor(
     internal suspend fun executeSyncPlaylist(browseId: String, playlistId: String): PlaylistSyncResult {
         val generation = syncGeneration.get()
         val account = com.bhavishyadalal.pippo.App.currentAccountRevision()
-        return operationLock.withLock {
-            if (generation != syncGeneration.get() || !com.bhavishyadalal.pippo.App.ownsAccountChange(account)) PlaylistSyncResult.Deferred
-            else executeSyncPlaylistUnlocked(browseId, playlistId)
-        }
+        val owns = { ownsSync(generation, account) }
+        return operationLock.withLock { executeSyncPlaylistUnlocked(browseId, playlistId, owns) }
     }
 
-    private suspend fun executeSyncPlaylistUnlocked(browseId: String, playlistId: String): PlaylistSyncResult =
-        withContext(Dispatchers.IO) {
-            PlaylistMutationGate.run(playlistId, wait = false) {
-                reconcilePlaylist(browseId, playlistId)
-            } ?: PlaylistSyncResult.Deferred
-        }
+    private suspend fun executeSyncPlaylistUnlocked(
+        browseId: String,
+        playlistId: String,
+        owns: () -> Boolean,
+    ): PlaylistSyncResult = withContext(Dispatchers.IO) {
+        if (!owns()) return@withContext PlaylistSyncResult.Superseded
+        PlaylistMutationGate.run(playlistId, wait = false) {
+            reconcilePlaylist(browseId, playlistId, owns)
+        } ?: PlaylistSyncResult.Deferred
+    }
 
-    private suspend fun reconcilePlaylist(browseId: String, playlistId: String): PlaylistSyncResult =
+    private suspend fun reconcilePlaylist(browseId: String, playlistId: String, owns: () -> Boolean): PlaylistSyncResult =
         try {
-            reconcilePlaylistSnapshot(browseId, playlistId)
+            reconcilePlaylistSnapshot(browseId, playlistId, owns)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -1155,20 +1242,27 @@ class SyncUtils @Inject constructor(
             PlaylistSyncResult.Failed
         }
 
-    private suspend fun reconcilePlaylistSnapshot(browseId: String, playlistId: String): PlaylistSyncResult {
+    private suspend fun reconcilePlaylistSnapshot(
+        browseId: String,
+        playlistId: String,
+        owns: () -> Boolean,
+    ): PlaylistSyncResult {
         var before: List<PlaylistSongMap>? = null
         database.withTransaction {
-            if (playlistEntity(playlistId)?.browseId == browseId) {
+            if (owns() && playlistEntity(playlistId)?.browseId == browseId) {
                 before = playlistSongMaps(playlistId, Int.MIN_VALUE)
             }
         }
         val original = before ?: return PlaylistSyncResult.Superseded
-        val page = withRetry { YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow() }.getOrThrow()
+        val page = withRetry {
+            if (!owns()) return@withRetry null
+            YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow()
+        }.getOrThrow() ?: return PlaylistSyncResult.Superseded
         val songs = page.songs.map(SongItem::toMediaMetadata)
         val remote = songs.map { RemotePlaylistOccurrence(it.id, it.setVideoId) }
         var committed = false
         database.withTransaction {
-            if (playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
+            if (!owns() || playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
             val local = playlistSongMaps(playlistId, Int.MIN_VALUE)
             // Defer reconciliation if a user edit arrived during this remote snapshot.
             if (local != original) return@withTransaction
@@ -1189,7 +1283,7 @@ class SyncUtils @Inject constructor(
             }
             committed = true
         }
-        if (committed) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
+        if (committed && owns()) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
         return if (committed) PlaylistSyncResult.Applied else PlaylistSyncResult.Superseded
     }
 

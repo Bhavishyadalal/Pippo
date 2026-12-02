@@ -457,4 +457,6 @@
     <string name="pippo_download_verifying">Checking saved file…</string>
     <string name="pippo_download_missing_bytes">Saved file is missing or incomplete</string>
     <string name="pippo_tv_copy_busy">A phone transfer is already in progress.</string>
+    <string name="pippo_previous_track">Previous track</string>
+    <string name="pippo_next_track">Next track</string>
 </resources>

@@ -17,6 +17,12 @@ import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.bhavishyadalal.pippo.modules.SharedLookups
+import com.bhavishyadalal.pippo.utils.OfflineMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,11 +34,21 @@ import kotlinx.coroutines.withContext
  */
 object CoverThemeColor {
     private val cache = LruCache<String, Int>(96)
+    private val requests = SharedLookups<Pair<String, Boolean>, Color?>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private val samples = Semaphore(2)
 
     fun cached(url: String?): Color? = url?.let { cache.get(it) }?.let { Color(it) }
 
     suspend fun extract(context: Context, url: String): Color? {
         cached(url)?.let { return it }
+        return requests.get(url to OfflineMode.isOn) {
+            samples.withPermit {
+                cached(url) ?: extractUncached(context.applicationContext, url)
+            }
+        }
+    }
+
+    private suspend fun extractUncached(context: Context, url: String): Color? {
         return try {
             withContext(Dispatchers.IO) {
                 val request = ImageRequest.Builder(context)
@@ -75,7 +91,7 @@ object CoverThemeColor {
 fun rememberCoverThemeColor(url: String?): State<Color?> {
     val context = LocalContext.current
     val state = remember(url) { mutableStateOf(CoverThemeColor.cached(url)) }
-    LaunchedEffect(url) {
+    LaunchedEffect(context, url) {
         if (url != null && state.value == null) {
             state.value = CoverThemeColor.extract(context, url)
         }

@@ -3,6 +3,9 @@
 package com.bhavishyadalal.pippo.importer
 
 import android.content.Context
+import android.util.AtomicFile
+import java.io.File
+import java.io.FileNotFoundException
 import com.bhavishyadalal.pippo.db.MusicDatabase
 import com.mochyy.mochymusic.db.entities.ImportSession
 import com.bhavishyadalal.pippo.extensions.isUserLoggedIn
@@ -40,7 +43,36 @@ class MusicImportService @Inject constructor(
     @Volatile private var runningJob: Job? = null
     private val workerLock = kotlinx.coroutines.sync.Mutex()
 
-    private val _progress = MutableStateFlow(ImportProgress())
+    // Persist only the existence of an unfinished operation, never its credentials,
+    // source URL or in-memory matching request. Already committed Room data stays intact.
+    private val interruptionMarker = AtomicFile(File(context.noBackupFilesDir, "music_import_active_v1"))
+    private fun interruptedImport(): Boolean = try {
+        interruptionMarker.readFully()
+        true
+    } catch (_: FileNotFoundException) {
+        false
+    } catch (error: Exception) {
+        Timber.w(error, "Could not read import recovery marker")
+        true
+    }
+
+    private fun markImportActive() {
+        val output = interruptionMarker.startWrite()
+        try {
+            output.write(byteArrayOf(1))
+            interruptionMarker.finishWrite(output)
+        } catch (error: Exception) {
+            interruptionMarker.failWrite(output)
+            throw error
+        }
+    }
+
+    private val _progress = MutableStateFlow(
+        if (interruptedImport()) ImportProgress(
+            isDone = true,
+            error = "The previous import may have been interrupted. Check your library and retry or re-sync if needed.",
+        ) else ImportProgress(),
+    )
     val progress: StateFlow<ImportProgress> = _progress.asStateFlow()
 
     /** the work itself; one import or re-sync runs at a time, so they share it */
@@ -54,7 +86,18 @@ class MusicImportService @Inject constructor(
 
     // LAZY admission ensures completion (including cancellation before entry) owns the registered job.
     private fun launchOwned(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
-        val job = importScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY, block = block)
+        val job = importScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            markImportActive()
+            try {
+                block()
+                interruptionMarker.delete()
+            } catch (cancelled: CancellationException) {
+                // Both import paths finish their non-cancellable cleanup before cancellation
+                // reaches here. A process death cannot execute this handler.
+                interruptionMarker.delete()
+                throw cancelled
+            }
+        }
         runningJob = job
         job.invokeOnCompletion { error ->
             synchronized(this) {
@@ -210,7 +253,11 @@ class MusicImportService @Inject constructor(
     /** forgets a finished import's summary so the next one starts clean */
     @Synchronized
     fun clearFinished() {
-        if (!isRunning) _progress.value = ImportProgress()
+        if (!isRunning) {
+            // Explicit dismissal acknowledges an interruption notice. No library rows are removed.
+            interruptionMarker.delete()
+            _progress.value = ImportProgress()
+        }
     }
 
     /** early imports made a playlist named after the service and never filled the library, file their songs into the library once and keep the playlist since it may have been edited */

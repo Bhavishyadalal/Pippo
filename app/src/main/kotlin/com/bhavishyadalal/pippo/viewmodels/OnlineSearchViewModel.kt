@@ -86,6 +86,9 @@ constructor(
                         obsoleteJobs.forEach { it.cancel() }
                     }
                     val key = selected?.value.orEmpty()
+                    // A hidden tab's continuation cannot publish; don't keep downloading it.
+                    val retired = loadingMore.keys.filter { it != key }
+                    retired.forEach { loadingMore.remove(it)?.cancel() }
                     if (if (selected == null) summaryPage != null else viewStateMap[key] != null) return@collectLatest
                     firstPageErrors.remove(key)
                     try {
@@ -162,7 +165,7 @@ constructor(
                 throw e
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (viewStateMap[filter] === viewState) nextPageErrors[filter] = true
+                if (viewStateMap[filter] === viewState && this@OnlineSearchViewModel.filter.value == selected) nextPageErrors[filter] = true
                 reportException(e)
             } finally {
                 if (loadingMore[filter] === currentCoroutineContext()[Job]) loadingMore.remove(filter)

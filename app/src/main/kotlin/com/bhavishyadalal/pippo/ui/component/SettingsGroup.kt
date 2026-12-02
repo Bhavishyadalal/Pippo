@@ -104,7 +104,6 @@ private fun ClassicItems(items: List<SettingsItem>) {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        val visibleItems = items.filter { it.isVisible }
         items.forEach { item ->
             AnimatedVisibility(
                 visible = item.isVisible,
@@ -190,7 +189,7 @@ private fun ClusterRows(cluster: ItemCluster) {
     )
 
     // Expanded sub-menu background slightly brighter than accent surface
-    val pillColor = Color(0xFF282830).copy(alpha = pillAlpha)
+    val pillColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pillAlpha)
 
     Box(
         modifier = Modifier
@@ -292,7 +291,7 @@ private fun SettingsItemRow(
             Box(
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clip(item.iconShape ?: androidx.compose.foundation.shape.CircleShape)
                     .background(Color(0xFFE5E5EA)),
                 contentAlignment = Alignment.Center
             ) {
@@ -312,7 +311,7 @@ private fun SettingsItemRow(
                                     Color(0xFF1C1C1E).copy(alpha = 0.38f)
                                 else
                                     Color(0xFF1C1C1E),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         } else {
                             Image(
@@ -332,7 +331,7 @@ private fun SettingsItemRow(
                                 Color(0xFF1C1C1E).copy(alpha = 0.38f)
                             else
                                 Color(0xFF1C1C1E),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     } else {
                         Image(
@@ -378,7 +377,7 @@ private fun SettingsItemRow(
                     text = item.descriptionText,
                     style = MaterialTheme.typography.bodySmall,
                     color = descColor,
-                    maxLines = 2,
+                    maxLines = if (density.fontScale >= 1.3f || item.alwaysShowDescription) 4 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             } else if (item.descriptionText == null) {

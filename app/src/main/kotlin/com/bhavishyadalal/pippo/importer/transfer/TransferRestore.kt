@@ -223,7 +223,7 @@ object TransferRestore {
         if (File(staging, RestoreFileTransaction.FailedMarker).exists() &&
             runCatching { File(staging, "failure_shown").createNewFile() }.getOrDefault(false)
         ) {
-            return "Import couldn't finish. Your previous data was kept. Please import again."
+            return "Import couldn't finish. Your previous data was kept. Check storage space and file access, then import again."
         }
         val file = File(context.noBackupFilesDir, NoteName)
         if (!file.exists()) return null
@@ -234,7 +234,8 @@ object TransferRestore {
         return if (missing > 0) {
             "Welcome back! Your library is here, but $missing local ${if (missing == 1) "song wasn't" else "songs weren't"} found on this phone."
         } else {
-            "Welcome back! Your whole library is here."
+            if (note.optBoolean("legacy")) "Welcome back! Library restored. Check local files and download availability."
+            else "Welcome back! Library restored. Check local files and downloads before listening offline."
         }
     }
 

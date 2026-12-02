@@ -66,8 +66,10 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** big type with no padding above or below the glyphs, so stacked lines sit tight like a poster */
-internal fun posterType(size: TextUnit, weight: FontWeight = FontWeight.Bold) = TextStyle(
-    fontFamily = com.bhavishyadalal.pippo.ui.theme.InterFontFamily,
+internal fun posterType(size: TextUnit, weight: FontWeight = FontWeight.Bold) = posterTypeWithFont(size, weight, com.bhavishyadalal.pippo.ui.theme.InterFontFamily)
+
+private fun posterTypeWithFont(size: TextUnit, weight: FontWeight, font: androidx.compose.ui.text.font.FontFamily) = TextStyle(
+    fontFamily = font,
     fontSize = size,
     lineHeight = size * 0.96f,
     fontWeight = weight,
@@ -114,26 +116,32 @@ fun ExpressiveTitle(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val words = remember(text) { text.split(' ').filter { it.isNotBlank() } }
+    val words = remember(text) { text.split(Regex("\\s+")).filter { it.isNotBlank() } }
     val scales = remember(words) { wordScales(words) }
     val rtl = remember(text) { isRtlText(text) }
     val enter = remember(text) { Animatable(0f) }
     BoxWithConstraints(modifier) {
         val density = LocalDensity.current
         val fontFamilyResolver = LocalFontFamilyResolver.current
-        val layoutDirection = LocalLayoutDirection.current
         val maxWidth = constraints.maxWidth
         val maxHeight = constraints.maxHeight
-        val fitKey = TitleFitKey(text, baseSize, maxWidth, maxHeight, density.density, density.fontScale)
-        // kept through a resize until the new size is ready, so the words never blink out
-        val fit = remember(text) { mutableStateOf<TextUnit?>(TitleFits.get(fitKey)) }
+        val font = com.bhavishyadalal.pippo.ui.theme.InterFontFamily
+        val textDirection = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        val fitKey = TitleFitKey(text, baseSize, maxWidth, maxHeight, density.density, density.fontScale, font, textDirection)
+        // Keep the previous size through resize; never reuse the previous font's measurements.
+        val fit = remember(text, font, textDirection) { mutableStateOf<TextUnit?>(TitleFits.get(fitKey)) }
         // a long title tries up to nine sizes, which hitched the swipe that brought a new song in, so it's fitted off the main thread
-        LaunchedEffect(fitKey) {
+        LaunchedEffect(fitKey, fontFamilyResolver) {
             fit.value = TitleFits.get(fitKey) ?: withContext(Dispatchers.Default) {
-                fitTitle(TextMeasurer(fontFamilyResolver, density, layoutDirection, 16), words, scales, text.length, baseSize, maxWidth, maxHeight, density)
+                fitTitle(TextMeasurer(fontFamilyResolver, density, textDirection, 16), words, scales, text.length, baseSize, maxWidth, maxHeight, density, font)
             }.also { TitleFits.put(fitKey, it) }
         }
-        val fitted = fit.value ?: return@BoxWithConstraints
+        val fitted = fit.value
+        if (fitted == null) {
+            Text(text = text, color = color, style = posterTypeWithFont(baseSize * .75f, FontWeight.Bold, font),
+                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            return@BoxWithConstraints
+        }
         // the words rise in once they have a size to rise in at
         LaunchedEffect(text) { enter.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 180f)) }
         CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
@@ -146,11 +154,12 @@ fun ExpressiveTitle(
                     Text(
                         text = word,
                         color = color,
-                        style = titleWordStyle(fitted, scales[index]),
+                        style = titleWordStyle(fitted, scales[index], font),
                         maxLines = 1,
                         softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.graphicsLayer {
-                            val delay = index * 0.09f
+                            val delay = index * minOf(0.09f, 0.55f / (words.size - 1).coerceAtLeast(1))
                             val p = ((enter.value - delay) / (1f - delay).coerceAtLeast(0.2f)).coerceIn(0f, 1f)
                             translationY = (1f - p) * 30.dp.toPx()
                             alpha = p
@@ -173,13 +182,15 @@ private data class TitleFitKey(
     val maxHeight: Int,
     val density: Float,
     val fontScale: Float,
+    val font: androidx.compose.ui.text.font.FontFamily,
+    val direction: LayoutDirection,
 )
 
 // titles already fitted, so a song coming back round (or its next slot in the row) is set at once
 private val TitleFits = android.util.LruCache<TitleFitKey, TextUnit>(48)
 
-private fun titleWordStyle(size: TextUnit, scale: Float) =
-    posterType(size * scale, if (scale > 1f) FontWeight.Black else FontWeight.Bold)
+private fun titleWordStyle(size: TextUnit, scale: Float, font: androidx.compose.ui.text.font.FontFamily) =
+    posterTypeWithFont(size * scale, if (scale > 1f) FontWeight.Black else FontWeight.Bold, font)
 
 /**
  * The size a title is set at. Long titles start smaller, the way a poster sets them, then step
@@ -195,10 +206,11 @@ private fun fitTitle(
     maxWidth: Int,
     maxHeight: Int,
     density: androidx.compose.ui.unit.Density,
+    font: androidx.compose.ui.text.font.FontFamily,
 ): TextUnit {
     var size = baseSize * kotlin.math.sqrt((14f / length.coerceAtLeast(1)).coerceIn(0.52f, 1f))
     repeat(8) {
-        if (titleFits(measurer, words, scales, size, maxWidth, maxHeight, density)) return size
+        if (titleFits(measurer, words, scales, size, maxWidth, maxHeight, density, font)) return size
         size *= 0.9f
     }
     return size
@@ -213,13 +225,14 @@ private fun titleFits(
     maxWidth: Int,
     maxHeight: Int,
     density: androidx.compose.ui.unit.Density,
+    font: androidx.compose.ui.text.font.FontFamily,
 ): Boolean {
     val spacing = with(density) { (size.value * TitleSpacing).dp.toPx() }
     var rowWidth = 0f
     var rowHeight = 0f
     var total = 0f
     words.forEachIndexed { i, word ->
-        val layout = measurer.measure(word, titleWordStyle(size, scales[i]), maxLines = 1, softWrap = false, constraints = Constraints())
+        val layout = measurer.measure(word, titleWordStyle(size, scales[i], font), maxLines = 1, softWrap = false, constraints = Constraints())
         val w = layout.size.width.toFloat()
         if (w > maxWidth) return false
         if (rowWidth > 0f && rowWidth + spacing + w > maxWidth) {
