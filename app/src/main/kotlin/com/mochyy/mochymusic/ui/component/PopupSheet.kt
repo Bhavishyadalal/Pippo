@@ -496,7 +496,12 @@ private class FrameMotion(
     private fun run(target: Float, velocity: Float, onEnd: () -> Unit) {
         job?.cancel()
         job = scope.launch {
-            animate(frame.offset, target, velocity, PopupSpring) { value, _ -> frame.offset = value }
+            // Keep an interrupted spring inside the sheet's real travel. Its velocity
+            // can otherwise overshoot the off-screen bound or expose a gap above it.
+            animate(frame.offset.coerceIn(0f, 1f), target, velocity.takeIf { it.isFinite() } ?: 0f, PopupSpring) { value, _ ->
+                frame.offset = value.coerceIn(0f, 1f)
+            }
+            frame.offset = target
             onEnd()
         }
     }
