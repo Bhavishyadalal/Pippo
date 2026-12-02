@@ -25,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -35,6 +36,7 @@ internal object ArtworkLoader {
     private val requests = SharedLookups<Request, Attempt>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val prefetches = SharedLookups<String, Boolean>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val visibleWork = Semaphore(3)
+    private val speculativeWork = Semaphore(1)
     private val missing = LruCache<String, Long>(128)
     private val refreshAfter = LruCache<String, Long>(128)
     private const val PreferredTimeoutMs = 4_000L
@@ -90,11 +92,15 @@ internal object ArtworkLoader {
                 }
                 load(context, primary, pixels, cachedOnly = !online)
             }
+            val hasMemoryPreview = bestEdge > 0
             val preview = async {
-                if (bestEdge > 0) return@async null
+                if (hasMemoryPreview) return@async null
                 val legacy = url.resize(pixels, pixels)
-                val candidate = listOf(thumbnail, fallback, url, legacy).distinct().firstOrNull {
-                    it != primary && diskAllowed() && loader.diskCache?.openSnapshot(it)?.use { true } == true
+                // Disk-cache index/snapshot access must not block the drawing thread.
+                val candidate = withContext(Dispatchers.IO) {
+                    listOf(thumbnail, fallback, url, legacy).distinct().firstOrNull {
+                        it != primary && diskAllowed() && loader.diskCache?.openSnapshot(it)?.use { true } == true
+                    }
                 }
                 if (candidate != null) return@async load(context, candidate, ArtworkResolution.Thumbnail, cachedOnly = true).image
                 if (online && large && thumbnail != primary && thumbnail != url && canRetryUpgrade(context)) {
@@ -154,6 +160,9 @@ internal object ArtworkLoader {
         val preferred = ArtworkResolution.variants(url).preferred
         if ((missing.get(preferred) ?: 0L) > SystemClock.elapsedRealtime()) return true
         return prefetches.get(preferred) {
+            speculativeWork.withPermit {
+            // Recheck policy after admission, not only when the request was queued.
+            if (!diskAllowed() || OfflineMode.isOn || DataSaver.isActive(context)) return@withPermit false
             if (disk.openSnapshot(preferred)?.use { true } == true) true else {
                 val request = ImageRequest.Builder(context.applicationContext)
                     .data(preferred)
@@ -162,6 +171,7 @@ internal object ArtworkLoader {
                     .apply { extras[ImageRetry.Skip] = true }
                     .build()
                 withTimeoutOrNull(PreferredTimeoutMs) { loader.execute(request) } is SuccessResult
+            }
             }
         }
     }
@@ -205,8 +215,8 @@ internal object ArtworkLoader {
                 }
                 .build()
             val result = visibleWork.withPermit {
-                if (cachedOnly) loader.execute(request)
-                else withTimeoutOrNull(PreferredTimeoutMs) { loader.execute(request) }
+                if (!cachedOnly && remote && OfflineMode.isOn) return@withPermit null
+                withTimeoutOrNull(PreferredTimeoutMs) { loader.execute(request) }
             }
             if (refresh && result is SuccessResult) {
                 val image = result.image
