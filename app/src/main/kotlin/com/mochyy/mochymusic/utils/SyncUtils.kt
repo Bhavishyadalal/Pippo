@@ -132,8 +132,16 @@ class SyncUtils @Inject constructor(
     /** Quiesce queued pulls through the entire explicit sign-out and optional cleanup. */
     internal suspend fun <T> withAccountCleanup(block: suspend (suspend () -> Unit) -> T): T {
         syncGeneration.incrementAndGet()
-        return operationLock.withLock { block { executeClearAllSyncedContent() } }
+        return operationLock.withLock {
+            try {
+                block { executeClearAllSyncedContent() }
+            } finally {
+                // Also invalidate work admitted while account cleanup was waiting or running.
+                syncGeneration.incrementAndGet()
+            }
+        }
     }
+
     private var processingJob: Job? = null
 
     private val _syncState = MutableStateFlow(SyncState())
