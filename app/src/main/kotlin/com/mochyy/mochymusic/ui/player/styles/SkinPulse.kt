@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mochyy.mochymusic.LocalAppContentObscured
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.modules.skin.EnterKind
@@ -85,12 +87,14 @@ internal fun rememberSkinPulse(needed: Boolean, preview: Boolean, always: Boolea
     val showing = rememberStyleShowing()
     val obscured = LocalAppContentObscured.current
     val playing = connection?.isPlaying?.collectAsState()?.value == true
-    LaunchedEffect(needed, preview, connection, playing, showing, always) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState = lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(needed, preview, connection, playing, showing, always, lifecycle, obscured) {
         if (!needed || preview || connection == null) {
             pulse.settle()
             return@LaunchedEffect
         }
-        snapshotFlow { showing() && !obscured.value }.distinctUntilChanged().collectLatest { shown ->
+        snapshotFlow { lifecycleState.value.isAtLeast(Lifecycle.State.STARTED) && showing() && !obscured.value }.distinctUntilChanged().collectLatest { shown ->
             if (!shown) {
                 pulse.settle()
                 return@collectLatest

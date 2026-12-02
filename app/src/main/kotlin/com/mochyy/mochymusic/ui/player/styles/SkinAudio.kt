@@ -7,6 +7,9 @@ import android.media.AudioManager
 import android.os.Process
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -64,14 +67,16 @@ internal fun rememberSkinAudio(needed: Boolean, preview: Boolean): SkinAudio? {
     val android = LocalContext.current
     val showing = rememberStyleShowing()
     val obscured = LocalAppContentObscured.current
-    LaunchedEffect(connection) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState = lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(connection, android, showing, obscured, lifecycle) {
         val service = connection.service
         val stream = connection.mediaMetadata
             .map { it?.id to (it?.duration ?: 0) * 1_000L }
             .distinctUntilChanged()
             .flatMapLatest { (id, durationMs) -> if (id == null) flowOf(emptyMap()) else streamFlow(service, connection, id, durationMs, android) }
         val device = service.audioOutputs.devices.map { deviceName(it, android) }.distinctUntilChanged()
-        val live = snapshotFlow { showing() && !obscured.value }
+        val live = snapshotFlow { lifecycleState.value.isAtLeast(Lifecycle.State.STARTED) && showing() && !obscured.value }
             .distinctUntilChanged()
             .flatMapLatest { shown -> if (shown) liveFlow(android) else emptyFlow() }
             .onStart { emit(emptyMap()) }
