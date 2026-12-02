@@ -1,0 +1,5 @@
+# V24.2 — Synchronization ownership and truthful completion
+
+- Saved playlists and all six full-sync collection sections use captured ownership for retry admission, per-item processing and acknowledged Room writes. Individual row and playlist failures prevent completed status. Preserve cancellation rather than reporting success. Previously scheduled asynchronous collection writes now await commit.
+- Manual history and undo use original task owner, not a later account revision; undo checks owner before local restore, each remote unlike and journal retirement. Import/resync carries the account from initial admission; local work may continue but remote mirror/top-up/likes are blocked after account change. Provider addVideosToPlaylist checks ownership and cancellation at each batch; no changes for unrelated callers.
+- Preserve schema, namespace, versions, player designs and workflows. Already-started HTTP requests cannot be rolled back; undo journal identity across process restart, pending-likes cross-account attribution, other remote callers and physical/runtime validation remain unverified. No tests, builds, APKs or workflows performed.

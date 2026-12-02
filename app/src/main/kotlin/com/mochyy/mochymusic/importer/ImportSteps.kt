@@ -45,6 +45,9 @@ internal class ImportSteps(
     /** the session the run records what it changes under, so it can be undone */
     @Volatile var sessionId: Long? = null
 
+    @Volatile var ownsRemoteBatch: () -> Boolean = { false }
+    private fun canWriteRemote() = ownsRemoteBatch() && context.isUserLoggedIn() && !com.mochyy.mochymusic.utils.OfflineMode.isOn
+
     /** where each imported playlist lives on its service and what it had there, for re-sync */
     val record = PlaylistSourceRecord(database)
 
@@ -89,16 +92,19 @@ internal class ImportSteps(
         progress.update { it.copy(likedAdded = it.likedAdded + newlyLiked.size) }
 
         // remembered either way: a like that fails now (or before signing in) goes up on the next sync
-        PendingYouTubeLikes.add(context, newlyLiked)
+        if (ownsRemoteBatch()) PendingYouTubeLikes.add(context, newlyLiked)
         if (mirror && newlyLiked.isNotEmpty()) {
             progress.update { it.copy(currentLabel = "Liking songs on YouTube") }
             val pushed = mutableListOf<String>()
             newlyLiked.forEach { id ->
                 coroutineContext.ensureActive()
-                if (YouTube.likeVideo(id, true).isSuccess) pushed += id
+                if (!canWriteRemote()) return@forEach
+                val result = YouTube.likeVideo(id, true)
+                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                if (result.isSuccess) pushed += id
                 delay(LIKE_DELAY_MS)
             }
-            PendingYouTubeLikes.remove(context, pushed)
+            if (ownsRemoteBatch()) PendingYouTubeLikes.remove(context, pushed)
             if (pushed.size < newlyLiked.size) {
                 progress.update { it.copy(youtubeFailures = it.youtubeFailures + "Liked songs (${newlyLiked.size - pushed.size} will retry on next sync)") }
             }
@@ -235,7 +241,11 @@ internal class ImportSteps(
         val browseId = playlist.browseId
         if (browseId != null && signedIn && added.isNotEmpty()) {
             progress.update { it.copy(currentLabel = "Adding to \"${playlist.name}\" on YouTube") }
-            YouTube.addVideosToPlaylist(browseId, added).onFailure {
+            val result = if (canWriteRemote() && database.acknowledgedTransaction { playlistEntity(playlist.id)?.browseId == browseId }) {
+                YouTube.addVideosToPlaylist(browseId, added, owns = ::canWriteRemote)
+            } else Result.failure(IllegalStateException("Playlist or account changed"))
+            result.onFailure {
+                if (it is CancellationException) throw it
                 progress.update { p -> p.copy(youtubeFailures = p.youtubeFailures + playlist.name) }
             }
         }
@@ -263,7 +273,7 @@ internal class ImportSteps(
 
     private suspend fun mirrorPlaylist(playlistId: String, name: String) {
         progress.update { it.copy(currentLabel = "Creating \"$name\" on YouTube") }
-        if (!YouTubePlaylistMirror.mirror(database, playlistId, name)) {
+        if (!YouTubePlaylistMirror.mirror(database, playlistId, name, ::canWriteRemote)) {
             progress.update { it.copy(youtubeFailures = it.youtubeFailures + name) }
         }
     }
