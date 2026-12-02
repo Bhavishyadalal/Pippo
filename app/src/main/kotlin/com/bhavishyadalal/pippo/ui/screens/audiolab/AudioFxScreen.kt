@@ -449,7 +449,7 @@ private fun SpeedCard(viewModel: AudioLabViewModel) {
 @Composable
 private fun StepButton(label: String, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.size(32.dp).clip(CircleShape).background(LabColors.Row).clickable(onClick = onClick),
+        modifier = Modifier.size(48.dp).clip(CircleShape).background(LabColors.Row).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)

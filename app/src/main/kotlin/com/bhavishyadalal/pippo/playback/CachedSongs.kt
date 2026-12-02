@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.SimpleCache
 import com.bhavishyadalal.pippo.db.MusicDatabase
-import com.bhavishyadalal.pippo.db.entities.Song
+import com.mochyy.mochymusic.db.entities.Song
 import com.bhavishyadalal.pippo.di.PlayerCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -55,6 +56,7 @@ constructor(
 
     /** Bumped whenever we delete from the cache ourselves, so the list updates straight away. */
     private val edits = MutableStateFlow(0)
+    private val deletionLock = kotlinx.coroutines.sync.Mutex()
 
     /**
      * What the cache holds for each song. SimpleCache can't tell anyone when it changes, so this
@@ -95,14 +97,20 @@ constructor(
     fun remove(songIds: Collection<String>) {
         scope.launch {
             val ids = songIds.toHashSet()
-            delete(ids + playerCache.keys.filter { moduleCacheMediaId(it)?.let(ids::contains) == true })
+            if (!delete(ids + playerCache.keys.filter { moduleCacheMediaId(it)?.let(ids::contains) == true })) notifyFailure()
         }
     }
 
     /** Empties the cache, songs only partly cached too. Downloads are kept in their own cache and stay. */
-    fun clear(): Job = scope.launch { delete(playerCache.keys) }
+    fun clear(): Job = scope.launch { if (!clearAndAwait()) notifyFailure() }
 
-    private suspend fun delete(keys: Collection<String>) {
+    suspend fun clearAndAwait(): Boolean = withContext(Dispatchers.IO) { delete(playerCache.keys) }
+
+    private suspend fun notifyFailure() = withContext(Dispatchers.Main) {
+        TopToaster.show(context.getString(R.string.lib_action_failed))
+    }
+
+    private suspend fun delete(keys: Collection<String>): Boolean = deletionLock.withLock {
         var failed = false
         try {
             keys.forEach { key ->
@@ -118,9 +126,7 @@ constructor(
         } finally {
             edits.update { it + 1 }
         }
-        if (failed) withContext(Dispatchers.Main) {
-            TopToaster.show(context.getString(R.string.lib_action_failed))
-        }
+        !failed
     }
 
     private fun readCache(): Map<String, CacheEntry> =

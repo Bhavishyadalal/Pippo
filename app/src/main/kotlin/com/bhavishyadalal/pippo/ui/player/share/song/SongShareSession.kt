@@ -250,13 +250,39 @@ internal class SongShareSession(val song: MediaMetadata) {
         background = video
     }
 
-    // the song position for this frame: the preview's, or a loop of the window while there's no sound yet
-    private var freeRunStart = Long.MIN_VALUE
+    /** The exporter owns this detached render model. Only layout measurements may change on it. */
+    internal fun exportSnapshot(): SongShareSession = SongShareSession(song).also { copy ->
+        copy.kind = kind
+        copy.pick = pick?.exportSnapshot()
+        copy.setWindow(windowStartMs, windowLengthMs)
+        copy.background = background
+        copy.shareAsVideo = shareAsVideo
+        copy.bgZoom = bgZoom
+        copy.bgOffsetX = bgOffsetX
+        copy.bgOffsetY = bgOffsetY
+        copy.palette = palette.toList()
+        copy.cardColor = cardColor
+        copy.cardOpacity = cardOpacity
+        copy.cardBlur = cardBlur
+        copy.cardBounds = cardBounds
+        copy.lyrics = lyrics
+        copy.readingChoice = readingChoice
+        copy.lineReadings = lineReadings.toMap()
+        copy.lineTranslations = lineTranslations.toMap()
+        copy.lyricsOffsetMs = lyricsOffsetMs
+        copy.lyricsLook = lyricsLook
+        copy.musicVideo = musicVideo
+        copy.animatedCover = animatedCover
+        copy.art = art
+        copy.offscreenHost = offscreenHost
+    }
+
+    // The preview waits at the start until its audio clock is available.
+
 
     fun previewPositionMs(): Long {
         val now = AnimationUtils.currentAnimationTimeMillis()
         preview?.positionMs(now)?.let { return it }
-        if (freeRunStart == Long.MIN_VALUE) freeRunStart = now
-        return windowStartMs + (now - freeRunStart).mod(windowLengthMs)
+        return windowStartMs
     }
 }

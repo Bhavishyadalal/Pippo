@@ -17,7 +17,7 @@ internal class PlatformOutputMonitor(onRouteChanged: (PlatformOutputMonitor) -> 
         if (output === current.get()) onRouteChanged(this)
     }
 
-    data class Sample(val track: AudioTrack, val frames: Int, val deviceId: Int?, val playState: Int)
+    data class Sample(val track: AudioTrack, val frames: Int, val deviceId: Int?, val playState: Int, val deviceType: Int?)
 
     @Synchronized
     fun attach(track: AudioTrack) {
@@ -54,7 +54,8 @@ internal class PlatformOutputMonitor(onRouteChanged: (PlatformOutputMonitor) -> 
         attach(track)
         return runCatching {
             if (track.state == AudioTrack.STATE_INITIALIZED) {
-                Sample(track, track.playbackHeadPosition, track.routedDevice?.id, track.playState)
+                val device = track.routedDevice
+                Sample(track, track.playbackHeadPosition, device?.id, track.playState, device?.type)
             } else null
         }.getOrNull()
     }

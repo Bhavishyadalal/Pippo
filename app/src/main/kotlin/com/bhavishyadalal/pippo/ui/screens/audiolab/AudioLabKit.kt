@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
@@ -66,6 +67,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -167,7 +169,7 @@ fun LabToggleRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -200,7 +202,7 @@ fun LabToggleRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        AppSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        AppSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -436,9 +438,13 @@ fun animatedDim(off: Boolean): Float =
 fun rememberPicturesHeld(onScreen: State<Boolean>): State<Boolean> {
     val obscured = LocalAppContentObscured.current
     val navTransition = LocalNavAnimatedContentScope.current?.transition
-    return remember(obscured, navTransition, onScreen) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val lifecycleState = lifecycle.currentStateAsState()
+    return remember(obscured, navTransition, onScreen, lifecycleState) {
         derivedStateOf {
-            !onScreen.value || obscured.value || (navTransition != null &&
+            !lifecycleState.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+                com.bhavishyadalal.pippo.ui.utils.AppMotion.durationScale.scaleFactor <= 0f ||
+                !onScreen.value || obscured.value || (navTransition != null &&
                 (navTransition.currentState != EnterExitState.Visible || navTransition.targetState != EnterExitState.Visible))
         }
     }
@@ -462,7 +468,7 @@ fun rememberLabTime(held: State<Boolean>, moving: () -> Boolean = { true }): Sta
                 continue
             }
             withFrameNanos { now ->
-                if (last != 0L) time.floatValue += ((now - last) / 1e9f).coerceAtMost(0.05f)
+                if (last != 0L && !held.value) time.floatValue += ((now - last) / 1e9f).coerceAtMost(0.05f)
                 last = now
             }
         }
@@ -484,9 +490,12 @@ fun Modifier.trackOnScreen(state: MutableState<Boolean>): Modifier {
 /** asks the audio tap to fill while this page shows a live picture */
 @Composable
 fun ListenToAudio() {
-    DisposableEffect(Unit) {
-        AudioTap.listen()
-        onDispose { AudioTap.stopListening() }
+    val onScreen = remember { mutableStateOf(true) }
+    val held = rememberPicturesHeld(onScreen)
+    val listening = !held.value
+    DisposableEffect(listening) {
+        if (listening) AudioTap.listen()
+        onDispose { if (listening) AudioTap.stopListening() }
     }
 }
 
@@ -540,7 +549,7 @@ fun LabSelect(
         if (!open) return@LaunchedEffect
         // open with the picked row in sight, then make room for the list once it has unrolled
         listScroll.scrollTo(((selectedIndex - 2) * rowHeight).coerceAtLeast(0))
-        kotlinx.coroutines.delay(LabSelectUnrollMs.toLong())
+        kotlinx.coroutines.delay((LabSelectUnrollMs * com.bhavishyadalal.pippo.ui.utils.AppMotion.durationScale.scaleFactor).toLong().coerceAtLeast(0L))
         bringIntoView.bringIntoView()
     }
 
@@ -555,9 +564,9 @@ fun LabSelect(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .heightIn(min = 50.dp)
                 .clickable { open = !open }
-                .padding(start = 16.dp, end = 12.dp),
+                .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -566,7 +575,7 @@ fun LabSelect(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 15.sp,
                 color = if (selectedIndex == mutedIndex) LabColors.Secondary else LabColors.Primary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )

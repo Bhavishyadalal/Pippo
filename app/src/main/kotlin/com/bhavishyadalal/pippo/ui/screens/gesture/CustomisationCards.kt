@@ -339,7 +339,7 @@ private fun BareSlider(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(20.dp)
+            .height(48.dp)
             .semantics {
                 contentDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)

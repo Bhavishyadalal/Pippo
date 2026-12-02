@@ -42,28 +42,39 @@ object DataSaver {
     }
 }
 
-/** data saver for a page, following both switches and the phone moving between wi-fi and mobile data */
+/** Follow the active network for policies independent of Data Saver. */
 @Composable
-fun rememberDataSaverActive(): Boolean {
+fun rememberNetworkMetered(): Boolean {
     val context = LocalContext.current
-    val (enabled) = rememberPreference(DataSaverKey, defaultValue = false)
-    val (mobileOnly) = rememberPreference(DataSaverMobileOnlyKey, defaultValue = true)
-    var metered by remember { mutableStateOf(context.getSystemService<ConnectivityManager>()?.isActiveNetworkMetered == true) }
-    // only listened for while data saver is on and cares which network this is
-    DisposableEffect(enabled, mobileOnly) {
-        val manager = context.getSystemService<ConnectivityManager>()
-        if (!enabled || !mobileOnly || manager == null) return@DisposableEffect onDispose {}
+    val manager = remember(context) { context.getSystemService<ConnectivityManager>() }
+    var metered by remember(manager) { mutableStateOf(manager?.isActiveNetworkMetered == true) }
+    DisposableEffect(manager) {
+        if (manager == null) return@DisposableEffect onDispose {}
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        var active = true
+        fun refresh() {
+            handler.post { if (active) metered = manager.isActiveNetworkMetered }
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) {
-                metered = manager.isActiveNetworkMetered
-            }
-
-            override fun onLost(network: android.net.Network) {
-                metered = manager.isActiveNetworkMetered
-            }
+            override fun onAvailable(network: android.net.Network) = refresh()
+            override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) = refresh()
+            override fun onLost(network: android.net.Network) = refresh()
         }
         runCatching { manager.registerDefaultNetworkCallback(callback) }
-        onDispose { runCatching { manager.unregisterNetworkCallback(callback) } }
+        refresh()
+        onDispose {
+            active = false
+            runCatching { manager.unregisterNetworkCallback(callback) }
+        }
     }
+    return metered
+}
+
+/** Data Saver follows both switches and the current network. */
+@Composable
+fun rememberDataSaverActive(): Boolean {
+    val (enabled) = rememberPreference(DataSaverKey, defaultValue = false)
+    val (mobileOnly) = rememberPreference(DataSaverMobileOnlyKey, defaultValue = true)
+    val metered = if (enabled && mobileOnly) rememberNetworkMetered() else false
     return enabled && (!mobileOnly || metered)
 }

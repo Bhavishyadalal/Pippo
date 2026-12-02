@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,7 +101,9 @@ fun AudioPassScreen(navController: NavController) {
     // the dac's details come from binder calls, so they're read off the main thread whenever the outputs change
     var dac by remember { mutableStateOf<UsbDacDetails?>(null) }
     var mixerRate by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(devices) {
+    val lifecycleState = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    LaunchedEffect(devices, status, usbPermitted, lifecycleState.value) {
+        if (!lifecycleState.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
         val (details, rate) = withContext(Dispatchers.IO) { UsbDacReader.read(context) to UsbDacReader.mixerRate() }
         dac = details
         mixerRate = rate
@@ -112,8 +115,8 @@ fun AudioPassScreen(navController: NavController) {
     val plugged = dac
     val shown = when {
         activeKind == AudioOutputs.Kind.BLUETOOTH -> Shown.Bluetooth(codecState)
-        plugged != null -> Shown.Dac(plugged)
         activeKind == AudioOutputs.Kind.WIRED -> Shown.Wired
+        plugged != null -> Shown.Dac(plugged)
         else -> Shown.Nothing
     }
 

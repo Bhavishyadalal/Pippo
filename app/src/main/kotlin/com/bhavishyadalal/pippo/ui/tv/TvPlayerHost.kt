@@ -284,14 +284,15 @@ private fun TvPlayingNext(player: PlayerConnection, firstFocus: FocusRequester, 
             return@let
         }
         val item = upcoming[index]
+        val reorderFailed = androidx.compose.ui.res.stringResource(R.string.lib_action_failed)
         TvQueueMenu(
             title = item.title,
             canMoveEarlier = index > 0,
             canMoveLater = index < upcoming.lastIndex,
             onPlay = { player.playQueueItem(uid) },
             // moving is "put it after": earlier lands it after the song two back, or right after the playing one
-            onEarlier = { (upcoming.getOrNull(index - 2) ?: current)?.let { player.moveQueueItem(uid, it.uid) } },
-            onLater = { upcoming.getOrNull(index + 1)?.let { player.moveQueueItem(uid, it.uid) } },
+            onEarlier = { (upcoming.getOrNull(index - 2) ?: current)?.let { if (!player.moveQueueItem(uid, it.uid)) { menuFor = null; com.bhavishyadalal.pippo.ui.component.TopToaster.error(reorderFailed) } } },
+            onLater = { upcoming.getOrNull(index + 1)?.let { if (!player.moveQueueItem(uid, it.uid)) { menuFor = null; com.bhavishyadalal.pippo.ui.component.TopToaster.error(reorderFailed) } } },
             onRemove = { player.removeQueueItems(listOf(uid)) },
             onDismiss = { menuFor = null },
         )

@@ -338,7 +338,8 @@ fun PlayerActionMenu(
                 // with videos on, the song's video can be put right: "wrong video?" once one was found, "find video" when none was
                 val videoSong = currentMetadata
                 if (videoSong != null && (videoBackgroundOn || videoSong.isVideoSong)) {
-                    val found = remember(videoSong.id) { hasFoundVideo(videoSong.id, videoSong.isVideoSong) }
+                    val artist = videoSong.artists.joinToString { it.name }
+                    val found = hasFoundVideo(videoSong.id, videoSong.isVideoSong, videoSong.title, artist)
                     Spacer(modifier = Modifier.height(if (onFullVideo != null) 8.dp else SectionGap))
                     MenuRow(
                         icon = R.drawable.slow_motion_video,

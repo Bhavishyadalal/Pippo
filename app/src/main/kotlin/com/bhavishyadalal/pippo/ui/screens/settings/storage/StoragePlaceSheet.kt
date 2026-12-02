@@ -155,9 +155,13 @@ private fun PlaceSheetContent(viewModel: StorageViewModel, kind: StoredKind, pic
             val own = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", context.packageName, null))
             // some phones don't have the page for one app, only the list of them
             runCatching { accessSettings.launch(own) }
-                .onFailure { runCatching { accessSettings.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
+                .onFailure {
+                    runCatching { accessSettings.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                        .onFailure { problem = R.string.storage_place_no_access }
+                }
         } else {
-            storagePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            runCatching { storagePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) }
+                .onFailure { problem = R.string.storage_place_no_access }
         }
     }
 
@@ -186,7 +190,9 @@ private fun PlaceSheetContent(viewModel: StorageViewModel, kind: StoredKind, pic
                     onClick = { pick.picked = place },
                 )
             }
-            ChooseFolderRow(onClick = { folderPicker.launch(null) })
+            ChooseFolderRow(onClick = {
+                runCatching { folderPicker.launch(null) }.onFailure { problem = R.string.storage_place_folder_unsupported }
+            })
         }
         waiting?.let { place -> AccessCard(place.label, onAllow = ::askForAccess) }
         val failed = step is MoveStep.Failed

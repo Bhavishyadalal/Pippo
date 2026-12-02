@@ -259,8 +259,12 @@ class PlayerStudioState internal constructor(
         LiftedPart.BAR -> bar
     }
 
+    private var transitionRevision = 0L
+    val interactionRevision: Long get() = transitionRevision
+
     fun open(livePage: Int) {
         if (stage != StudioStage.PLAYER) return
+        val revision = ++transitionRevision
         this.livePage = livePage
         page.value = liveColumn.toFloat()
         // every column opens on its main look, the live one on the variant that's playing
@@ -273,7 +277,7 @@ class PlayerStudioState internal constructor(
         // own, so their first frames aren't the spring's
         scope.launch {
             repeat(PrepareFrames) { withFrameNanos { } }
-            if (stage == StudioStage.SELECTOR) go(StudioStage.SELECTOR)
+            if (transitionRevision == revision && stage == StudioStage.SELECTOR) go(StudioStage.SELECTOR)
         }
     }
 
@@ -284,6 +288,7 @@ class PlayerStudioState internal constructor(
      * grow back out, the card fading into it. Nothing heavy happens while anything moves.
      */
     fun settleOn(index: Int, restyled: Boolean, velocity: Float = 0f, after: () -> Unit = {}) {
+        val revision = ++transitionRevision
         livePage = index
         if (!restyled) {
             go(StudioStage.PLAYER, velocity)
@@ -298,7 +303,7 @@ class PlayerStudioState internal constructor(
         rows(liveColumn).animateTo(liveRow.toFloat())
         scope.launch {
             repeat(HandoffFrames) { withFrameNanos { } }
-            if (stage != StudioStage.PLAYER) return@launch
+            if (transitionRevision != revision || stage != StudioStage.PLAYER) return@launch
             go(StudioStage.PLAYER, velocity)
             after()
         }
@@ -306,6 +311,7 @@ class PlayerStudioState internal constructor(
 
     // selectorVelocity carries a swipe down's speed into the cards sinking back into the player
     fun go(target: StudioStage, selectorVelocity: Float = 0f) {
+        transitionRevision++
         stage = target
         sheet = null
         when (target) {
@@ -361,9 +367,11 @@ class PlayerStudioState internal constructor(
 
     /** leaves at once, with no animation (the player closed under it) */
     fun reset() {
+        transitionRevision++
         stage = StudioStage.PLAYER
         sheet = null
         listOf(selector, edit, cover, backdrop, middle, menu, bar, handoff).forEach { it.value = 0f }
+        rowMotions.values.forEach { it.stop() }
         page.value = liveColumn.toFloat()
         rows(liveColumn).value = liveRow.toFloat()
         coverPage.value = coverCommitted.toFloat()
@@ -380,7 +388,9 @@ class PlayerStudioState internal constructor(
 @Composable
 fun rememberPlayerStudioState(columns: List<List<Int>> = emptyList()): PlayerStudioState {
     val scope = rememberCoroutineScope()
-    return remember(scope, columns) { PlayerStudioState(scope, columns) }
+    val state = remember(scope, columns) { PlayerStudioState(scope, columns) }
+    androidx.compose.runtime.DisposableEffect(state) { onDispose { state.reset() } }
+    return state
 }
 
 // ---- geometry ---------------------------------------------------------------------------

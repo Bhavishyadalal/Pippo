@@ -48,7 +48,40 @@ internal fun Flow<Preferences>.retryPreferenceReads(): Flow<Preferences> = retry
     true
 }
 
+val LocalSettingsUiWrites = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 object PreferencesCache {
+    private class UiWrite(val value: Any?)
+    private val uiLock = Any()
+    private val uiWrites = mutableStateOf<Map<Preferences.Key<*>, UiWrite>>(emptyMap())
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T> displayed(key: Preferences.Key<T>, defaultValue: T): T =
+        (uiWrites.value[key]?.value as? T) ?: snapshotState.value[key] ?: defaultValue
+
+    /** Discrete UI intentions are visible immediately; engine readers still use
+     * committed state. A failed or superseded write cannot roll back a newer tap. */
+    fun <T> setFromSettings(store: DataStore<Preferences>, key: Preferences.Key<T>, value: T, context: Context) {
+        val request = UiWrite(value)
+        synchronized(uiLock) { uiWrites.value = uiWrites.value + (key to request) }
+        fun settle() {
+            synchronized(uiLock) {
+                if (uiWrites.value[key] === request) uiWrites.value = uiWrites.value - key
+            }
+        }
+        set(store, key, value, context, onCommitted = {
+            writeScope.launch {
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        androidx.compose.runtime.snapshotFlow { snapshotState.value[key] == value }.first { it }
+                    }
+                } finally {
+                    settle()
+                }
+            }
+        }, onFailure = { settle() })
+    }
+
 
     private val snapshotState = mutableStateOf(emptyPreferences())
 
@@ -57,6 +90,7 @@ object PreferencesCache {
 
     @Volatile
     private var warm: Boolean = false
+    private val publishLock = Any()
 
     private val writeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -68,9 +102,11 @@ object PreferencesCache {
         val store = context.applicationContext.dataStore
         scope.launch(Dispatchers.IO) {
             store.data.retryPreferenceReads().collect { prefs ->
-                plain = prefs
-                warm = true
-                snapshotState.value = prefs
+                synchronized(publishLock) {
+                    plain = prefs
+                    warm = true
+                    snapshotState.value = prefs
+                }
             }
         }
     }
@@ -85,10 +121,15 @@ object PreferencesCache {
             // The app-scope observer will publish the committed settings when storage recovers.
             return plain
         }
-        plain = prefs
-        warm = true
-        snapshotState.value = prefs
-        return prefs
+        return synchronized(publishLock) {
+            // The continuous observer may have published a newer committed snapshot during the read.
+            if (!warm) {
+                plain = prefs
+                warm = true
+                snapshotState.value = prefs
+            }
+            plain
+        }
     }
 
     internal suspend fun committedAfterWrites(store: DataStore<Preferences>): Preferences {
@@ -97,6 +138,34 @@ object PreferencesCache {
             throw IOException("Settings writer is busy")
         }
         return result.await()
+    }
+
+    /** Queue a single logical multi-key edit alongside the ordinary preference writes. */
+    fun editTogether(context: Context, change: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) =
+        editTogether(context, null, null, change)
+
+    fun editTogether(
+        context: Context,
+        onCommitted: (() -> Unit)?,
+        onFailure: (() -> Unit)?,
+        change: (androidx.datastore.preferences.core.MutablePreferences) -> Unit,
+    ) {
+        val app = context.applicationContext
+        val failed: (Exception) -> Unit = { error ->
+            onFailure?.invoke()
+            android.util.Log.w("PippoSettings", "Grouped settings write failed (${error.javaClass.simpleName})")
+            writeScope.launch(Dispatchers.Main) {
+                android.widget.Toast.makeText(app, com.bhavishyadalal.pippo.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        if (!writer.submit(null, write = {
+                app.dataStore.edit { change(it) }
+                try { onCommitted?.invoke() } catch (error: Exception) {
+                    android.util.Log.w("PippoSettings", "Post-commit callback failed", error)
+                }
+            }, failed = failed)) {
+            failed(IllegalStateException("Settings write unavailable"))
+        }
     }
 
     fun <T> set(
@@ -115,7 +184,7 @@ object PreferencesCache {
             }
         }
         // Continuous float controls replace only consecutive writes to the same setting.
-        val replaceKey = if (value is Float) store to key else null
+        val replaceKey = if (value is Float && onCommitted == null && onFailure == null && deadlineElapsedMs == null) store to key else null
         if (!writer.submit(replaceKey, write = {
             if (deadlineElapsedMs == null) {
                 store.edit { it[key] = value }
@@ -126,7 +195,9 @@ object PreferencesCache {
                 if (remaining <= 0L) throw IOException("Settings write expired")
                 withTimeout(remaining) { store.edit { it[key] = value } }
             }
-            onCommitted?.invoke()
+            try { onCommitted?.invoke() } catch (error: Exception) {
+                android.util.Log.w("PippoSettings", "Post-commit callback failed", error)
+            }
         }, failed = failed)) {
             failed(IllegalStateException("Settings write unavailable"))
         }
@@ -162,15 +233,22 @@ fun <T> rememberPreference(
     val store = appContext.dataStore
 
 
-    val valueState = remember(key, defaultValue) {
-        derivedStateOf { PreferencesCache.snapshot.value[key] ?: defaultValue }
+    val optimistic = LocalSettingsUiWrites.current && defaultValue is Boolean
+    val valueState = remember(key, defaultValue, optimistic) {
+        derivedStateOf {
+            if (optimistic) PreferencesCache.displayed(key, defaultValue)
+            else PreferencesCache.snapshot.value[key] ?: defaultValue
+        }
     }
 
-    return remember(key, store, valueState) {
+    return remember(key, store, valueState, optimistic) {
         object : MutableState<T> {
             override var value: T
                 get() = valueState.value
-                set(value) = PreferencesCache.set(store, key, value, appContext)
+                set(value) {
+                    if (optimistic) PreferencesCache.setFromSettings(store, key, value, appContext)
+                    else PreferencesCache.set(store, key, value, appContext)
+                }
 
             override fun component1() = value
 
@@ -187,15 +265,22 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
     val appContext = LocalContext.current.applicationContext
     val store = appContext.dataStore
 
-    val valueState = remember(key, defaultValue) {
-        derivedStateOf { PreferencesCache.snapshot.value[key].toEnum(defaultValue) }
+    val optimistic = LocalSettingsUiWrites.current
+    val valueState = remember(key, defaultValue, optimistic) {
+        derivedStateOf {
+            if (optimistic) PreferencesCache.displayed(key, defaultValue.name).toEnum(defaultValue)
+            else PreferencesCache.snapshot.value[key].toEnum(defaultValue)
+        }
     }
 
-    return remember(key, store, valueState) {
+    return remember(key, store, valueState, optimistic) {
         object : MutableState<T> {
             override var value: T
                 get() = valueState.value
-                set(value) = PreferencesCache.set(store, key, value.name, appContext)
+                set(value) {
+                    if (optimistic) PreferencesCache.setFromSettings(store, key, value.name, appContext)
+                    else PreferencesCache.set(store, key, value.name, appContext)
+                }
 
             override fun component1() = value
 

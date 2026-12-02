@@ -65,7 +65,7 @@ private val ShareRequest.cardMoves: Boolean
     get() = session.isVideo && session.kind == SongShareKind.Lyrics && session.lyricsSynced
 
 internal suspend fun ShareRequest.sendTo(app: ShareApp) {
-    val target = app.installedPackage(context) ?: return
+    val target = app.installedPackage(context) ?: throw java.io.IOException("Share target unavailable")
     if (app.takesSticker(context) && openStory(app, target)) return
     val baked = export(ShareLayers.Everything)
     val send = Intent(Intent.ACTION_SEND).apply {
@@ -136,15 +136,29 @@ private fun uriOf(context: Context, file: File): Uri = FileProvider.getUriForFil
 // the shared folders only take files without a permission from android 10 on
 private suspend fun saveToGallery(context: Context, file: ShareFile): Boolean = withContext(Dispatchers.IO) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
-    runCatching {
+    var inserted: Uri? = null
+    try {
         val video = file.mimeType.startsWith("video")
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, file.file.name)
             put(MediaStore.MediaColumns.MIME_TYPE, file.mimeType)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
             put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/Pippo")
         }
         val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val uri = context.contentResolver.insert(collection, values) ?: return@runCatching false
-        context.contentResolver.openOutputStream(uri)?.use { out -> file.file.inputStream().use { it.copyTo(out) } } != null
-    }.getOrDefault(false)
+        val uri = context.contentResolver.insert(collection, values) ?: return@withContext false
+        inserted = uri
+        val output = context.contentResolver.openOutputStream(uri) ?: throw java.io.IOException("Gallery output unavailable")
+        output.use { out -> file.file.inputStream().use { it.copyTo(out) } }
+        kotlinx.coroutines.currentCoroutineContext().let { it[kotlinx.coroutines.Job]?.let { job -> if (!job.isActive) throw kotlinx.coroutines.CancellationException() } }
+        check(context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) > 0)
+        inserted = null
+        true
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    } finally {
+        inserted?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+    }
 }

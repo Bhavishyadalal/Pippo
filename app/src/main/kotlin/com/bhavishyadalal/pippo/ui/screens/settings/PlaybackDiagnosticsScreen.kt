@@ -15,6 +15,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -25,6 +26,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.bhavishyadalal.pippo.LocalPlayerConnection
+import com.bhavishyadalal.pippo.playback.MusicService
+import com.bhavishyadalal.pippo.playback.audio.AudioOutputs
+import kotlinx.coroutines.delay
 import androidx.navigation.NavController
 import com.bhavishyadalal.pippo.R
 import com.bhavishyadalal.pippo.ui.component.SettingsGroup
@@ -43,6 +51,17 @@ private const val VISIBLE_ENTRIES = 200
 fun PlaybackDiagnosticsScreen(navController: NavController) {
     val context = LocalContext.current
     val logs by PlaybackLogManager.logs.collectAsStateWithLifecycle()
+    val connection = LocalPlayerConnection.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val output by produceState<MusicService.OutputDiagnostics?>(null, connection, lifecycle) {
+        value = null
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                value = connection?.service?.outputDiagnostics()
+                delay(1_000L)
+            }
+        }
+    }
 
     val recent = remember(logs) { logs.asReversed().take(VISIBLE_ENTRIES) }
 
@@ -85,6 +104,23 @@ fun PlaybackDiagnosticsScreen(navController: NavController) {
                 Spacer(Modifier.height(8.dp))
 
                 DiagnosticsRow(stringResource(R.string.playback_last_stream), lastValidated?.details ?: "—")
+                output?.let { facts ->
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_expected), outputName(facts.expected) + if (facts.policyConfirmed) "" else " (${stringResource(R.string.pippo_diag_estimated)})")
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_actual), when {
+                        facts.casting -> stringResource(R.string.pippo_diag_cast)
+                        facts.exclusiveOutput -> stringResource(R.string.pippo_diag_exclusive)
+                        else -> outputName(facts.actual)
+                    })
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_route), when (facts.matches) {
+                        true -> stringResource(R.string.pippo_diag_match)
+                        false -> stringResource(R.string.pippo_diag_mismatch)
+                        null -> stringResource(R.string.pippo_diag_unknown)
+                    })
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_offload), yesNo(facts.offloadAllowed))
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_mixer), yesNo(facts.bitPerfectMixer))
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_network), yesNo(facts.validatedNetwork))
+                    DiagnosticsRow(stringResource(R.string.pippo_diag_metered), yesNo(facts.meteredNetwork))
+                }
             }
         }
 
@@ -98,8 +134,8 @@ fun PlaybackDiagnosticsScreen(navController: NavController) {
                         icon = painterResource(R.drawable.key),
                         iconShape = CircleShape,
                         onClick = {
-                            copyLogs(context, logs)
-                            Toast.makeText(context, context.getString(R.string.playback_logs_copied_toast), Toast.LENGTH_SHORT).show()
+                            val copied = copyLogs(context, logs)
+                            Toast.makeText(context, context.getString(if (copied) R.string.playback_logs_copied_toast else R.string.lib_action_failed), Toast.LENGTH_SHORT).show()
                         },
                     ),
                     SettingsItem(
@@ -178,10 +214,27 @@ private fun DiagnosticsRow(
     }
 }
 
+@Composable
+private fun yesNo(value: Boolean?): String = stringResource(when (value) {
+    true -> R.string.pippo_diag_yes
+    false -> R.string.pippo_diag_no
+    null -> R.string.pippo_diag_unknown
+})
+
+@Composable
+private fun outputName(kind: AudioOutputs.Kind?): String = stringResource(when (kind) {
+    AudioOutputs.Kind.PHONE -> R.string.pippo_diag_phone
+    AudioOutputs.Kind.WIRED -> R.string.pippo_diag_wired
+    AudioOutputs.Kind.USB -> R.string.pippo_diag_usb
+    AudioOutputs.Kind.BLUETOOTH -> R.string.pippo_diag_bluetooth
+    AudioOutputs.Kind.HDMI -> R.string.pippo_diag_hdmi
+    null -> R.string.pippo_diag_unknown
+})
+
 private fun copyLogs(
     context: Context,
     logs: List<PlaybackLogEntry>,
-) {
+): Boolean {
     val text =
         logs.joinToString("\n") { entry ->
             buildString {
@@ -197,5 +250,10 @@ private fun copyLogs(
             }
         }
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    clipboard?.setPrimaryClip(ClipData.newPlainText("Pippo playback log", text))
+    return runCatching {
+        if (clipboard == null) false else {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Pippo playback log", text))
+            true
+        }
+    }.getOrDefault(false)
 }

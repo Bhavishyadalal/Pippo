@@ -175,6 +175,16 @@ internal class LyricsShareSession(
         return true
     }
 
+    /** Detached selection for export; no flight callbacks or shared mutable editor state. */
+    internal fun exportSnapshot(): LyricsShareSession = LyricsShareSession(song, lines.toList(), entries.toList(), held, null).also { copy ->
+        copy.range = range
+        copy.sweepFrom = sweepFrom
+        copy.style = style
+        copy.palette = palette.toList()
+        copy.headerBelow = headerBelow
+        copy.looks.putAll(looks.toMap())
+    }
+
     /** How much of the lyrics page's own copy of a line should show while the share is open. */
     fun lyricsLineAlpha(lyricIndex: Int): Float =
         if (flightSource?.lyricIndex == lyricIndex) choreography.sourceAlpha() else 1f

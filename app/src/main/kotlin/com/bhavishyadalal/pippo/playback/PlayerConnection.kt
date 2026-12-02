@@ -171,13 +171,14 @@ class PlayerConnection(
      * How many ms the current song's lyrics are shifted. Positive shows each line sooner, so it is
      * added to the playback position wherever lyrics are timed.
      */
-    val lyricsOffsetMs: StateFlow<Int> = currentSong
-        .map { it?.song?.lyricsOffset ?: 0 }
+    val lyricsOffsetMs: StateFlow<Int> = combine(mediaMetadata, currentSong) { metadata, song ->
+        song?.song?.takeIf { it.id == metadata?.id }?.lyricsOffset ?: 0
+    }
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, 0)
 
-    val currentLyrics = mediaMetadata.flatMapLatest { mediaMetadata ->
-        database.lyrics(mediaMetadata?.id)
+    val currentLyrics = mediaMetadata.map { it?.id }.distinctUntilChanged().flatMapLatest { id ->
+        database.lyrics(id).map { lyrics -> lyrics?.takeIf { it.id == id } }
     }
 
     init {
@@ -190,9 +191,10 @@ class PlayerConnection(
             combine(mediaMetadata, currentLyrics) { metadata, lyrics -> metadata to lyrics }
                 .distinctUntilChanged()
                 .collectLatest { (metadata, lyrics) ->
-                    if (metadata == null || lyrics == null) return@collectLatest
+                    if (metadata == null || lyrics == null || metadata.id != lyrics.id) return@collectLatest
                     // a song skipped straight past never asks youtube anything
                     delay(VideoLyricsSyncDelayMs)
+                    if (mediaMetadata.value?.id != metadata.id) return@collectLatest
                     runCatching {
                         VideoLyricsSync.syncIfNeeded(context, database, metadata, lyrics) { albumSongId ->
                             service.matchSongToVideo(albumSongId, metadata.id)
@@ -230,10 +232,6 @@ class PlayerConnection(
     val currentMediaItemIndex = MutableStateFlow(-1)
     val currentWindowIndex = MutableStateFlow(-1)
 
-    val queueItems: kotlinx.coroutines.flow.StateFlow<List<com.bhavishyadalal.pippo.ui.player.models.QueueItemData>> = queueWindows.map { windows ->
-        windows.map(::toQueueItem)
-    }.distinctUntilChanged().stateIn(scope, SharingStarted.Lazily, emptyList())
-
     /**
      * The queue's items and the current song's position in them, published as one value from the
      * same player callback. queueItems and currentWindowIndex arrive separately (one goes through
@@ -241,13 +239,28 @@ class PlayerConnection(
      * list for a frame whenever both changed at once - clearing history, toggling shuffle.
      */
     val queueSnapshot = MutableStateFlow(com.bhavishyadalal.pippo.ui.player.models.QueueState())
+    val queueItems = queueSnapshot.map { it.items }.distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Lazily, emptyList())
+
+    // Stable, collision-safe occurrence IDs for the currently attached timeline.
+    // Allocated on the player's main thread, never reused for a removed occurrence.
+    private val queueIds = HashMap<Any, Int>()
+    private val queueWireEpoch = java.util.UUID.randomUUID().toString()
+
+    /** Opaque occurrence identity for a remote queue row, read only on the player's thread. */
+    internal fun queueWireToken(index: Int): String? {
+        if (attachedPlayer !== player || index !in 0 until player.mediaItemCount) return null
+        val uid = player.currentTimeline.getWindow(index, Timeline.Window()).uid
+        return "$queueWireEpoch:${queueIds.getOrPut(uid) { nextQueueId++ }}"
+    }
+    private var nextQueueId = 1
     private var snapshotWindows: List<Timeline.Window>? = null
     private var snapshotItems: List<com.bhavishyadalal.pippo.ui.player.models.QueueItemData> = emptyList()
 
     private fun toQueueItem(window: Timeline.Window): com.bhavishyadalal.pippo.ui.player.models.QueueItemData {
         val mediaItem = window.mediaItem
         return com.bhavishyadalal.pippo.ui.player.models.QueueItemData(
-            uid = window.uid.hashCode(),
+            uid = queueIds.getOrPut(window.uid) { nextQueueId++ },
             mediaId = mediaItem.mediaId,
             title = mediaItem.mediaMetadata.title?.toString() ?: "",
             artist = mediaItem.mediaMetadata.artist?.toString() ?: "",
@@ -262,6 +275,7 @@ class PlayerConnection(
         val windows = queueWindows.value
         // A song change moves the index but not the list: only remap when the windows changed.
         if (windows !== snapshotWindows) {
+            queueIds.keys.retainAll(windows.map { it.uid }.toSet())
             snapshotItems = windows.map(::toQueueItem)
             snapshotWindows = windows
         }
@@ -346,7 +360,12 @@ class PlayerConnection(
             }
         }
         try {
-
+            scope.launch {
+                service.queueTitleState.collect { title ->
+                    queueTitle.value = title
+                    if (attachedPlayer != null && attachedPlayer === player) publishQueueSnapshot()
+                }
+            }
             scope.launch {
                 service.playerFlow.collect { newPlayer ->
                     if (newPlayer != null && newPlayer != attachedPlayer) {
@@ -369,6 +388,8 @@ class PlayerConnection(
 
     private fun updateAttachedPlayer(newPlayer: Player) {
         attachedPlayer?.removeListener(this)
+        queueIds.clear()
+        snapshotWindows = null
         attachedPlayer = newPlayer
         newPlayer.addListener(this)
 
@@ -462,10 +483,11 @@ class PlayerConnection(
     // tap and the call can't land the action on the wrong song.
 
     private fun mediaIndexOf(uid: Int): Int {
+        if (attachedPlayer !== player) return C.INDEX_UNSET
         val timeline = player.currentTimeline
         val window = Timeline.Window()
         for (i in 0 until timeline.windowCount) {
-            if (timeline.getWindow(i, window).uid.hashCode() == uid) return i
+            if (queueIds[timeline.getWindow(i, window).uid] == uid) return i
         }
         return C.INDEX_UNSET
     }
@@ -495,24 +517,33 @@ class PlayerConnection(
     }
 
     /** Moves a song to play straight after [afterUid]. */
-    fun moveQueueItem(uid: Int, afterUid: Int) {
+    fun moveQueueItem(uid: Int, afterUid: Int): Boolean {
         val from = mediaIndexOf(uid)
         val after = mediaIndexOf(afterUid)
-        if (from == C.INDEX_UNSET || after == C.INDEX_UNSET || from == after) return
-        try {
+        if (from == C.INDEX_UNSET || after == C.INDEX_UNSET || from == after ||
+            from == player.currentMediaItemIndex
+        ) return false
+        val orderBefore = playOrder()
+        val current = orderBefore.indexOf(player.currentMediaItemIndex)
+        val source = orderBefore.indexOf(from)
+        val anchor = orderBefore.indexOf(after)
+        if (current < 0 || source <= current || anchor < current) return false
+        return try {
             if (!player.shuffleModeEnabled) {
                 // moveMediaItem takes the final index, counted once the song is out of the way.
                 val to = if (from < after) after else after + 1
                 if (to != from) player.moveMediaItem(from, to)
             } else {
                 // Shuffled, the play order is the shuffle order, not the item order: reorder that.
-                val order = playOrder()
+                val order = orderBefore
                 order.remove(from)
                 order.add(order.indexOf(after) + 1, from)
                 player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
             }
+            true
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in moveQueueItem")
+            false
         }
     }
 
@@ -541,13 +572,13 @@ class PlayerConnection(
 
     /** Removes songs from the queue. The one playing is never removed. */
     fun removeQueueItems(uids: Collection<Int>) {
-        if (uids.isEmpty()) return
+        if (uids.isEmpty() || attachedPlayer !== player) return
         val wanted = uids.toHashSet()
         val timeline = player.currentTimeline
         val window = Timeline.Window()
         val current = player.currentMediaItemIndex
         val indices = (0 until timeline.windowCount).filter {
-            it != current && timeline.getWindow(it, window).uid.hashCode() in wanted
+            it != current && queueIds[timeline.getWindow(it, window).uid]?.let { id -> id in wanted } == true
         }
         if (indices.isEmpty()) return
         // kept for the Undo, which puts each one back where it was
@@ -566,15 +597,27 @@ class PlayerConnection(
             Timber.tag(TAG).e(e, "Error in removeQueueItems")
             return
         }
+        val owner = player
+        val expectedTimeline = owner.currentTimeline
+        val expectedOrder = (0 until expectedTimeline.windowCount).map { expectedTimeline.getWindow(it, Timeline.Window()).uid }
+        val expectedGeneration = progressState.value.playbackGeneration
         val first = removed.first().second
         TopToaster.show(
             text = if (removed.size == 1) "Removed ${first.mediaMetadata.title ?: "song"} from queue" else "Removed ${removed.size} songs from queue",
             thumbnail = first.mediaMetadata.artworkUri?.toString(),
             iconRes = R.drawable.queue_music,
-            actionLabel = "Undo",
+            actionLabel = context.getString(R.string.undo),
             onAction = {
-                // ascending, so each lands at its old index once the ones before it are back
-                removed.forEach { (index, item) -> player.addMediaItem(index.coerceAtMost(player.mediaItemCount), item) }
+                val stillOwned = attachedPlayer === owner && player === owner && progressState.value.playbackGeneration == expectedGeneration
+                val currentTimeline = if (stillOwned) owner.currentTimeline else null
+                val currentOrder = currentTimeline?.let { timeline ->
+                    (0 until timeline.windowCount).map { timeline.getWindow(it, Timeline.Window()).uid }
+                }
+                if (currentOrder == expectedOrder) {
+                    // Restore only into the queue that was edited, never a subsequently selected collection.
+                    try { removed.forEach { (index, item) -> owner.addMediaItem(index.coerceAtMost(owner.mediaItemCount), item) } }
+                    catch (error: Exception) { Timber.tag(TAG).w(error, "Queue undo failed"); TopToaster.error(context.getString(R.string.lib_action_failed)) }
+                } else TopToaster.error(context.getString(R.string.lib_action_failed))
             },
         )
     }
@@ -661,13 +704,18 @@ class PlayerConnection(
     }
 
     fun seekTo(position: Long) {
+        val requested = position.coerceAtLeast(0L)
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {
-                castHandler.seekTo(position)
+                castHandler.seekTo(requested)
             } else {
+                val owner = player
+                if (!owner.isCurrentMediaItemSeekable || owner.mediaItemCount == 0) return
+                val duration = owner.duration
                 service.transport.cancel()
-                player.seekTo(position)
+                if (owner !== player) return
+                owner.seekTo(if (duration > 0L) requested.coerceAtMost(duration) else requested)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in seekTo")

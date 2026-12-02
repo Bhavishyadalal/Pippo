@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_queue_move_earlier">Move track earlier</string>
+    <string name="pippo_queue_move_later">Move track later</string>
+    <string name="pippo_queue_reorder">Reorder track</string>
+    <string name="pippo_diag_expected">Expected audio output</string>
+    <string name="pippo_diag_actual">Observed audio output</string>
+    <string name="pippo_diag_estimated">estimated</string>
+    <string name="pippo_diag_cast">Casting (remote output)</string>
+    <string name="pippo_diag_exclusive">Exclusive output (platform route unavailable)</string>
+    <string name="pippo_diag_route">Observed route agreement</string>
+    <string name="pippo_diag_match">Matches expected output</string>
+    <string name="pippo_diag_mismatch">Differs from expected output</string>
+    <string name="pippo_diag_unknown">Not observed</string>
+    <string name="pippo_diag_offload">Offload enabled by playback policy</string>
+    <string name="pippo_diag_mixer">Bit-perfect USB mixer configured</string>
+    <string name="pippo_diag_network">Validated internet connection</string>
+    <string name="pippo_diag_metered">Metered network</string>
+    <string name="pippo_diag_yes">Yes</string>
+    <string name="pippo_diag_no">No</string>
+    <string name="pippo_diag_phone">Phone</string>
+    <string name="pippo_diag_wired">Wired headphones</string>
+    <string name="pippo_diag_usb">USB audio</string>
+    <string name="pippo_diag_bluetooth">Bluetooth audio</string>
+    <string name="pippo_diag_hdmi">HDMI audio</string>
+</resources>

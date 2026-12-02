@@ -323,9 +323,13 @@ class MainActivity : ComponentActivity() {
     private var systemScaleObserver: android.database.ContentObserver? = null
     private var introPlays = false
 
+    private var serviceBound = false
+    private var bindingRevision = 0L
+    private var notificationPrompted = false
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            if (service is MusicBinder) {
+            if (serviceBound && service is MusicBinder) {
+                val revision = ++bindingRevision
                 try {
                     connectTo(service)
                     Timber.tag("MainActivity").d("PlayerConnection created successfully")
@@ -334,6 +338,7 @@ class MainActivity : ComponentActivity() {
 
                     lifecycleScope.launch {
                         delay(500)
+                        if (!serviceBound || revision != bindingRevision) return@launch
                         try {
                             connectTo(service)
                         } catch (e2: Exception) {
@@ -345,6 +350,7 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            bindingRevision++
             com.bhavishyadalal.pippo.link.LinkPlayer.release(playerConnection)
             playerConnection?.dispose()
             playerConnection = null
@@ -371,23 +377,30 @@ class MainActivity : ComponentActivity() {
         if (!isTelevision()) phoneLink.get().appShown()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            if (!notificationPrompted && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPrompted = true
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1000)
             }
         }
 
-        bindService(
-            Intent(this, MusicService::class.java),
-            serviceConnection,
-            BIND_AUTO_CREATE
-        )
+        if (!serviceBound) {
+            bindingRevision++
+            serviceBound = bindService(Intent(this, MusicService::class.java), serviceConnection, BIND_AUTO_CREATE)
+        }
     }
 
     override fun onStop() {
         playerConnection?.isUiVisible?.value = false
         if (!isTelevision()) phoneLink.get().appHidden()
-        unbindService(serviceConnection)
+        releaseBinding()
         super.onStop()
+    }
+
+    private fun releaseBinding() {
+        bindingRevision++
+        if (!serviceBound) return
+        serviceBound = false
+        unbindService(serviceConnection)
     }
 
     override fun onDestroy() {
@@ -399,8 +412,8 @@ class MainActivity : ComponentActivity() {
             isFinishing
         ) {
             stopService(Intent(this, MusicService::class.java))
-            unbindService(serviceConnection)
         }
+        releaseBinding()
         // the service outlives us, so take our listener off its player or a recreate leaves the old one firing
         com.bhavishyadalal.pippo.link.LinkPlayer.release(playerConnection)
         playerConnection?.dispose()
@@ -617,7 +630,6 @@ class MainActivity : ComponentActivity() {
             ) {
                 val glassState = remember { GlassState() }
                 val hideAppChrome = remember { mutableStateOf(false) }
-                val homeArtworkChrome = remember { mutableStateOf<(() -> Float)?>(null) }
                 val detailAccentColor = remember { mutableStateOf<Color?>(null) }
                 val focusManager = LocalFocusManager.current
                 val density = LocalDensity.current
@@ -960,7 +972,6 @@ class MainActivity : ComponentActivity() {
                     LocalPlayerConnection provides playerConnection,
                     LocalGlassState provides glassState,
                     LocalHideAppChrome provides hideAppChrome,
-                    com.bhavishyadalal.pippo.ui.screens.LocalHomeArtworkChrome provides homeArtworkChrome,
                     LocalDetailAccentColor provides detailAccentColor,
                     LocalArtworkColor provides themeColor,
                     LocalPlayerAwareWindowInsets provides playerAwareWindowInsets,
@@ -1112,17 +1123,13 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxWidth()
                                                 .height(bottomInset + navPadding + 40.dp)
                                                 .drawWithCache {
-                                                    val artworkCoverage = if (currentRoute == Screens.Home.route) {
-                                                        homeArtworkChrome.value?.invoke() ?: 0f
-                                                    } else 0f
-                                                    val strength = 1f - .67f * artworkCoverage
                                                     val tint = navScrimTint
                                                     val gradient = androidx.compose.ui.graphics.Brush.verticalGradient(
                                                         colors = listOf(
                                                             Color.Transparent,
-                                                            tint.copy(alpha = 0.5f * strength),
-                                                            tint.copy(alpha = 0.9f * strength),
-                                                            tint.copy(alpha = strength),
+                                                            tint.copy(alpha = 0.5f),
+                                                            tint.copy(alpha = 0.9f),
+                                                            tint.copy(alpha = 1f),
                                                         ),
                                                     )
                                                     onDrawBehind { drawRect(gradient) }
@@ -1586,6 +1593,8 @@ class MainActivity : ComponentActivity() {
                 try {
                     com.bhavishyadalal.pippo.importer.importSharedAudio(applicationContext, database, uri)
                     done++
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     reportException(e)
                 }

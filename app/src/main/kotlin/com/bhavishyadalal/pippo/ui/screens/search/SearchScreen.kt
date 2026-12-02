@@ -143,7 +143,7 @@ fun SearchScreen(
     val suggestionState by suggestionViewModel.viewState.collectAsState()
 
     LaunchedEffect(active, query.text) {
-        if (active) suggestionViewModel.query.value = query.text
+        suggestionViewModel.query.value = if (active) query.text else ""
     }
 
     val browseListState = rememberLazyListState()
@@ -165,7 +165,7 @@ fun SearchScreen(
         { maxOf(collapse.value, activeProgress.value) }
     }
 
-    val commit: (String) -> Unit = remember(navController, pauseSearchHistory, offlineMode) {
+    val commit: (String) -> Unit = remember(navController, pauseSearchHistory, offlineMode, playerConnection, focusManager, coroutineScope, database) {
         { raw ->
             val text = raw.trim()
             if (offlineMode && text.isNotEmpty()) {
@@ -267,6 +267,7 @@ fun SearchScreen(
                         listState = activeListState,
                         query = query.text,
                         state = suggestionState,
+                        onRetry = suggestionViewModel::retry,
                         onFill = { text ->
                             query = TextFieldValue(text, TextRange(text.length))
                         },
@@ -460,9 +461,12 @@ internal fun SearchActiveContent(
     onDeleteHistory: (SearchHistory) -> Unit,
     navController: NavController,
     topPadding: Dp = searchTopBarHeight(withTitle = false),
+    onRetry: (() -> Unit)? = null,
 ) {
     val playerConnection = LocalPlayerConnection.current
     val offlineMode by rememberPreference(com.bhavishyadalal.pippo.constants.OfflineModeKey, defaultValue = false)
+    val visibleState = state.takeIf { it.requestQuery == query && it.offline == offlineMode }
+        ?: com.bhavishyadalal.pippo.viewmodels.SearchSuggestionViewState(loading = true, requestQuery = query, offline = offlineMode)
     val bottomInset = LocalPlayerAwareWindowInsets.current
         .asPaddingValues()
         .calculateBottomPadding()
@@ -476,12 +480,13 @@ internal fun SearchActiveContent(
         ),
     ) {
         if (query.isEmpty()) {
-            if (state.history.isNotEmpty()) {
+            if (visibleState.failed && onRetry != null) item(key = "history_retry") { androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.try_again)) } }
+            if (visibleState.history.isNotEmpty()) {
                 item(key = "history_header") {
                     SearchSectionHeader(title = stringResource(R.string.search_history))
                 }
                 items(
-                    items = state.history,
+                    items = visibleState.history,
                     key = { "history_${it.query}" },
                     contentType = { "history" },
                 ) { entry ->
@@ -500,12 +505,12 @@ internal fun SearchActiveContent(
                 }
             }
         } else {
-            if (state.suggestions.isNotEmpty()) {
+            if (visibleState.suggestions.isNotEmpty()) {
                 item(key = "suggestion_header") {
                     SearchSectionHeader(title = stringResource(R.string.suggestions))
                 }
                 items(
-                    items = state.suggestions,
+                    items = visibleState.suggestions,
                     key = { "suggestion_$it" },
                     contentType = { "suggestion" },
                 ) { suggestion ->
@@ -518,13 +523,13 @@ internal fun SearchActiveContent(
                 }
             }
 
-            if (state.items.isNotEmpty()) {
+            if (visibleState.items.isNotEmpty()) {
                 item(key = "top_result_header") {
                     Spacer(modifier = Modifier.height(10.dp))
                     SearchSectionHeader(title = stringResource(R.string.search_top_result))
                 }
                 items(
-                    items = state.items,
+                    items = visibleState.items,
                     key = { "item_${it.id}" },
                     contentType = { "ytItem" },
                 ) { item ->
@@ -545,21 +550,29 @@ internal fun SearchActiveContent(
                 }
             }
 
-            if (state.suggestions.isEmpty() && state.items.isEmpty()) {
+            if (visibleState.suggestions.isEmpty() && visibleState.items.isEmpty()) {
                 item(key = "suggest_loading") {
                     Box(
                         modifier = Modifier.fillMaxWidth().height(180.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         // offline there's nothing on its way: the library just has no match
-                        if (offlineMode) {
+                        if (visibleState.loading) {
+                            SearchLoadingDots()
+                        } else if (visibleState.failed && onRetry != null) {
+                            androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
+                        } else if (offlineMode) {
                             Text(
                                 text = stringResource(R.string.search_offline_no_matches),
                                 color = SearchColors.Secondary,
                                 fontSize = 13.sp,
                             )
                         } else {
-                            SearchLoadingDots()
+                            Text(
+                                text = stringResource(if (visibleState.failed) R.string.try_again else R.string.genre_nothing_here),
+                                color = SearchColors.Secondary,
+                                fontSize = 13.sp,
+                            )
                         }
                     }
                 }

@@ -14,7 +14,7 @@ data class RemoteTarget(val id: String, val name: String, val kind: DeviceKind)
 
 // one song still to play on the steered device, with its place in that device's queue
 @Immutable
-data class RemoteQueueItem(val index: Int, val song: MediaMetadata)
+data class RemoteQueueItem(val index: Int, val song: MediaMetadata, val occurrence: String? = null)
 
 // what the steered device said it plays, and when it said it, so the seek bar can run on between asks
 @Immutable
@@ -30,7 +30,7 @@ data class RemoteNow(
     // where the song is now, carried on from the last answer while it plays
     fun positionAt(now: Long): Long {
         if (!playing) return position
-        val moved = position + (now - readAt)
+        val moved = position + (now - readAt).coerceAtLeast(0L)
         return if (duration > 0) moved.coerceAtMost(duration) else moved
     }
 
@@ -46,7 +46,7 @@ data class RemoteNow(
                 upNext = (0 until (queue?.length() ?: 0)).mapNotNull { i ->
                     val item = queue?.optJSONObject(i) ?: return@mapNotNull null
                     val song = item.optJSONObject("song")?.let(LinkSongs::fromJson) ?: return@mapNotNull null
-                    RemoteQueueItem(item.optInt("index"), song)
+                    RemoteQueueItem(item.optInt("index"), song, item.optString("occurrence").takeIf { it.isNotBlank() })
                 },
                 readAt = readAt,
             )
@@ -91,9 +91,9 @@ data class RemoteSetting(
                     options = (0 until (options?.length() ?: 0)).mapNotNull { o ->
                         options?.optJSONObject(o)?.let { it.optString("value") to it.optString("label") }
                     },
-                    min = item.optDouble("min", 0.0).toFloat(),
+                    min = item.optDouble("min", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f,
                     max = item.optDouble("max", 1.0).toFloat(),
-                    step = item.optDouble("step", 1.0).toFloat(),
+                    step = item.optDouble("step", 1.0).toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f,
                 )
             }
         }

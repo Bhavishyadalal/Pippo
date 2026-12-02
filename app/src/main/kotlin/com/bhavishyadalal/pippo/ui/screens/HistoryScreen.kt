@@ -63,7 +63,7 @@ fun HistoryScreen(
     val haptic = LocalHapticFeedback.current
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
 
     val title = stringResource(R.string.history)
     var query by remember { mutableStateOf(TextFieldValue()) }
@@ -86,16 +86,19 @@ fun HistoryScreen(
             }.filterValues { it.isNotEmpty() }.toList()
         }
     }
-    val isThisQueue = queueTitle == title
+    val isThisQueue = queueCollectionId == "history:local"
 
     fun playFrom(song: Song?, shuffled: Boolean = false) {
         if (allSongs.isEmpty()) return
         val items = if (shuffled) allSongs.shuffled() else allSongs
+        val startIndex = song?.let { selected -> items.indexOfFirst { it.id == selected.id } } ?: 0
+        if (startIndex !in items.indices) return
         playerConnection.playQueue(
             ListQueue(
                 title = title,
+                collectionId = "history:local",
                 items = items.map { it.toMediaItem() },
-                startIndex = song?.let { items.indexOf(it).coerceAtLeast(0) } ?: 0,
+                startIndex = startIndex,
             )
         )
     }

@@ -86,7 +86,8 @@ fun DriveYouTubeVideo(
     val (quality) = rememberEnumPreference(VideoQualityKey, VideoQuality.AUTO)
     // nothing to show with the app in the background, so the picture stops there too
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val running by rememberUpdatedState(isPlaying && lifecycle.isAtLeast(Lifecycle.State.STARTED))
+    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    val running by rememberUpdatedState(isPlaying && visible)
     val positionAt by rememberUpdatedState(video.positionAt)
     var streams by remember(video.videoId) { mutableStateOf(video.streams) }
     LaunchedEffect(video.streams) { if (!video.streams.isExpired) streams = video.streams }
@@ -101,19 +102,20 @@ fun DriveYouTubeVideo(
     }
     LaunchedEffect(session, quality, autoCap) { session.setQuality(quality, autoCap) }
 
-    LaunchedEffect(session) {
+    LaunchedEffect(session, visible) {
+        if (!visible) return@LaunchedEffect
         snapshotFlow { session.failures }.filter { it in 1..MaxRefreshes }.collectLatest { count ->
             delay(1_000L * count * count)
             YTPlayerUtils.resolveVideoStreams(session.videoId).getOrNull()?.let { streams = it }
         }
     }
 
-    LaunchedEffect(session) {
-        while (isActive) {
+    LaunchedEffect(session, visible, playerConnection) {
+        do {
             val player = playerConnection.player
             session.sync(target(player.currentPosition), player.playbackParameters.speed, running)
-            delay(SyncIntervalMs)
-        }
+            if (visible) delay(if (running) SyncIntervalMs else 1_000L)
+        } while (isActive && visible)
     }
 }
 
@@ -137,6 +139,8 @@ fun YouTubeVideoSurface(
     val context = LocalContext.current
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val playing by rememberUpdatedState(isPlaying)
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED)
     val currentOnAmbient by rememberUpdatedState(onAmbient)
     val currentOnFrameColors by rememberUpdatedState(onFrameColors)
 
@@ -164,7 +168,8 @@ fun YouTubeVideoSurface(
     val barInsetX = remember(session) { Animatable(0f) }
     val barInsetY = remember(session) { Animatable(0f) }
 
-    LaunchedEffect(session) {
+    LaunchedEffect(session, visible) {
+        if (!visible) return@LaunchedEffect
         snapshotFlow { session.hasFrame }.first { it }
         val sampler = VideoFrameSampler(SampleSize)
         val pixels = IntArray(SampleSize * SampleSize)
@@ -175,7 +180,8 @@ fun YouTubeVideoSurface(
         while (isActive) {
             delay(SampleIntervalMs)
             // a paused frame never changes, so it's read once and then left alone
-            if ((read && !playing) || !textureView.isAvailable) continue
+            if (read && !playing) snapshotFlow { playing }.first { it }
+            if (!textureView.isAvailable) continue
             if (!sampler.read(session.frameSurface, textureView)) continue
             sampler.bitmap.getPixels(pixels, 0, SampleSize, 0, 0, SampleSize, SampleSize)
             read = true

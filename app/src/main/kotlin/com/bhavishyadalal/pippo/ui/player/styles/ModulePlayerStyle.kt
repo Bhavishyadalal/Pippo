@@ -28,6 +28,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -492,27 +493,39 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
     // where a drag holds the bar, so it follows the finger instead of the song until it's let go
     val held = remember { mutableFloatStateOf(-1f) }
     val duration = context.duration
-    val seekable = block.seek && !context.preview && connection != null
+    // Key by generation, not live position: the gesture must survive ordinary progress ticks.
+    val generation = connection?.let { owner ->
+        val generationFlow = remember(owner) { owner.progressState.map { it.playbackGeneration }.distinctUntilChanged() }
+        val current by generationFlow.collectAsState(initial = owner.progressState.value.playbackGeneration)
+        current
+    }
+    val seekable = block.seek && !context.preview && connection != null && duration > 0L
+    LaunchedEffect(generation, seekable) { held.floatValue = -1f }
     Column(modifier.fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(thickness + 20.dp)
                 .then(
-                    if (!seekable) Modifier else Modifier
-                        .pointerInput(duration) {
+                    if (!seekable || connection == null) Modifier else Modifier
+                        .pointerInput(connection, duration, generation) {
                             whileStyleInteractive(interactive) {
                                 detectTapGestures { offset ->
-                                    connection.player.seekTo((offset.x / size.width * duration).toLong().coerceIn(0L, duration))
+                                    if (size.width > 0 && connection.progressState.value.playbackGeneration == generation) {
+                                        connection.seekTo((offset.x / size.width * duration).toLong().coerceIn(0L, duration))
+                                    }
                                 }
                             }
                         }
-                        .pointerInput(duration) {
+                        .pointerInput(connection, duration, generation) {
                             whileStyleInteractive(interactive) {
                                 detectHorizontalDragGestures(
                                     onDragStart = { held.floatValue = (it.x / size.width).coerceIn(0f, 1f) },
                                     onDragEnd = {
-                                        connection.player.seekTo((held.floatValue * duration).toLong())
+                                        val fraction = held.floatValue
+                                        if (fraction.isFinite() && fraction in 0f..1f &&
+                                            connection.progressState.value.playbackGeneration == generation
+                                        ) connection.seekTo((fraction * duration).toLong())
                                         held.floatValue = -1f
                                     },
                                     onDragCancel = { held.floatValue = -1f },
@@ -525,7 +538,7 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
                 )
                 .drawBehind {
                     val fraction = held.floatValue.takeIf { it >= 0f }
-                        ?: (context.position.positionMs().toFloat() / duration).coerceIn(0f, 1f)
+                        ?: if (duration > 0L) (context.position.positionMs().toFloat() / duration).coerceIn(0f, 1f) else 0f
                     val stroke = thickness.toPx()
                     val y = size.height / 2f
                     val start = stroke / 2f

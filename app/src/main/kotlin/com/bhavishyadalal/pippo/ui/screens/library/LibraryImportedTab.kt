@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.bhavishyadalal.pippo.R
-import com.bhavishyadalal.pippo.db.entities.Playlist
+import com.mochyy.mochymusic.db.entities.Playlist
 import com.bhavishyadalal.pippo.importer.ImportProgress
 import com.bhavishyadalal.pippo.importer.ImportSource
 import com.bhavishyadalal.pippo.ui.screens.search.SearchHorizontalPadding

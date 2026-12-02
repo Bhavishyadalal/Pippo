@@ -236,7 +236,7 @@ fun YouTubeSyncScreen(
                 TextButton(onClick = {
                     confirmSignOut = false
                     viewModel.signOut()
-                }) { Text(stringResource(R.string.yt_sync_sign_out)) }
+                }, enabled = signedIn && !state.running) { Text(stringResource(R.string.yt_sync_sign_out)) }
             },
         ) {
             Text(
@@ -256,9 +256,9 @@ fun YouTubeSyncScreen(
                 TextButton(onClick = {
                     confirmUndo = false
                     viewModel.undoLastSync(withYouTube = false)
-                }) { Text(stringResource(R.string.yt_sync_undo_phone)) }
+                }, enabled = signedIn && state.canUndo && !state.running) { Text(stringResource(R.string.yt_sync_undo_phone)) }
                 TextButton(
-                    enabled = signedIn,
+                    enabled = signedIn && state.canUndo && !state.running,
                     onClick = {
                         confirmUndo = false
                         viewModel.undoLastSync(withYouTube = true)
@@ -289,7 +289,7 @@ fun YouTubeSyncScreen(
                 TextButton(onClick = {
                     confirmUpload = false
                     viewModel.uploadLocalPlaylists()
-                }) { Text(stringResource(R.string.yt_sync_dialog_upload_create)) }
+                }, enabled = signedIn && !state.running) { Text(stringResource(R.string.yt_sync_dialog_upload_create)) }
             },
         ) {
             Text(

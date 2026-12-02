@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,17 +39,22 @@ const val PlaybackSettingsRoute = "playback_settings"
 // settings > playback: how music keeps going, shares the speaker, and what happens when a song won't load
 @Composable
 fun PlaybackSettingsScreen(navController: NavController) {
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
     SubSettingsScaffold(
         title = stringResource(R.string.settings_playback_category),
         onBack = { navController.navigateUp() },
         searchBar = { SubSettingsSearchBar(query = query, onQueryChange = { query = it }) },
     ) {
-        SettingsSection(stringResource(R.string.settings_section_listening), listeningItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_section_failures), failureItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_related), relatedItems(navController).matching(query))
-        Spacer(Modifier.height(140.dp))
+        val sections = listOf(
+            stringResource(R.string.settings_section_listening) to listeningItems().matching(query),
+            stringResource(R.string.settings_section_failures) to failureItems().matching(query),
+            stringResource(R.string.settings_related) to relatedItems(navController).matching(query),
+        )
+        if (query.isNotBlank() && sections.none { (_, items) -> items.any { it.isVisible } }) {
+            Text(stringResource(R.string.settings_nothing_matches, query))
+        }
+        sections.forEach { (title, items) -> SettingsSection(title, items) }
     }
 }
 

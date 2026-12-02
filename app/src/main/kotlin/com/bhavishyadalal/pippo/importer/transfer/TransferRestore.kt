@@ -129,6 +129,7 @@ object TransferRestore {
         val transaction = RestoreFileTransaction(app)
         // Recovery runs even if the previous process died after consuming staging.
         transaction.recover(staging)
+        removeAbandonedStaging(app)
         if (!staging.exists() || File(staging, RestoreFileTransaction.FailedMarker).exists()) return
         val ready = File(staging, ReadyMarker)
         if (!ready.exists()) {
@@ -188,6 +189,22 @@ object TransferRestore {
                 throw IllegalStateException("Import failed; previous data restored. Restart the app to continue.", failure)
             }
             transaction.clear() // Preparation failed before any original was changed.
+        }
+    }
+
+    /** Startup-only: a process death can leave unpacking directories that never became staging. */
+    private fun removeAbandonedStaging(context: Context) {
+        val parent = context.dataDir.canonicalFile
+        val namePattern = Regex("^(legacy-restore|transfer-import)-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        parent.listFiles().orEmpty().filter { namePattern.matches(it.name) }.forEach { candidate ->
+            try {
+                if (candidate.isDirectory && candidate.canonicalFile == candidate.absoluteFile &&
+                    !candidate.deleteRecursively()) {
+                    Log.w(Tag, "Couldn't remove abandoned import staging")
+                }
+            } catch (failure: Exception) {
+                Log.w(Tag, "Couldn't clean abandoned import staging", failure)
+            }
         }
     }
 

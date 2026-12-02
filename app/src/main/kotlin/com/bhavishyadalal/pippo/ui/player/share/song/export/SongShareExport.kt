@@ -150,7 +150,10 @@ internal suspend fun exportStill(
         }
         // written before the frames are let go: android hands back the frame itself when the crop is the whole of it, and letting go recycles it
         return withContext(Dispatchers.IO) {
-            newExportFile(context, "png").also { file -> file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            newExportFile(context, "png").also { file ->
+                try { file.outputStream().use { check(picture.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+                catch (error: Exception) { file.delete(); throw error }
+            }
         }
     } finally {
         frames.release()
@@ -233,8 +236,13 @@ internal suspend fun exportVideo(
             song = DefaultMediaSourceFactory(songSource),
             web = webSources(context, background?.headers.orEmpty()),
         )
-        runTransformer(context, composition, out, sources, quality, fps, job, trackProgress = source == null)
-        return out
+        try {
+            runTransformer(context, composition, out, sources, quality, fps, job, trackProgress = source == null)
+            return out
+        } catch (error: Throwable) {
+            out.delete()
+            throw error
+        }
     } finally {
         // kept in release builds, so a phone where the card goes missing can say why
         frames?.let { Log.i(Tag, "Share video ${width}x$height at $fps fps: ${it.summary()}, ${source?.summary()}") }
@@ -313,8 +321,8 @@ private fun exportDir(context: Context): File = File(context.cacheDir, ExportDir
 // a fresh file for this export; earlier exports are cleared so the cache never fills up with old videos
 private fun newExportFile(context: Context, extension: String): File {
     val dir = exportDir(context)
-    dir.listFiles()?.filter { it.name != "carrier.png" && System.currentTimeMillis() - it.lastModified() > 60_000L }?.forEach { it.delete() }
-    return File(dir, "Pippo-${System.currentTimeMillis()}.$extension")
+    dir.listFiles()?.filter { it.name != "carrier.png" && System.currentTimeMillis() - it.lastModified() > 86_400_000L }?.forEach { it.delete() }
+    return File(dir, "Pippo-${java.util.UUID.randomUUID()}.$extension")
 }
 
 private fun webSources(context: Context, headers: Map<String, String>): MediaSource.Factory {

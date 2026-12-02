@@ -30,7 +30,8 @@ fun LibraryArtistsScreen(
     shelf: LibraryShelfKind? = null,
 ) {
     val viewModel: LibraryHomeViewModel = hiltViewModel()
-    val artists by (shelf?.let(viewModel::shelf)?.artists ?: viewModel.artists).collectAsStateWithLifecycle()
+    val read by (shelf?.let(viewModel::shelf)?.artistsRead ?: viewModel.artistsRead).collectAsStateWithLifecycle()
+    val artists = read.value.orEmpty()
     val menuState = LocalMenuState.current
     val coroutineScope = rememberCoroutineScope()
     val resources = LocalContext.current.resources
@@ -46,6 +47,8 @@ fun LibraryArtistsScreen(
         ),
         searchPlaceholder = stringResource(R.string.lib_artists_search),
         items = artists,
+        readLoading = read.value == null,
+        readFailed = read.failed,
         idOf = { it.id },
         nameOf = { it.artist.name },
         subtitleOf = {

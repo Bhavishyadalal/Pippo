@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import com.bhavishyadalal.pippo.viewmodels.LibraryRead
 import com.bhavishyadalal.pippo.viewmodels.groupShelfAlbums
-import com.bhavishyadalal.pippo.db.entities.Artist
+import com.mochyy.mochymusic.db.entities.Artist
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +47,7 @@ import com.bhavishyadalal.pippo.R
 import com.bhavishyadalal.pippo.LocalPlayerConnection
 import com.bhavishyadalal.pippo.constants.HideLibraryImportBannerKey
 import com.bhavishyadalal.pippo.constants.ProfilePicUriKey
-import com.bhavishyadalal.pippo.db.entities.Song
+import com.mochyy.mochymusic.db.entities.Song
 import com.bhavishyadalal.pippo.extensions.toMediaItem
 import com.bhavishyadalal.pippo.models.TransferBatch
 import com.bhavishyadalal.pippo.playback.queues.ListQueue
@@ -125,7 +125,7 @@ fun LibraryHomeScreen(
     // Use an identity token so previous query results cannot be shown under a new query.
     val searchRequest = remember(query.text, songs, artists, albums, playlists, tab, shelfData, importedSongs, playlistSources, reading, readFailed) { Any() }
     val searchResponse by produceState<Pair<Any, List<YTItem>>?>(null, searchRequest) {
-        if (query.text.isBlank() || reading || readFailed) return@produceState
+        if (query.text.isBlank() || reading) return@produceState
         val q = query.text.trim()
         val activeTab = tab
         delay(100)
@@ -197,7 +197,7 @@ fun LibraryHomeScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            if (readFailed || reading) {
+            if (reading) {
                 if (tab == LibraryTab.All || tab == LibraryTab.Local) {
                     libraryProgressCards(downloads, localImports, openTransfer)
                 }
@@ -208,6 +208,7 @@ fun LibraryHomeScreen(
                 return@LibraryScaffold
             }
 
+            if (readFailed) item(key = "library_stale_warning") { LibraryEmptyState(text = stringResource(R.string.pippo_library_read_failed)) }
             if (query.text.isNotBlank()) {
                 if (results == null) {
                     item(key = "search_loading") { LibraryLoadingState() }
@@ -480,11 +481,13 @@ private fun playShelf(
     startIndex: Int,
     playerConnection: com.bhavishyadalal.pippo.playback.PlayerConnection?,
 ) {
+    if (startIndex !in shelf.songs.indices) return
     playerConnection?.playQueue(
         ListQueue(
             title = shelf.kind.label,
+            collectionId = "library_shelf:${shelf.kind.key}",
             items = shelf.songs.map { it.toMediaItem() },
-            startIndex = startIndex.coerceAtLeast(0),
+            startIndex = startIndex,
         ),
     )
 }

@@ -165,7 +165,7 @@ fun TurntablePills(modifier: Modifier = Modifier, likeBurst: LikeBurstState? = n
     val track by connection.uiState.trackInfo.collectAsState()
     val transport by connection.uiState.transportState.collectAsState()
 
-    val holdSpeed = remember(connection) { HoldSpeed(connection.player) }
+    val holdSpeed = remember(connection) { HoldSpeed(connection.service) }
     DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
 
     val pills: @Composable () -> Unit = {
@@ -201,14 +201,7 @@ fun TurntablePills(modifier: Modifier = Modifier, likeBurst: LikeBurstState? = n
                 flagshipGlyph = true,
                 isPlaying = transport.isPlaying,
                 playbackState = transport.playbackState,
-                onClick = {
-                    if (transport.playbackState == Player.STATE_ENDED) {
-                        connection.player.seekTo(0, 0)
-                        connection.player.playWhenReady = true
-                    } else {
-                        connection.togglePlayPause()
-                    }
-                },
+                onClick = connection::togglePlayPause,
                 tint = Color.White,
                 // the skips' size, so play keeps the flagship's proportion to them
                 iconSize = 24.dp,

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Pippo Purple Neon Liquid Glass icon" width="88">
-  <h1>Pippo</h1>
-  <p>Music for your space. An Android player for local files and the sources you choose.</p>
+  <h1>Pippo — Open-Source Android Music Player</h1>
+  <p>Music for your space. An open-source Android music player for local files and the sources you choose, maintained by Bhavishya Dalal.</p>
   <p>
     <a href="https://github.com/Bhavishyadalal/Pippo/releases">APK releases</a> ·
     <a href="docs/OPTIMIZED-APK.md">Build an APK</a> ·
@@ -13,6 +13,8 @@
 <p align="center">
   <img src="docs/home-artwork/pippo-late-night-record-shop.png" alt="Pippo's late-night record shop illustration" width="760">
 </p>
+
+Pippo is a customizable music and audio player for Android phones, tablets and Android TV. It brings together local music playback, offline listening, lossless audio where supported by the selected source, synced lyrics where available, and personalized player designs. Explore the source code and download published APKs from the [official Pippo GitHub repository](https://github.com/Bhavishyadalal/Pippo).
 
 ## Listen your way
 
@@ -28,10 +30,18 @@
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
 - **Published APKs** are listed in [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases).
-- **0.1.7 source** is on [stable-0.1.7](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.7). The beta branch displays version `0.1.7-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.7)
+- **0.1.8 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.8](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.8). The development branch displays `0.1.8-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.8)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
-## What changed in 0.1.7
+## What changed in 0.1.8
+
+- Native Home Autograph Atelier with ten compact rotating signatures, and nine animated first-name marks in Monument Credits.
+- Refinements across Home, library, settings, player layouts, storage, import and synchronization.
+- Branch-aware version metadata for release and beta builds.
+
+See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and [V20.8 Credits changes](docs/Pippo_V20_8_Monument_Signature_Implementation.md). Source changes do not imply that every audit item is closed or that a release APK has been published.
+
+## Earlier 0.1.7 changes
 
 - Large player covers prefer 1200 px and can fall back to 768 px on supported hosts. Artwork prefetch waits for five seconds of buffered audio and covers just the next song.
 - Playback cancels unused web-module requests and can start a ready fallback sooner when a higher-quality stream is unlikely.
@@ -47,6 +57,6 @@ The app uses the Pippo namespace. The module API, saved queue types, launcher al
 
 ## Project
 
-Pippo is maintained by [Bhavishyadalal](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
+Pippo is maintained by [Bhavishya Dalal (Bhavishyadalal)](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
 
 Pippo is distributed under the [GNU GPL v3 license](LICENSE). See [NOTICE.md](NOTICE.md) for upstream and third-party credits.

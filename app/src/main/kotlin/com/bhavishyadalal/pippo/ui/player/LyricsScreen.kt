@@ -243,7 +243,8 @@ fun LyricsScreen(
     val density = LocalDensity.current
 
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val lyricsEntity by playerConnection.currentLyrics.collectAsState(initial = null)
+    val receivedLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
+    val lyricsEntity = receivedLyrics?.takeIf { it.id == mediaMetadata?.id }
     val progress by playerConnection.progressState.collectAsState()
     val lyricsOffsetMs by playerConnection.lyricsOffsetMs.collectAsState()
 
@@ -796,10 +797,11 @@ fun LyricsScreen(
                                     highBloom = lyricsHighBloom,
                                     onClick = {
                                         // Untimed lines have nowhere to seek to.
-                                        if (!unsynced) {
-                                            if (immersivePresentation) {
-                                                playerConnection.seekTo((entry.time - lyricsOffsetMs).coerceAtLeast(0L))
-                                            } else playerConnection.player.seekTo(entry.time)
+                                        if (!unsynced && mediaMetadata?.id != null &&
+                                            playerConnection.mediaMetadata.value?.id == mediaMetadata?.id &&
+                                            playerConnection.progressState.value.playbackGeneration == progress.playbackGeneration
+                                        ) {
+                                            playerConnection.seekTo((entry.time - lyricsOffsetMs).coerceAtLeast(0L))
                                             followPlayback = true
                                         }
                                     },

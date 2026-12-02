@@ -14,6 +14,8 @@ import com.bhavishyadalal.pippo.playback.SongTuning
 import com.bhavishyadalal.pippo.viewmodels.LyricsMenuViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
 
 // the cover picked in the carousel: a provider's link, or a picture from the phone that still has to be copied in
@@ -36,6 +38,7 @@ data class SongEditDraft(
 )
 
 object SongEditSaver {
+    private val edits = Mutex()
     // writes the edit into the song itself, so every list shows it, and into song_edit, so a refetch can't undo it
     suspend fun save(
         context: Context,
@@ -43,10 +46,9 @@ object SongEditSaver {
         tuning: SongTuning,
         songId: String,
         draft: SongEditDraft,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) { edits.withLock {
         val appContext = context.applicationContext
-        val song = database.getSongById(songId) ?: return@withContext false
-        val entity = song.song
+        if (database.getSongById(songId) == null) return@withLock false
         val cover = when (val pick = draft.cover) {
             null -> null
             is CoverPick.Link -> pick.url
@@ -54,7 +56,12 @@ object SongEditSaver {
             is CoverPick.Picture -> SongCoverFiles.save(appContext, songId, pick.uri)
         }
 
-        val before = database.songEditBlocking(songId)
+        var saved = false
+        try {
+        database.withTransaction {
+        val song = getSongById(songId) ?: return@withTransaction
+        val entity = song.song
+        val before = songEditBlocking(songId)
         val title = draft.title.trim().ifBlank { entity.title }
         val album = draft.album.trim().ifBlank { null }
         val oldArtists = song.artists.map { it.id to it.name }
@@ -68,7 +75,6 @@ object SongEditSaver {
             cover = cover ?: before?.cover,
         )
 
-        database.withTransaction {
             upsert(edit)
             update(
                 entity.copy(
@@ -81,7 +87,18 @@ object SongEditSaver {
             )
             if (artistsChanged) replaceArtists(songId, draft.artists)
             draft.customLyrics?.let { upsert(LyricsEntity(id = songId, lyrics = it, provider = LyricsMenuViewModel.USER_EDITED)) }
+            saved = true
         }
+        } finally {
+            // Only discard our own staged picture if the database never adopted it.
+            if (!saved && draft.cover is CoverPick.Picture && cover != null) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    val adopted = runCatching { database.getSongById(songId)?.song?.thumbnailUrl == cover }
+                    if (adopted.getOrNull() == false) SongCoverFiles.discardPrepared(appContext, songId, cover)
+                }
+            }
+        }
+        if (!saved) return@withLock false
 
         // the picture that's the cover now stays, every older one of this song goes
         if (cover != null) SongCoverFiles.deleteStale(appContext, songId, cover)
@@ -93,15 +110,15 @@ object SongEditSaver {
         }
         tuning.setEqPreset(songId, draft.eqPresetId)
         true
-    }
+    } }
 
     // the youtube video for the cover video and the video mode: a picked one, none at all, or both null to let mochy find it again
     suspend fun setVideo(database: MusicDatabase, songId: String, videoId: String?, noVideo: Boolean) =
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) { edits.withLock {
             database.withTransaction {
                 upsert((songEditBlocking(songId) ?: SongEdit(songId)).copy(videoId = videoId, noVideo = noVideo))
             }
-        }
+        } }
 
     private fun MusicDatabase.replaceArtists(songId: String, artists: List<EditedArtist>) {
         songArtistMap(songId).forEach { delete(it) }

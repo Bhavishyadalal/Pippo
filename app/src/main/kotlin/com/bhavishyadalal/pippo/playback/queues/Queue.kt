@@ -12,6 +12,8 @@ interface Queue {
     // the song this queue starts on, when that's known before it's read, so a pick can fetch it while the old song still plays
     val firstSongId: String? get() = preloadItem?.id
     val continuesAsRadio: Boolean get() = false
+    /** Stable collection identity, never a display title. Null for anonymous/radio queues. */
+    val collectionId: String? get() = null
 
     suspend fun getInitialStatus(): Status
 
@@ -24,6 +26,7 @@ interface Queue {
         val items: List<MediaItem>,
         val mediaItemIndex: Int,
         val position: Long = 0L,
+        val restoredShuffleOrder: List<Int>? = null,
     ) {
         fun filterExplicit(enabled: Boolean = true): Status =
             if (enabled) excluding { it.metadata?.explicit == true } else this
@@ -48,7 +51,12 @@ interface Queue {
             // filtered out, start at the next remaining song with a fresh position.
             val next = retained.indexOfFirst { it.index >= mediaItemIndex }
             val index = if (next < 0) retained.lastIndex else next
+            val remappedOrder = restoredShuffleOrder?.let { order ->
+                val indices = retained.mapIndexed { i, item -> item.index to i }.toMap()
+                order.mapNotNull { indices[it] }
+            }
             return copy(
+                restoredShuffleOrder = remappedOrder,
                 items = retained.map { it.value },
                 mediaItemIndex = index,
                 position = if (retained[index].index == mediaItemIndex) position else 0L,

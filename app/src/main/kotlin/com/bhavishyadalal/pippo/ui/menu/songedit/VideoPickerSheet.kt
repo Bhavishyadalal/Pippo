@@ -104,10 +104,12 @@ fun VideoPickerSheet(songId: String, title: String, artist: String, onDismiss: (
         handle[0] = menuState.showWithHandle(
             buttonBar = {
                 val scope = rememberCoroutineScope()
+                val context = androidx.compose.ui.platform.LocalContext.current
                 SheetPillButton(
                     text = stringResource(R.string.video_pick_next),
                     enabled = !state.busy,
                     onClick = {
+                        if (state.busy || handle[0]?.isClosing == true) return@SheetPillButton
                         val choice = state.choice
                         if (choice == state.startChoice) {
                             handle[0]?.dismiss()
@@ -116,14 +118,23 @@ fun VideoPickerSheet(songId: String, title: String, artist: String, onDismiss: (
                         state.busy = true
                         handle[0]?.setLocked(true)
                         scope.launch {
-                            SongEditSaver.setVideo(
-                                database = database,
-                                songId = songId,
-                                videoId = (choice as? VideoChoice.Picked)?.videoId,
-                                noVideo = choice == VideoChoice.None,
-                            )
-                            handle[0]?.setLocked(false)
-                            handle[0]?.dismiss()
+                            try {
+                                SongEditSaver.setVideo(
+                                    database = database,
+                                    songId = songId,
+                                    videoId = (choice as? VideoChoice.Picked)?.videoId,
+                                    noVideo = choice == VideoChoice.None,
+                                )
+                                handle[0]?.dismiss()
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                timber.log.Timber.w(error, "Couldn't save video selection")
+                                com.bhavishyadalal.pippo.ui.component.TopToaster.error(context.getString(R.string.lib_action_failed))
+                            } finally {
+                                state.busy = false
+                                handle[0]?.setLocked(false)
+                            }
                         }
                     },
                 )

@@ -10,6 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,20 +42,25 @@ class SongVideo(
 
 object YouTubeVideoUrlCache {
     private const val maxSize = 64
-    private val map = LinkedHashMap<String, OfficialMusicVideo?>(maxSize, 0.75f, true)
-
-    // a miss stays a miss, but a found video whose links ran out has to be looked up again
-    @Synchronized
-    fun contains(mediaId: String): Boolean =
-        map.containsKey(mediaId) && map[mediaId]?.streams?.isExpired != true
+    private val map = LinkedHashMap<String, Pair<OfficialMusicVideo?, Long>>(maxSize, 0.75f, true)
 
     @Synchronized
-    fun get(mediaId: String): OfficialMusicVideo? = map[mediaId]
+    fun contains(mediaId: String): Boolean {
+        val entry = map[mediaId] ?: return false
+        val video = entry.first
+        val valid = if (video == null) android.os.SystemClock.elapsedRealtime() - entry.second < NegativeVideoCacheMs
+            else !video.streams.isExpired
+        if (!valid) map.remove(mediaId)
+        return valid
+    }
+
+    @Synchronized
+    fun get(mediaId: String): OfficialMusicVideo? = map[mediaId]?.first
 
     @Synchronized
     fun put(mediaId: String, video: OfficialMusicVideo?) {
         if (mediaId.isBlank()) return
-        map[mediaId] = video
+        map[mediaId] = video to android.os.SystemClock.elapsedRealtime()
         while (map.size > maxSize) {
             val it = map.entries.iterator()
             if (it.hasNext()) {
@@ -100,19 +108,26 @@ suspend fun findOfficialMusicVideoId(title: String, artist: String): String? {
     return match?.id
 }
 
+private const val NegativeVideoCacheMs = 60_000L
+
 private object OfficialVideoIdCache {
     private const val maxSize = 64
-    private val map = LinkedHashMap<String, String?>(maxSize, 0.75f, true)
+    private val map = LinkedHashMap<String, Pair<String?, Long>>(maxSize, 0.75f, true)
 
     @Synchronized
-    fun contains(key: String): Boolean = map.containsKey(key)
+    fun contains(key: String): Boolean {
+        val entry = map[key] ?: return false
+        val valid = entry.first != null || android.os.SystemClock.elapsedRealtime() - entry.second < NegativeVideoCacheMs
+        if (!valid) map.remove(key)
+        return valid
+    }
 
     @Synchronized
-    fun get(key: String): String? = map[key]
+    fun get(key: String): String? = map[key]?.first
 
     @Synchronized
     fun put(key: String, videoId: String?) {
-        map[key] = videoId
+        map[key] = videoId to android.os.SystemClock.elapsedRealtime()
         if (map.size > maxSize) map.remove(map.keys.first())
     }
 }
@@ -144,27 +159,41 @@ fun rememberSongVideoLookup(
     val pick = edits[mediaId]?.let { if (it.noVideo) NoVideoPick else it.videoId }
     // the first song takes its video straight from the cache, so the cover's video turning into the full video mode never gaps; later songs settle first
     val firstId = remember { mediaId }
-    var found by remember(mediaId, pick) {
-        mutableStateOf(if (enabled && mediaId == firstId) cachedVideo(mediaId, isVideoSong) else null)
+    var found by remember(mediaId, pick, enabled, isVideoSong, title, artist) {
+        mutableStateOf(if (enabled && mediaId == firstId) cachedVideo(mediaId, isVideoSong, title, artist) else null)
     }
-    var searching by remember(mediaId, pick) { mutableStateOf(enabled && found == null) }
-    LaunchedEffect(mediaId, title, artist, enabled, isVideoSong, pick) {
-        if (!enabled || mediaId.isBlank()) {
+    var searching by remember(mediaId, pick, enabled, isVideoSong, title, artist) { mutableStateOf(enabled && found == null) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(mediaId, title, artist, enabled, isVideoSong, pick, visible) {
+        if (!enabled || mediaId.isBlank() || pick == NoVideoPick) {
             found = null
             searching = false
             return@LaunchedEffect
         }
-        if (found != null) {
+        if (!visible || found != null) {
             searching = false
             return@LaunchedEffect
         }
         searching = true
         // skipping through songs shouldn't look up, and then start a decoder for, every song passed on the way
         delay(LookupSettleMs)
-        found = lookUpVideo(mediaId, title, artist, isVideoSong)
-        searching = false
+        try {
+            found = lookUpVideo(mediaId, title, artist, isVideoSong)
+            if (found == null) {
+                searching = false
+                delay(NegativeVideoCacheMs)
+                found = lookUpVideo(mediaId, title, artist, isVideoSong)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            found = null
+        } finally {
+            searching = false
+        }
     }
-    val video = found
+    val video = found.takeIf { enabled }
     val positionAt = if (video != null) rememberVideoTimeline(mediaId, video.videoId) else null
     val songVideo = remember(video, positionAt) { video?.let { SongVideo(it.videoId, it.streams, positionAt) } }
     return remember(songVideo, searching) { SongVideoLookup(songVideo, searching) }
@@ -175,23 +204,22 @@ private const val LookupSettleMs = 500L
 
 private const val NoVideoPick = "none"
 
-private fun videoCacheKey(mediaId: String, isVideoSong: Boolean): String {
-    val picked = SongEdits.of(mediaId)?.videoId
+private fun videoCacheKey(mediaId: String, isVideoSong: Boolean, title: String, artist: String, picked: String? = SongEdits.of(mediaId)?.videoId): String {
     return when {
         picked != null -> "pick:$picked"
         isVideoSong -> "self:$mediaId"
-        else -> mediaId
+        else -> "auto:${mediaId.length}:$mediaId:${title.length}:$title:$artist"
     }
 }
 
-private fun cachedVideo(mediaId: String, isVideoSong: Boolean): OfficialMusicVideo? {
+private fun cachedVideo(mediaId: String, isVideoSong: Boolean, title: String, artist: String): OfficialMusicVideo? {
     if (SongEdits.of(mediaId)?.noVideo == true) return null
-    val key = videoCacheKey(mediaId, isVideoSong)
+    val key = videoCacheKey(mediaId, isVideoSong, title, artist)
     return if (YouTubeVideoUrlCache.contains(key)) YouTubeVideoUrlCache.get(key) else null
 }
 
 // what the menus offer for a song's video: "wrong video?" once one was found, "find video" when the lookup came back empty or it was turned off
-fun hasFoundVideo(mediaId: String, isVideoSong: Boolean): Boolean = cachedVideo(mediaId, isVideoSong) != null
+fun hasFoundVideo(mediaId: String, isVideoSong: Boolean, title: String, artist: String): Boolean = cachedVideo(mediaId, isVideoSong, title, artist) != null
 
 // one lookup at a time: the mini player and the full video mode both ask for the playing song, and the second finds the first's answer cached
 private val lookupLock = Mutex()
@@ -200,15 +228,18 @@ internal suspend fun lookUpVideo(mediaId: String, title: String, artist: String,
     lookupLock.withLock {
         val edit = SongEdits.of(mediaId)
         if (edit?.noVideo == true) return@withLock null
-        val key = videoCacheKey(mediaId, isVideoSong)
-        if (YouTubeVideoUrlCache.contains(key)) return@withLock YouTubeVideoUrlCache.get(key)
         val picked = edit?.videoId
+        val key = videoCacheKey(mediaId, isVideoSong, title, artist, picked)
+        if (YouTubeVideoUrlCache.contains(key)) return@withLock YouTubeVideoUrlCache.get(key)
         if (picked == null && !isVideoSong && (title.isBlank() || artist.isBlank())) return@withLock null
         val resolved = when {
             picked != null -> ownMusicVideo(picked)
             isVideoSong -> ownMusicVideo(mediaId)
             else -> findOfficialMusicVideo(title, artist)
         }
+        kotlinx.coroutines.currentCoroutineContext().let { if (it[kotlinx.coroutines.Job]?.isActive == false) throw kotlinx.coroutines.CancellationException() }
+        val current = SongEdits.of(mediaId)
+        if (current?.noVideo == true || current?.videoId != picked) return@withLock null
         YouTubeVideoUrlCache.put(key, resolved)
         resolved
     }
@@ -222,9 +253,9 @@ private fun rememberVideoTimeline(mediaId: String, videoId: String): ((Long) -> 
     val lyricsSyncEnabled by rememberPreference(YtVideoBackgroundLyricsSyncKey, defaultValue = true)
     val currentLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
 
-    var lyricTimeline by remember(mediaId) { mutableStateOf<LyricVideoTimeline?>(null) }
-    LaunchedEffect(videoId, currentLyrics?.lyrics, lyricsSyncEnabled) {
-        val lyricsRaw = currentLyrics?.lyrics?.takeIf { it.isNotBlank() && it != LYRICS_NOT_FOUND }
+    val lyricsRaw = currentLyrics?.takeIf { it.id == mediaId }?.lyrics?.takeIf { it.isNotBlank() && it != LYRICS_NOT_FOUND }
+    var lyricTimeline by remember(mediaId, videoId, lyricsRaw, lyricsSyncEnabled) { mutableStateOf<LyricVideoTimeline?>(null) }
+    LaunchedEffect(mediaId, videoId, lyricsRaw, lyricsSyncEnabled) {
         if (!lyricsSyncEnabled || lyricsRaw == null) {
             lyricTimeline = null
             return@LaunchedEffect
@@ -245,9 +276,15 @@ private fun rememberVideoTimeline(mediaId: String, videoId: String): ((Long) -> 
         lyricTimeline = timeline
     }
 
-    var audioMap by remember(mediaId) { mutableStateOf<com.bhavishyadalal.pippo.lyrics.SongVideoMap?>(null) }
+    var audioMap by remember(mediaId, videoId, lyricsSyncEnabled) { mutableStateOf<com.bhavishyadalal.pippo.lyrics.SongVideoMap?>(null) }
     LaunchedEffect(mediaId, videoId, lyricsSyncEnabled) {
-        audioMap = if (lyricsSyncEnabled) playerConnection.service.matchSongToVideo(mediaId, videoId) else null
+        audioMap = try {
+            if (lyricsSyncEnabled) playerConnection.service.matchSongToVideo(mediaId, videoId) else null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     return remember(lyricTimeline, audioMap) {

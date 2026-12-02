@@ -39,12 +39,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.bhavishyadalal.pippo.R
-import com.bhavishyadalal.pippo.db.entities.Album
-import com.bhavishyadalal.pippo.db.entities.Artist
-import com.bhavishyadalal.pippo.db.entities.Playlist
-import com.bhavishyadalal.pippo.db.entities.Song
+import com.mochyy.mochymusic.db.entities.Album
+import com.mochyy.mochymusic.db.entities.Artist
+import com.mochyy.mochymusic.db.entities.Playlist
+import com.mochyy.mochymusic.db.entities.Song
 import com.bhavishyadalal.pippo.extensions.toMediaItem
-import com.bhavishyadalal.pippo.models.toMediaMetadata
+import com.mochyy.mochymusic.models.toMediaMetadata
 import com.bhavishyadalal.pippo.playback.queues.ListQueue
 import com.bhavishyadalal.pippo.playback.queues.YouTubeQueue
 import com.bhavishyadalal.pippo.ui.component.GlassState

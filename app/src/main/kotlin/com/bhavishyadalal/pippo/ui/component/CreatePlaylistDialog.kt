@@ -82,6 +82,7 @@ fun CreatePlaylistDialog(
                     text = stringResource(if (form.busy) R.string.pc_creating else R.string.pc_create_playlist),
                     enabled = form.name.isNotBlank() && !form.busy,
                     onClick = {
+                        if (form.busy || sheet?.isClosing == true) return@SheetPillButton
                         form.busy = true
                         // Nothing may close the sheet under the work below.
                         sheet?.setLocked(true)
@@ -94,8 +95,7 @@ fun CreatePlaylistDialog(
                                         runCatching { YouTube.createPlaylist(name) }.getOrNull()
                                     form.sync -> {
                                         Timber.tag("CreatePlaylistDialog").w("Not signed in")
-                                        form.busy = false
-                                        sheet?.setLocked(false)
+                                        withContext(Dispatchers.Main) { TopToaster.error(toastContext.getString(R.string.lib_action_failed)) }
                                         return@launch
                                     }
                                     else -> null
@@ -120,7 +120,7 @@ fun CreatePlaylistDialog(
                                     thumbnailUrl = cover,
                                     description = form.description.trim().ifBlank { null },
                                 )
-                                database.query { insert(playlist) }
+                                database.acknowledgedTransaction { insert(playlist) }
 
                                 withContext(Dispatchers.Main) {
                                     currentOnCreated?.invoke(playlistId)
@@ -131,8 +131,12 @@ fun CreatePlaylistDialog(
                                 throw e
                             } catch (e: Exception) {
                                 Timber.tag("CreatePlaylistDialog").e(e, "Creating the playlist failed")
-                                form.busy = false
-                                sheet?.setLocked(false)
+                                withContext(Dispatchers.Main) { TopToaster.error(toastContext.getString(R.string.lib_action_failed)) }
+                            } finally {
+                                withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) {
+                                    form.busy = false
+                                    sheet?.setLocked(false)
+                                }
                             }
                         }
                     },

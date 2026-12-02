@@ -158,11 +158,13 @@ fun ArtistItemsScreen(
     fun playSongs(start: SongItem? = null, shuffled: Boolean = false) {
         if (songs.isEmpty()) return
         val list = if (shuffled) songs.shuffled() else songs
+        val index = start?.let { selected -> list.indexOfFirst { it.id == selected.id } } ?: 0
+        if (index !in list.indices) return
         playerConnection.playQueue(
             ListQueue(
                 title = heading,
                 items = list.map { it.toMediaItem() },
-                startIndex = start?.let { list.indexOf(it).coerceAtLeast(0) } ?: 0,
+                startIndex = index,
             )
         )
     }

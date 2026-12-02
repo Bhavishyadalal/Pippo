@@ -21,9 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.bhavishyadalal.pippo.R
-import com.bhavishyadalal.pippo.db.entities.Artist
-import com.bhavishyadalal.pippo.db.entities.Playlist
-import com.bhavishyadalal.pippo.db.entities.Song
+import com.mochyy.mochymusic.db.entities.Artist
+import com.mochyy.mochymusic.db.entities.Playlist
+import com.mochyy.mochymusic.db.entities.Song
 import com.bhavishyadalal.pippo.ui.component.LikedCover
 import com.bhavishyadalal.pippo.ui.screens.search.SearchHorizontalPadding
 import com.bhavishyadalal.pippo.viewmodels.LibraryHomeViewModel

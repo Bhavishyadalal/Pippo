@@ -5,6 +5,7 @@ package com.bhavishyadalal.pippo.utils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -33,14 +34,7 @@ object PlaybackLogManager {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss.SSS"))
         val entry = PlaybackLogEntry(timestamp, level, message, details)
 
-        val currentLogs = _logs.value.toMutableList()
-        currentLogs.add(entry)
-
-        _logs.value = if (currentLogs.size > MAX_LOG_ENTRIES) {
-            currentLogs.takeLast(MAX_LOG_ENTRIES)
-        } else {
-            currentLogs
-        }
+        _logs.update { current -> (current + entry).takeLast(MAX_LOG_ENTRIES) }
     }
 
     fun clearLogs() {

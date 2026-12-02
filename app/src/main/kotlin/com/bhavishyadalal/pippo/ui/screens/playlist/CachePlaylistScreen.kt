@@ -84,7 +84,7 @@ fun CachePlaylistScreen(
 
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
     val cachedSongs by viewModel.cachedSongs.collectAsState()
 
     val (sortType, onSortTypeChange) = rememberEnumPreference(SongSortTypeKey, SongSortType.CREATE_DATE)
@@ -135,12 +135,12 @@ fun CachePlaylistScreen(
         featuredArtistsOf(sortedSongs.flatMap { it.artists }, id = { it.id }, name = { it.name })
     }
     val downloadState = rememberSongsDownloadState(remember(sortedSongs) { sortedSongs.map { it.song.id } })
-    val isThisQueue = queueTitle == title
+    val isThisQueue = queueCollectionId == "cache_playlist:cached"
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
-        if (sortedSongs.isEmpty()) return
-        val list = if (shuffled) sortedSongs.shuffled() else sortedSongs
-        playerConnection.playQueue(ListQueue(title = title, items = list.map { it.toMediaItem() }, startIndex = startIndex))
+        if (filteredSongs.isEmpty() || (!shuffled && startIndex !in filteredSongs.indices)) return
+        val list = if (shuffled) filteredSongs.shuffled() else filteredSongs
+        playerConnection.playQueue(ListQueue(title = title, items = list.map { it.toMediaItem() }, startIndex = startIndex, collectionId = "cache_playlist:cached"))
     }
 
     GeneratedPlaylistPage(
@@ -247,7 +247,7 @@ fun CachePlaylistScreen(
                         } else if (song.id == mediaMetadata?.id) {
                             playerConnection.togglePlayPause()
                         } else {
-                            play(startIndex = sortedSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0))
+                            play(startIndex = filteredSongs.indexOfFirst { it.id == song.id })
                         }
                     },
                     onLongClick = {

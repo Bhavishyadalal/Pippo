@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -55,9 +56,14 @@ fun SpotifyScreen(navController: NavController) {
     val (enabled, setEnabled) = rememberPreference(SpotifyCanvasKey, defaultValue = false)
     var signingIn by remember { mutableStateOf(false) }
     var signedIn by remember { mutableStateOf(false) }
+    var accountKnown by remember { mutableStateOf(false) }
     // the cookie store can wake the whole web view engine, so it's asked off the main thread
     LaunchedEffect(signingIn) {
-        if (!signingIn) signedIn = withContext(Dispatchers.IO) { SpotifyCanvasProvider.signedInCookie() != null }
+        if (!signingIn) {
+            accountKnown = false
+            signedIn = withContext(Dispatchers.IO) { SpotifyCanvasProvider.signedInCookie() != null }
+            accountKnown = true
+        }
     }
 
     if (signingIn) {
@@ -112,10 +118,11 @@ fun SpotifyScreen(navController: NavController) {
 
         DiscordSectionTitle(stringResource(R.string.spotify_canvas_account))
         DiscordCard {
-            DiscordCardTitle(stringResource(if (signedIn) R.string.spotify_canvas_signed_in else R.string.spotify_canvas_signed_out))
+            if (!accountKnown) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp))
+            else DiscordCardTitle(stringResource(if (signedIn) R.string.spotify_canvas_signed_in else R.string.spotify_canvas_signed_out))
         }
         Spacer(Modifier.height(12.dp))
-        AccountButton(
+        if (accountKnown) AccountButton(
             signedIn = signedIn,
             onSignIn = { signingIn = true },
             onSignOut = {

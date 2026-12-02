@@ -135,7 +135,7 @@ private fun ColumnScope.RemoteControlContent(link: DevicesLink, onClose: () -> U
             GroupLabel(stringResource(R.string.remote_up_next).uppercase())
             Card {
                 upNext.take(MaxUpNextShown).forEach { item ->
-                    UpNextRow(item, onPlay = { link.remote.jump(item.index) }, onRemove = { link.remote.remove(item.index) })
+                    UpNextRow(item, onPlay = { link.remote.jump(item) }, onRemove = { link.remote.remove(item) })
                 }
             }
         }

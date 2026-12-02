@@ -11,22 +11,39 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import kotlin.math.roundToInt
 
-/**
- * Carries "take me to this setting" from a settings search result to the page that owns it.
- *
- * Held here rather than as a navigation argument because the settings routes are registered
- * without arguments - `navigate("appearance_settings?highlight=x")` would simply fail to match.
- *
- * [pending] is claimed by the first matching row that composes, which then flashes and clears it,
- * so returning to the same page later does not re-trigger the highlight.
- */
+/** A search or related link carries one destination-owned, expiring request. */
 object SettingsHighlight {
-    /** Requested but not yet claimed by a row. */
-    var pending: String? by mutableStateOf(null)
+    data class Request(val route: String, val key: String, val serial: Long, val expiresAt: Long)
+    private var serial = 0L
+    var pending: Request? by mutableStateOf(null)
+        private set
 
-    /** Currently flashing. */
-    var active: String? by mutableStateOf(null)
+    fun request(route: String, key: String?) {
+        pending = key?.let { Request(route, it, ++serial, android.os.SystemClock.elapsedRealtime() + 15_000L) }
+    }
+
+    fun matches(request: Request, entry: androidx.navigation.NavBackStackEntry?, keys: List<String>): Boolean {
+        if (entry == null || request.key !in keys || android.os.SystemClock.elapsedRealtime() >= request.expiresAt) return false
+        val route = entry.destination.route ?: return false
+        if (route == request.route) return true
+        val pattern = route.substringBefore('?').split('/')
+        val actual = request.route.substringBefore('?').split('/')
+        if (pattern.size != actual.size) return false
+        return pattern.zip(actual).all { (part, value) ->
+            if (part.startsWith("{") && part.endsWith("}")) {
+                entry.arguments?.getString(part.removeSurrounding("{", "}")) == android.net.Uri.decode(value)
+            } else part == value
+        }
+    }
+
+    fun claim(request: Request): Boolean {
+        if (pending != request || android.os.SystemClock.elapsedRealtime() >= request.expiresAt) return false
+        pending = null
+        return true
+    }
 }
+
+val LocalSettingsEntry = staticCompositionLocalOf<androidx.navigation.NavBackStackEntry?> { null }
 
 // a page's scroll and how much of its top a fixed header covers, so a highlighted row can bring itself just under it
 class SettingsScroll(val state: ScrollState, val clearTop: Dp)

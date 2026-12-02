@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 // settings > app behaviour: the app itself, its network and your library; playback and the player's looks have their own pages now
 @Composable
 fun AppBehaviourSettingsScreen(navController: NavController) {
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
     SubSettingsScaffold(
         title = stringResource(R.string.settings_app_behaviour),
@@ -64,12 +64,17 @@ fun AppBehaviourSettingsScreen(navController: NavController) {
         searchBar = { SubSettingsSearchBar(query = query, onQueryChange = { query = it }) },
     ) {
         // larpaspriority
-        SettingsSection(title = null, items = larpItems().matching(query))
-        SettingsSection(stringResource(R.string.general_app_settings), generalItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_section_network), networkItems(navController).matching(query))
-        SettingsSection(stringResource(R.string.settings_section_library_privacy), libraryItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_related), relatedItems(navController).matching(query))
-        Spacer(Modifier.height(140.dp))
+        val sections = listOf(
+            null to larpItems().matching(query),
+            stringResource(R.string.general_app_settings) to generalItems().matching(query),
+            stringResource(R.string.settings_section_network) to networkItems(navController).matching(query),
+            stringResource(R.string.settings_section_library_privacy) to libraryItems().matching(query),
+            stringResource(R.string.settings_related) to relatedItems(navController).matching(query),
+        )
+        if (query.isNotBlank() && sections.none { (_, items) -> items.any { it.isVisible } }) {
+            Text(stringResource(R.string.settings_nothing_matches, query))
+        }
+        sections.forEach { (title, items) -> SettingsSection(title, items) }
     }
 }
 

@@ -183,6 +183,9 @@ fun SwipeActionsBox(
     val settle = remember { arrayOfNulls<Job>(1) }
     val startAction = remember { mutableStateOf<SwipeAction?>(null) }
     val endAction = remember { mutableStateOf<SwipeAction?>(null) }
+    val activeEnabled by androidx.compose.runtime.rememberUpdatedState(enabled)
+    val hasStart by androidx.compose.runtime.rememberUpdatedState(start != null)
+    val hasEnd by androidx.compose.runtime.rememberUpdatedState(end != null)
 
     // how wide each side's pill is with its label showing; that side's line moves out to fit it
     var startNeed by remember { mutableFloatStateOf(0f) }
@@ -227,10 +230,18 @@ fun SwipeActionsBox(
             travel = 0f
             armed = 0
             fired = 0
+            startAction.value = null
+            endAction.value = null
         }
+    }
+    LaunchedEffect(start != null, end != null) {
+        if (!hasStart) { startAction.value = null; startNeed = 0f }
+        if (!hasEnd) { endAction.value = null; endNeed = 0f }
+        if ((armed == 1 && !hasStart) || (armed == -1 && !hasEnd)) armed = 0
     }
 
     val dragState = rememberDraggableState { delta ->
+        if (!activeEnabled) return@rememberDraggableState
         travel += delta
         offset = resisted(travel)
         val side = when {
@@ -278,8 +289,8 @@ fun SwipeActionsBox(
                     onDragStopped = { velocity ->
                         val side = armed
                         val action = when (side) {
-                            1 -> startAction.value
-                            -1 -> endAction.value
+                            1 -> startAction.value.takeIf { activeEnabled && hasStart }
+                            -1 -> endAction.value.takeIf { activeEnabled && hasEnd }
                             else -> null
                         }
                         if (action != null) {

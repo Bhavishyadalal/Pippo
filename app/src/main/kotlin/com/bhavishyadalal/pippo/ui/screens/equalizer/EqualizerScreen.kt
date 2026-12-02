@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +60,18 @@ fun EqualizerScreen(
     val presets by viewModel.presets.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var selectedNode by rememberSaveable { mutableIntStateOf(0) }
+    val settingsEntry = com.bhavishyadalal.pippo.ui.component.LocalSettingsEntry.current
+    val settingsLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.LaunchedEffect(settingsEntry, settingsLifecycle) {
+        settingsLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            androidx.compose.runtime.snapshotFlow { com.bhavishyadalal.pippo.ui.component.SettingsHighlight.pending }.collect { request ->
+                if (request != null && com.bhavishyadalal.pippo.ui.component.SettingsHighlight.matches(request, settingsEntry, listOf("AutoEQ", "Equalizer")) &&
+                    com.bhavishyadalal.pippo.ui.component.SettingsHighlight.claim(request)) {
+                    tab = if (request.key == "AutoEQ") 2 else 0
+                }
+            }
+        }
+    }
     var savingPreset by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<EqPreset?>(null) }
 

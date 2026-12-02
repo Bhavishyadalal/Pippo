@@ -93,14 +93,21 @@ fun DiscordScreen(
         }
     }
     // back from the browser without an answer, give the redirect a moment to land before the button goes back to log in
+    var returnJob by remember { androidx.compose.runtime.mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var loginRevision by remember { androidx.compose.runtime.mutableStateOf(0L) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        scope.launch {
+        returnJob?.cancel()
+        val revision = loginRevision
+        val pending = login
+        returnJob = scope.launch {
             delay(1_500)
-            viewModel.cancelWaiting()
+            if (revision == loginRevision && viewModel.login.value == pending) viewModel.cancelWaiting()
         }
     }
 
     fun openLogin() {
+        returnJob?.cancel()
+        loginRevision++
         scope.launch {
             val uri = viewModel.loginUri()
             try {

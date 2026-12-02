@@ -15,7 +15,12 @@ import javax.inject.Singleton
 // speed, pitch and an eq preset kept for single songs, from the speed sheet's "only this song" tick and the song edit sheet; every other song plays with audio lab's
 @Singleton
 class SongTuning @Inject constructor(@ApplicationContext context: Context) {
-    data class Tuning(val speed: Float, val pitch: Float)
+    data class Tuning(val speed: Float, val pitch: Float) {
+        fun normalized() = Tuning(
+            speed.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.1f, 8f) ?: 1f,
+            pitch.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.1f, 8f) ?: 1f,
+        )
+    }
 
     private val prefs = context.getSharedPreferences("song_tuning", Context.MODE_PRIVATE)
     private val _all = MutableStateFlow(read())
@@ -28,11 +33,14 @@ class SongTuning @Inject constructor(@ApplicationContext context: Context) {
 
     fun of(mediaId: String?): Tuning? = mediaId?.let { _all.value[it] }
 
+    @Synchronized
     fun set(mediaId: String, tuning: Tuning) {
-        _all.update { it + (mediaId to tuning) }
-        prefs.edit { putString(mediaId, "${tuning.speed},${tuning.pitch}") }
+        val safe = tuning.normalized()
+        _all.update { it + (mediaId to safe) }
+        prefs.edit { putString(mediaId, "${safe.speed},${safe.pitch}") }
     }
 
+    @Synchronized
     fun clear(mediaId: String) {
         _all.update { it - mediaId }
         prefs.edit { remove(mediaId) }
@@ -41,6 +49,7 @@ class SongTuning @Inject constructor(@ApplicationContext context: Context) {
     fun eqPresetOf(mediaId: String?): String? = mediaId?.let { _eqPresets.value[it] }
 
     // null puts the song back on audio lab's own curve
+    @Synchronized
     fun setEqPreset(mediaId: String, presetId: String?) {
         if (presetId == null) {
             _eqPresets.update { it - mediaId }
@@ -55,7 +64,7 @@ class SongTuning @Inject constructor(@ApplicationContext context: Context) {
         val parts = (value as? String)?.split(',') ?: return@mapNotNull null
         val speed = parts.getOrNull(0)?.toFloatOrNull() ?: return@mapNotNull null
         val pitch = parts.getOrNull(1)?.toFloatOrNull() ?: return@mapNotNull null
-        id to Tuning(speed, pitch)
+        id to Tuning(speed, pitch).normalized()
     }.toMap()
 
     private fun readEq(): Map<String, String> =

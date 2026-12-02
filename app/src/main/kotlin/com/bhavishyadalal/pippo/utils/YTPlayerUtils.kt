@@ -280,7 +280,7 @@ object YTPlayerUtils {
             if (attempt.exceptionOrNull() is YouTubeRateLimitedException) return attempt
             val data = attempt.getOrNull() ?: continue
             Timber.tag(logTag).i("YouTube refused $videoId, playing its other upload ${standIn.id}")
-            PlaybackLogManager.log(PlaybackLogLevel.INFO, "Playing another upload", "$videoId -> ${standIn.id}")
+            PlaybackLogManager.log(PlaybackLogLevel.INFO, "Playing another upload")
             // the song keeps its own details, and the play isn't reported as the stand-in's
             return Result.success(
                 data.copy(videoDetails = details, playbackTracking = null, fromMusicVideo = standIn.isVideoSong),
@@ -331,7 +331,7 @@ object YTPlayerUtils {
             throw e
         } catch (e: Exception) {
             Timber.tag(logTag).w(e, "InnerTubeX couldn't play $videoId, trying the client walk")
-            PlaybackLogManager.log(PlaybackLogLevel.WARNING, "InnerTubeX missed, using the client walk", "$videoId: ${e.shortReason()}")
+            PlaybackLogManager.log(PlaybackLogLevel.WARNING, "InnerTubeX missed, using the client walk", e.javaClass.simpleName)
             return null
         } catch (e: LinkageError) {
             Timber.tag(logTag).e(e, "InnerTubeX failed to load, trying the client walk")
@@ -339,10 +339,10 @@ object YTPlayerUtils {
             return null
         }
         if (found == null) {
-            PlaybackLogManager.log(PlaybackLogLevel.WARNING, "InnerTubeX found nothing, using the client walk", videoId)
+            PlaybackLogManager.log(PlaybackLogLevel.WARNING, "InnerTubeX found nothing, using the client walk")
             return null
         }
-        PlaybackLogManager.log(PlaybackLogLevel.INFO, "InnerTubeX found the stream", "$videoId via ${found.streamClient}")
+        PlaybackLogManager.log(PlaybackLogLevel.INFO, "InnerTubeX found the stream", found.streamClient.toString())
         return found
     }
 
@@ -353,7 +353,7 @@ object YTPlayerUtils {
         connectivityManager: ConnectivityManager,
     ): Result<PlaybackData> = runCatching {
         Timber.tag(logTag).d("Fetching player response for videoId: $videoId, playlistId: $playlistId")
-        PlaybackLogManager.log(PlaybackLogLevel.INFO, "Resolving playback data", "Video: $videoId")
+        PlaybackLogManager.log(PlaybackLogLevel.INFO, "Resolving playback data")
 
         println("[PLAYBACK_DEBUG] playerResponseForPlayback called: videoId=$videoId, playlistId=$playlistId")
 
@@ -715,7 +715,7 @@ object YTPlayerUtils {
                 val status = streamPlayerResponse?.playabilityStatus?.status ?: "Unknown"
                 val reason = streamPlayerResponse?.playabilityStatus?.reason ?: "No reason"
                 Timber.tag(logTag).d("Player response status not OK: $status, reason: $reason")
-                PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed: ${client.clientName}", "$status: $reason")
+                PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed: ${client.clientName}", status.toString())
                 // a request that failed outright was noted where it was made
                 if (streamPlayerResponse != null) {
                     failures += "${client.clientName}: $status" +
@@ -799,7 +799,7 @@ object YTPlayerUtils {
         )
     }.onFailure { e ->
         Timber.tag(logTag).e(e, "Playback resolution failed")
-        PlaybackLogManager.log(PlaybackLogLevel.ERROR, "Playback failed", "${e::class.simpleName}: ${e.message}")
+        PlaybackLogManager.log(PlaybackLogLevel.ERROR, "Playback failed", e.javaClass.simpleName)
 
         println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
         e.printStackTrace()

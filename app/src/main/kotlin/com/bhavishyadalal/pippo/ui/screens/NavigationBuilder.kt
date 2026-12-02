@@ -198,7 +198,17 @@ private fun NavGraphBuilder.composable(
     exitTransition = { motionExit { exitTransition?.invoke(this) } },
     popEnterTransition = { motionEnter { popEnterTransition?.invoke(this) } },
     popExitTransition = { motionExit { popExitTransition?.invoke(this) } },
-    content = content,
+    content = { entry ->
+        val animatedScope = this
+        CompositionLocalProvider(
+            com.bhavishyadalal.pippo.ui.component.LocalSettingsEntry provides entry,
+            com.bhavishyadalal.pippo.utils.LocalSettingsUiWrites provides (
+                route in com.bhavishyadalal.pippo.ui.screens.settings.SettingsPaneRoutes
+            ),
+        ) {
+            content.invoke(animatedScope, entry)
+        }
+    },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -688,7 +698,7 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     coverSourceComposable(
-        route = "artist/{artistId}/items?browseId={browseId}?params={params}",
+        route = "artist/{artistId}/items?browseId={browseId}&params={params}",
         arguments = listOf(
             navArgument("artistId") {
                 type = NavType.StringType

@@ -47,6 +47,7 @@ import com.mochyy.mochymusic.db.entities.SortedSongAlbumMap
 import com.mochyy.mochymusic.db.entities.SortedSongArtistMap
 import com.bhavishyadalal.pippo.extensions.toSQLiteQuery
 import timber.log.Timber
+import kotlinx.coroutines.flow.first
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -73,6 +74,22 @@ class MusicDatabase(
             speedDialDao.trimToLimit(SpeedDialDao.MaxPinned, item.id)
         }
     }
+
+    /** Room owns both the read and mutation; concurrent toggles cannot both act on the same old value. */
+    suspend fun toggleSpeedDial(item: SpeedDialItem): Boolean = delegate.withTransaction {
+        if (speedDialDao.isPinnedNow(item.id)) {
+            speedDialDao.delete(item.id)
+            false
+        } else {
+            speedDialDao.insert(item)
+            speedDialDao.trimToLimit(SpeedDialDao.MaxPinned, item.id)
+            true
+        }
+    }
+
+    /** Await the actual Room commit. Callers can report a failed transaction without guessing. */
+    suspend fun <T> acknowledgedTransaction(block: suspend MusicDatabase.() -> T): T =
+        delegate.withTransaction { block(this@MusicDatabase) }
 
     val openHelper: SupportSQLiteOpenHelper
         get() = delegate.openHelper

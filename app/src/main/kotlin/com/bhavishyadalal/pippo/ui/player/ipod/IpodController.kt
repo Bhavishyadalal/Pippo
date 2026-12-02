@@ -36,6 +36,7 @@ internal class IpodController(
     private val context: Context,
 ) : IpodWheelActions {
     private var seekJob: Job? = null
+    private var scrubGeneration = -1L
 
     // a page being loaded before it slides in, so a second press doesn't open it twice
     private var opening = false
@@ -86,19 +87,13 @@ internal class IpodController(
     }
 
     override fun playPause() {
-        val player = connection?.player ?: return
-        if (player.playbackState == Player.STATE_ENDED) {
-            player.seekTo(0, 0)
-            player.playWhenReady = true
-        } else {
-            connection.togglePlayPause()
-        }
+        connection?.togglePlayPause()
     }
 
     override fun scan(forward: Boolean) {
         val player = connection?.player ?: return
         val end = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-        player.seekTo((player.currentPosition + if (forward) ScanStepMs else -ScanStepMs).coerceIn(0L, end))
+        connection.seekTo((player.currentPosition + if (forward) ScanStepMs else -ScanStepMs).coerceIn(0L, end))
     }
 
     // a tap on a line of the screen highlights it and picks it, the way pressing the middle button would
@@ -246,6 +241,12 @@ internal class IpodController(
     private fun scrub(steps: Int): Boolean {
         val player = connection?.player ?: return false
         val duration = player.duration.takeIf { it > 0 } ?: return false
+        val generation = connection.progressState.value.playbackGeneration
+        if (scrubGeneration != generation) {
+            seekJob?.cancel()
+            nowPlaying.scrubMs = -1L
+            scrubGeneration = generation
+        }
         val from = if (nowPlaying.scrubMs >= 0) nowPlaying.scrubMs else player.currentPosition
         val step = (duration / 100L).coerceIn(1_000L, 10_000L)
         val target = (from + steps * step).coerceIn(0L, duration)
@@ -256,7 +257,9 @@ internal class IpodController(
         seekJob?.cancel()
         seekJob = scope.launch {
             delay(ScrubSettleMs)
-            player.seekTo(target)
+            if (connection.player === player && connection.progressState.value.playbackGeneration == generation) {
+                connection.seekTo(target)
+            }
             nowPlaying.scrubMs = -1L
         }
         return true

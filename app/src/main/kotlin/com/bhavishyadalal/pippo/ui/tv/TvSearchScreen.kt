@@ -84,6 +84,9 @@ internal class TvSearchViewModel @Inject constructor(
     private val _results = MutableStateFlow<List<SearchSummary>?>(null)
     val results: StateFlow<List<SearchSummary>?> = _results.asStateFlow()
 
+    private var searchJob: kotlinx.coroutines.Job? = null
+    private var searchRevision = 0L
+    val failed = MutableStateFlow(false)
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
 
@@ -97,15 +100,33 @@ internal class TvSearchViewModel @Inject constructor(
     fun search(query: String) {
         val text = query.trim()
         if (text.isEmpty()) return
+        searchJob?.cancel()
+        val revision = ++searchRevision
+        failed.value = false
+        _results.value = null
         _searching.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            database.query { insert(SearchHistory(query = text)) }
-            _results.value = YouTube.searchSummary(text).getOrNull()?.summaries.orEmpty()
-            _searching.value = false
+        searchJob = viewModelScope.launch {
+            try {
+                val page = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    database.query { insert(SearchHistory(query = text)) }
+                    YouTube.searchSummary(text).getOrThrow()
+                }
+                if (revision == searchRevision) _results.value = page.summaries
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (revision == searchRevision) failed.value = true
+            } finally {
+                if (revision == searchRevision) _searching.value = false
+            }
         }
     }
 
     fun clear() {
+        searchRevision++
+        searchJob?.cancel()
+        failed.value = false
+        _searching.value = false
         _results.value = null
     }
 }
@@ -121,6 +142,7 @@ internal fun TvSearchScreen(
     val history by viewModel.history.collectAsState()
     val results by viewModel.results.collectAsState()
     val searching by viewModel.searching.collectAsState()
+    val failed by viewModel.failed.collectAsState()
     val genres by moods.moodAndGenres.collectAsState()
     var query by remember { mutableStateOf(viewModel.initialQuery) }
     val fieldFocus = remember { FocusRequester() }
@@ -171,6 +193,7 @@ internal fun TvSearchScreen(
             CompositionLocalProvider(LocalBringIntoViewSpec provides TvColumnPivot) {
                 when {
                     searching -> Text(stringResource(R.string.tv_loading), style = TvText.Body, modifier = Modifier.padding(top = TvSpace.Top + 50.dp))
+                    failed -> Text(stringResource(R.string.try_again), style = TvText.Body, modifier = Modifier.padding(top = TvSpace.Top + 50.dp).tvClickable(shape = RoundedCornerShape(10.dp), look = TvFocusLook.Fill) { viewModel.search(query) })
                     shown != null -> TvSearchResults(shown)
                     else -> LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
@@ -250,7 +273,7 @@ private fun TvSearchResults(results: List<SearchSummary>) {
             val songs = summary.items.filterIsInstance<SongItem>()
             item(key = "title_$index") { Text(summary.title, style = TvText.Section, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)) }
             if (songs.size == summary.items.size) {
-                items(songs, key = { "song_${index}_${it.id}" }) { song ->
+                items(songs.distinctBy { it.id }, key = { "song_${index}_${it.id}" }) { song ->
                     TvSongRow(
                         title = song.title,
                         subtitle = song.artists.joinToString { it.name },

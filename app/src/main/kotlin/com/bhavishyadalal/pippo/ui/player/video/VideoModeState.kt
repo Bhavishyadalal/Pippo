@@ -106,6 +106,7 @@ internal class VideoModeState(private val scope: CoroutineScope) {
 
     // builds the pane out of sight first, then glides it in: a heavy first frame mid-glide would make it jump
     fun openPane(content: VideoPane = paneContent) {
+        paneDragging = false
         paneContent = content
         val wasMounted = paneMounted
         paneMounted = true
@@ -117,6 +118,7 @@ internal class VideoModeState(private val scope: CoroutineScope) {
     }
 
     fun closePane() {
+        paneDragging = false
         paneJob?.cancel()
         paneJob = scope.launch {
             pane.animateTo(0f, tween(PaneCloseMs, easing = PaneEasing))
@@ -136,22 +138,26 @@ internal class VideoModeState(private val scope: CoroutineScope) {
     }
 
     fun dragPaneBy(delta: Float) {
+        if (!paneDragging || !delta.isFinite()) return
         dragValue = (dragValue + delta).coerceIn(0f, 1f)
         val to = dragValue
-        scope.launch { pane.snapTo(to) }
+        paneJob?.cancel()
+        paneJob = scope.launch { pane.snapTo(to) }
     }
 
     // let go: a flick decides (speed in pane widths a second, opening is positive), otherwise whichever side it's nearer
     fun settlePane(velocity: Float) {
+        if (!paneDragging) return
         paneDragging = false
         val open = when {
             velocity > 0.8f -> true
             velocity < -0.8f -> false
-            else -> pane.value > 0.4f
+            else -> dragValue > 0.4f
         }
         paneJob?.cancel()
         paneJob = scope.launch {
-            pane.animateTo(if (open) 1f else 0f, spring(dampingRatio = 1f, stiffness = 260f), initialVelocity = velocity)
+            pane.snapTo(dragValue)
+            pane.animateTo(if (open) 1f else 0f, spring(dampingRatio = 1f, stiffness = 260f), initialVelocity = velocity.takeIf { it.isFinite() } ?: 0f)
             if (!open) paneMounted = false
         }
     }

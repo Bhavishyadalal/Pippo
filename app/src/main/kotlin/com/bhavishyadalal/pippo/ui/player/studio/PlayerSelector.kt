@@ -351,6 +351,9 @@ fun PlayerSelectorOverlay(
                             PlayerStyle.ARTWORK_FRAME -> FlagshipPreview(flagship = true, artworkFrame = true)
                             PlayerStyle.STUDIO_SESSION -> FlagshipPreview(flagship = true, artworkFrame = true, studioSession = true)
                             PlayerStyle.TURNTABLE -> FlagshipPreview(turntable = true)
+                            PlayerStyle.MODULE -> if (com.bhavishyadalal.pippo.modules.skin.ActiveSkin.current?.player == null) {
+                                FlagshipPreview(flagship = true)
+                            } else AlternatePlayerStyle(style = style, actions = previewActions, preview = true, modifier = Modifier.fillMaxSize())
                             else -> AlternatePlayerStyle(style = style, actions = previewActions, preview = true, modifier = Modifier.fillMaxSize())
                         }
                     }

@@ -19,9 +19,9 @@ import com.bhavishyadalal.pippo.constants.ArtistSortType
 import com.bhavishyadalal.pippo.constants.PlaylistSortType
 import com.bhavishyadalal.pippo.constants.SongSortType
 import com.bhavishyadalal.pippo.db.MusicDatabase
-import com.bhavishyadalal.pippo.db.entities.Artist
-import com.bhavishyadalal.pippo.db.entities.Song
-import com.bhavishyadalal.pippo.db.entities.SpeedDialItem
+import com.mochyy.mochymusic.db.entities.Artist
+import com.mochyy.mochymusic.db.entities.Song
+import com.mochyy.mochymusic.db.entities.SpeedDialItem
 import com.bhavishyadalal.pippo.importer.ImportProgress
 import com.bhavishyadalal.pippo.importer.ImportSource
 import com.bhavishyadalal.pippo.importer.MusicImportService
@@ -188,7 +188,7 @@ constructor(
      */
     val local = LibraryShelf(
         source = database.onDeviceSongs(SongSortType.CREATE_DATE, true),
-        libraryPlaylists = playlistsRead.mapNotNull { it.value },
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
     )
@@ -200,7 +200,7 @@ constructor(
      */
     val cached = LibraryShelf(
         source = cachedSongs.songs,
-        libraryPlaylists = playlistsRead.mapNotNull { it.value },
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
         refreshArtists = ::refreshArtistImages,
@@ -291,13 +291,23 @@ constructor(
 
     fun unpin(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.speedDialDao.delete(id)
+            try { database.acknowledgedTransaction { speedDialDao.delete(id) } }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Unpin failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { com.bhavishyadalal.pippo.ui.component.TopToaster.error(context.getString(com.bhavishyadalal.pippo.R.string.lib_action_failed)) }
+            }
         }
     }
 
     fun pin(item: YTItem) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.pinToSpeedDial(SpeedDialItem.fromYTItem(item))
+            try { database.pinToSpeedDial(SpeedDialItem.fromYTItem(item)) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Pin failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { com.bhavishyadalal.pippo.ui.component.TopToaster.error(context.getString(com.bhavishyadalal.pippo.R.string.lib_action_failed)) }
+            }
         }
     }
 }
@@ -319,8 +329,8 @@ data class ImportedSourceCard(
 
 /**
  * Downloads and imported files as one list, sorted as [sortType] says. They come from two queries
- * because they are two columns ([isDownloaded][com.bhavishyadalal.pippo.db.entities.SongEntity.isDownloaded]
- * and [isLocal][com.bhavishyadalal.pippo.db.entities.SongEntity.isLocal]); a download is dated by when
+ * because they are two columns ([isDownloaded][com.mochyy.mochymusic.db.entities.SongEntity.isDownloaded]
+ * and [isLocal][com.mochyy.mochymusic.db.entities.SongEntity.isLocal]); a download is dated by when
  * it finished downloading, an imported file by when it was imported.
  */
 internal fun MusicDatabase.onDeviceSongs(sortType: SongSortType, descending: Boolean): Flow<List<Song>> =

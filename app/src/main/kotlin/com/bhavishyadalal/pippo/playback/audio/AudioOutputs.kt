@@ -115,8 +115,10 @@ class AudioOutputs(private val context: Context) {
     @Volatile
     private var mixedDevice: AudioDeviceInfo? = null
 
+    @Volatile private var released = false
     private val settleRoute = Runnable { routeChanged() }
     private fun deviceChanged() {
+        if (released) return
         routeChanged()
         mainHandler.removeCallbacks(settleRoute)
         mainHandler.postDelayed(settleRoute, 500L)
@@ -126,6 +128,7 @@ class AudioOutputs(private val context: Context) {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = deviceChanged()
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (released) return
             val removedChoice = removedDevices.firstOrNull { it.id == chosenId }
             if (removedChoice != null) {
                 chosenId = outputs().firstOrNull { candidate ->
@@ -141,11 +144,13 @@ class AudioOutputs(private val context: Context) {
     }
 
     fun start() {
+        released = false
         runCatching { audioManager.registerAudioDeviceCallback(callback, mainHandler) }
         routeChanged()
     }
 
     fun release() {
+        released = true
         mainHandler.removeCallbacks(settleRoute)
         runCatching { audioManager.unregisterAudioDeviceCallback(callback) }
         clearMixer()
@@ -234,6 +239,7 @@ class AudioOutputs(private val context: Context) {
     }
 
     private fun routeChanged(explicitSelection: Boolean = false) {
+        if (released) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { routeChanged(explicitSelection) }
             return

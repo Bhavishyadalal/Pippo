@@ -129,14 +129,17 @@ constructor(
             // whose answer was nearly always thrown away.
             val (lastResort, regular) = providers.withIndex()
                 .partition { it.value.name == YouTubeCaptionsLyricsProvider.name }
-            var candidates = fetchIndexed(mediaMetadata, regular)
+            val temporaryFailure = java.util.concurrent.atomic.AtomicBoolean(false)
+            val failed = { temporaryFailure.set(true) }
+            var candidates = fetchIndexed(mediaMetadata, regular, failed)
             // picking parses every candidate's lyrics, so it runs off the main thread the player calls from
             var best = withContext(Dispatchers.Default) { pickBest(mediaMetadata, candidates, providers.size) }
             if (best == null && lastResort.isNotEmpty()) {
-                candidates = candidates + fetchIndexed(mediaMetadata, lastResort)
+                candidates = candidates + fetchIndexed(mediaMetadata, lastResort, failed)
                 best = withContext(Dispatchers.Default) { pickBest(mediaMetadata, candidates, providers.size) }
             }
-            if (best == null) return LyricsWithProvider(LYRICS_NOT_FOUND, "Unknown")
+            if (best == null) return LyricsWithProvider(LYRICS_NOT_FOUND,
+                if (temporaryFailure.get()) NoConnectionProvider else "Unknown")
             val result = LyricsWithProvider(best.lyrics, best.providerName)
             currentCoroutineContext().ensureActive()
             synchronized(bestLock) {
@@ -185,9 +188,10 @@ constructor(
     private suspend fun fetchIndexed(
         mediaMetadata: MediaMetadata,
         providers: List<IndexedValue<LyricsProvider>>,
+        onTemporaryFailure: () -> Unit = {},
     ): List<ProviderCandidate> = coroutineScope {
         providers.map { (order, provider) ->
-            async(Dispatchers.Default) { fetchCandidate(mediaMetadata, provider, order) }
+            async(Dispatchers.Default) { fetchCandidate(mediaMetadata, provider, order, onTemporaryFailure) }
         }.awaitAll().filterNotNull()
     }
 
@@ -201,32 +205,37 @@ constructor(
         mediaMetadata: MediaMetadata,
         provider: LyricsProvider,
         order: Int,
+        onTemporaryFailure: () -> Unit = {},
     ): ProviderCandidate? {
         if (!provider.isEnabled(context) || com.bhavishyadalal.pippo.utils.OfflineMode.isOn) return null
         val lyrics = try {
             withTimeoutOrNull(ProviderTimeoutMs) {
-                provider.getLyrics(
+                val result = provider.getLyrics(
                     mediaMetadata.id,
                     mediaMetadata.title,
                     mediaMetadata.artists.joinToString { it.name },
                     mediaMetadata.duration,
                     mediaMetadata.album?.title,
-                ).onFailure { if (it is CancellationException) throw it; reportException(it) }.getOrNull()
-            }
+                ).onFailure { if (it is CancellationException) throw it; onTemporaryFailure(); reportException(it) }
+                // A wrapper distinguishes a successful null response from a timeout.
+                result.getOrNull() to true
+            } ?: run { onTemporaryFailure(); null }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            onTemporaryFailure()
             reportException(e)
             null
         }
-        if (lyrics.isNullOrBlank() || lyrics == LYRICS_NOT_FOUND) return null
+        val text = lyrics?.first
+        if (text.isNullOrBlank() || text == LYRICS_NOT_FOUND) return null
         return ProviderCandidate(
             providerName = provider.name,
-            lyrics = lyrics,
+            lyrics = text,
             order = order,
-            sync = LyricsUtils.syncKind(lyrics),
-            script = LyricsUtils.lyricsScript(lyrics),
-            language = LyricsUtils.latinLanguage(lyrics),
+            sync = LyricsUtils.syncKind(text),
+            script = LyricsUtils.lyricsScript(text),
+            language = LyricsUtils.latinLanguage(text),
         ).takeIf { it.sync != LyricsUtils.SyncKind.NONE }
     }
 

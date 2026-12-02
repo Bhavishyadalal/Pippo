@@ -176,7 +176,7 @@ fun OnlineSearchResult(
             val last = info.visibleItemsInfo.lastOrNull()?.index
             last != null && last >= info.totalItemsCount - 4
         }.collect { nearEnd ->
-            if (nearEnd && itemsPage?.continuation != null) viewModel.loadMore(selected)
+            if (nearEnd && itemsPage?.continuation != null && !nextPageFailed) viewModel.loadMore(selected)
         }
     }
 

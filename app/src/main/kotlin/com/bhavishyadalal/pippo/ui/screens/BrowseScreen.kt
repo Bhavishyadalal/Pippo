@@ -58,6 +58,7 @@ package com.bhavishyadalal.pippo.ui.screens
 
      val title by viewModel.title.collectAsState()
      val items by viewModel.items.collectAsState()
+      val failed by viewModel.failed.collectAsState()
 
      val coroutineScope = rememberCoroutineScope()
      val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
@@ -68,7 +69,16 @@ package com.bhavishyadalal.pippo.ui.screens
          columns = GridCells.Adaptive(minSize = GridThumbnailHeight + if (gridItemSize == GridItemSize.BIG) 24.dp else (-24).dp),
          contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
      ) {
-         distinctItems?.let { items ->
+         if (failed || distinctItems?.isEmpty() == true) {
+              item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                  androidx.compose.material3.TextButton(onClick = viewModel::retry) {
+                      Text(androidx.compose.ui.res.stringResource(if (failed) R.string.try_again else R.string.genre_nothing_here))
+                  }
+              }
+          } else if (distinctItems == null) {
+              items(8) { ShimmerHost { GridItemPlaceHolder(fillMaxWidth = true) } }
+          }
+          distinctItems?.let { items ->
              items(
                  items = items,
                  key = { it.id },
@@ -128,13 +138,6 @@ package com.bhavishyadalal.pippo.ui.screens
                  )
              }
 
-             if (items.isEmpty()) {
-                 items(8) {
-                     ShimmerHost {
-                         GridItemPlaceHolder(fillMaxWidth = true)
-                     }
-                 }
-             }
          }
      }
 

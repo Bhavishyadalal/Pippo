@@ -80,6 +80,7 @@ import com.bhavishyadalal.pippo.ui.screens.audiolab.downloadTitleRes
 import com.bhavishyadalal.pippo.ui.theme.InterFontFamily
 import com.bhavishyadalal.pippo.ui.theme.PippoColors
 import com.bhavishyadalal.pippo.utils.rememberPreference
+import com.bhavishyadalal.pippo.utils.dataStore
 import com.bhavishyadalal.pippo.viewmodels.ModulesViewModel
 import com.bhavishyadalal.pippo.viewmodels.StorageViewModel
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +101,7 @@ fun DownloadSettingsScreen(
     val quality by modules.downloadQuality.collectAsState()
     val effectiveQuality = quality ?: DownloadQuality.HIGH
     val (provider, setProvider) = rememberPreference(DownloadProviderKey, "")
-    val (folder, setFolder) = rememberPreference(DownloadFolderKey, "")
+    val (folder) = rememberPreference(DownloadFolderKey, "")
     val entries by modules.entries.collectAsState()
     val saved by storage.downloads.collectAsState()
     val providerFailures by storage.downloadProviderFailures.collectAsState()
@@ -145,7 +146,8 @@ fun DownloadSettingsScreen(
         }
     }
     val copying = work.any { !it.state.isFinished }
-    val copyFailed = work.any { it.state == WorkInfo.State.FAILED }
+    val copyFailed = work.any { it.state == WorkInfo.State.FAILED } &&
+        saved?.any { !it.inChosenFolder } == true
     var pickerFailed by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
         if (result != null) {
@@ -153,9 +155,13 @@ fun DownloadSettingsScreen(
                 resolver.takePersistableUriPermission(
                     result, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
-                setFolder(result.toString())
+                com.bhavishyadalal.pippo.utils.PreferencesCache.set(
+                    context.applicationContext.dataStore, DownloadFolderKey, result.toString(), context,
+                    onCommitted = {
+                        (context.applicationContext as com.bhavishyadalal.pippo.App).downloadRequests.get().storageChanged()
+                    },
+                )
                 permissionRefresh++
-                (context.applicationContext as com.bhavishyadalal.pippo.App).downloadRequests.get().storageChanged()
             }.isFailure
         }
     }
@@ -247,7 +253,12 @@ fun DownloadSettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 DownloadAction(stringResource(R.string.download_settings_use_app_storage), R.drawable.close) {
                     pickerFailed = false
-                    setFolder("")
+                    com.bhavishyadalal.pippo.utils.PreferencesCache.set(
+                        context.applicationContext.dataStore, DownloadFolderKey, "", context,
+                        onCommitted = {
+                            (context.applicationContext as com.bhavishyadalal.pippo.App).downloadRequests.get().storageChanged()
+                        },
+                    )
                 }
             }
             if (copyFailed && !copying && selectedFolder?.writable == true) {

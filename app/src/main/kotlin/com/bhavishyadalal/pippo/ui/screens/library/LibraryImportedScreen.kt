@@ -35,7 +35,8 @@ fun LibraryImportedScreen(
     pureBlack: Boolean = LocalPureBlack.current,
 ) {
     val viewModel: LibraryImportedViewModel = hiltViewModel()
-    val songs by viewModel.songs.collectAsState()
+    val read by viewModel.songsRead.collectAsState()
+    val songs = read.value.orEmpty()
     val playerConnection = LocalPlayerConnection.current ?: return
     val menuState = LocalMenuState.current
     val source = viewModel.source
@@ -53,19 +54,23 @@ fun LibraryImportedScreen(
         subtitle = pluralStringResource(R.plurals.lib_imported_songs_subtitle, songs.size, songs.size, label),
         searchPlaceholder = stringResource(R.string.lib_imported_search, label),
         items = songs,
+        readLoading = read.value == null,
+        readFailed = read.failed,
         idOf = { it.id },
         nameOf = { it.song.title },
         subtitleOf = { it.artists.joinToString { a -> a.name }.ifBlank { null } },
         thumbnailOf = { it.song.thumbnailUrl },
         playingIdOf = { it.id },
-        onClick = { song ->
-            // The order on screen, so the queue starts where the user tapped and runs down the list.
-            val ordered = sortForLibraryIndex(songs) { it.song.title }
+        onClick = {},
+        onVisibleItemClick = { song, ordered ->
+            val start = ordered.indexOfFirst { it.id == song.id }
+            if (start < 0) return@LibraryEntityListScreen
             playerConnection.playQueue(
                 ListQueue(
                     title = queueTitle,
+                    collectionId = "library:import:${source?.key.orEmpty()}",
                     items = ordered.map { it.toMediaItem() },
-                    startIndex = ordered.indexOf(song).coerceAtLeast(0),
+                    startIndex = start,
                 ),
             )
         },

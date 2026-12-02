@@ -136,21 +136,28 @@ constructor(
         nextPageErrors.remove(filter)
         val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                val searchResult =
-                    YouTube.searchContinuation(continuation).getOrThrow()
-                currentCoroutineContext().ensureActive()
-                val newItems = searchResult.items
-                    .filterExplicit(settings.explicit)
-                    .filterVideoSongs(settings.videos)
-                    .filterYoutubeShorts(settings.shorts)
-                currentCoroutineContext().ensureActive()
-                if (viewStateMap[filter] !== viewState) return@launch
-                val visited = visitedContinuations.getOrPut(filter) { mutableSetOf() }
-                visited.add(continuation)
-                viewStateMap[filter] = ItemsPage(
-                    (viewState.items + newItems).distinctBy { it.id },
-                    searchResult.continuation?.takeUnless { it in visited },
-                )
+                val visited = visitedContinuations[filter]?.toMutableSet() ?: mutableSetOf()
+                var cursor: String? = continuation
+                var merged = viewState.items
+                // Skip a bounded run of completely filtered or repeated pages in one request.
+                repeat(8) {
+                    val token = cursor ?: return@repeat
+                    val result = YouTube.searchContinuation(token).getOrThrow()
+                    currentCoroutineContext().ensureActive()
+                    if (viewStateMap[filter] !== viewState || activeFilters != settings || this@OnlineSearchViewModel.filter.value != selected) return@launch
+                    val newItems = result.items.filterExplicit(settings.explicit).filterVideoSongs(settings.videos).filterYoutubeShorts(settings.shorts)
+                    visited.add(token)
+                    merged = (merged + newItems).distinctBy { it.id }
+                    cursor = result.continuation?.takeUnless { it in visited }
+                    if (merged.size > viewState.items.size || cursor == null) {
+                        visitedContinuations[filter] = visited
+                        viewStateMap[filter] = ItemsPage(merged, cursor)
+                        return@launch
+                    }
+                }
+                visitedContinuations[filter] = visited
+                        viewStateMap[filter] = ItemsPage(merged, cursor)
+                if (cursor != null) nextPageErrors[filter] = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

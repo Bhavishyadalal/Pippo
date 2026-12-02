@@ -34,14 +34,28 @@ object SongCoverFiles {
                 .allowHardware(false)
                 .build()
             val decoded = context.imageLoader.execute(request).image?.toBitmap() ?: return@withContext null
-            val file = File(folder(context), "${safe(songId)}.${System.currentTimeMillis()}.webp")
-            write(centerCropSquare(decoded), file)
-            Uri.fromFile(file).toString()
+            val file = File(folder(context), "${safe(songId)}.${java.util.UUID.randomUUID()}.webp")
+            try {
+                val cropped = centerCropSquare(decoded)
+                try { write(cropped, file) } finally { cropped.recycle() }
+                Uri.fromFile(file).toString()
+            } catch (error: Exception) {
+                file.delete()
+                throw error
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun discardPrepared(context: Context, songId: String, url: String?) {
+        val uri = url?.let(Uri::parse) ?: return
+        if (uri.scheme != "file") return
+        val file = uri.path?.let(::File) ?: return
+        val root = folder(context)
+        if (file.parentFile == root && file.name.startsWith("${safe(songId)}.")) file.delete()
     }
 
     // drops the song's older pictures, keeping only the one its cover points at now
@@ -61,7 +75,7 @@ object SongCoverFiles {
     @Suppress("DEPRECATION")
     private fun write(bitmap: Bitmap, file: File) {
         val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
-        file.outputStream().buffered().use { bitmap.compress(format, 92, it) }
+        file.outputStream().buffered().use { check(bitmap.compress(format, 92, it)) { "Cover compression failed" } }
     }
 
     private fun centerCropSquare(src: Bitmap): Bitmap {

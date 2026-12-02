@@ -121,7 +121,7 @@ fun OnlinePlaylistScreen(
 
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
 
     val playlist by viewModel.playlist.collectAsState()
     val occurrences by viewModel.visibleOccurrences.collectAsState()
@@ -146,7 +146,10 @@ fun OnlinePlaylistScreen(
     var downloadState by remember { mutableIntStateOf(Download.STATE_STOPPED) }
 
     LaunchedEffect(songs) {
-        if (songs.isEmpty()) return@LaunchedEffect
+        if (songs.isEmpty()) {
+            downloadState = Download.STATE_STOPPED
+            return@LaunchedEffect
+        }
         downloadUtil.aggregateDownloadState(songs.map { it.id }).collect { downloadState = it }
     }
 
@@ -285,7 +288,7 @@ fun OnlinePlaylistScreen(
         if (!isSearching) {
             item(key = "playlist_header") {
                 // read here, not at the top of the screen: a new queue then only redraws the header
-                val isThisQueue = queueTitle == currentPlaylist.title
+                val isThisQueue = queueCollectionId == "online_playlist:${currentPlaylist.id}"
                 val isEditableRemote = currentPlaylist.id == "LM" || currentPlaylist.isEditable
                 PlaylistHeader(
                     onSearchClick = { isSearching = true },

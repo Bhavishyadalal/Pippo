@@ -59,13 +59,14 @@ fun PopupSheetState.showEditPlaylistSheet(
                 text = stringResource(if (form.busy) R.string.pc_saving else R.string.done),
                 enabled = form.name.isNotBlank() && !form.busy,
                 onClick = {
+                    if (form.busy || sheet?.isClosing == true) return@SheetPillButton
                     form.busy = true
                     // Nothing may close the sheet under the work below.
                     sheet?.setLocked(true)
                     scope.launch(Dispatchers.IO) {
                         try {
                             // the playlist as it is now: a cover redrawn while the sheet was open would otherwise be pointed back at a file that's gone
-                            val current = database.playlistEntity(playlist.id) ?: playlist
+                            val current = database.playlistEntity(playlist.id) ?: throw java.io.IOException("Playlist no longer exists")
                             val currentGenerated = PlaylistCoverStore.parse(current.thumbnailUrl)
                             val name = form.name.trim()
                             val titleChanged = name != current.name
@@ -107,8 +108,12 @@ fun PopupSheetState.showEditPlaylistSheet(
                             throw e
                         } catch (e: Exception) {
                             Timber.tag("EditPlaylistSheet").e(e, "Saving the playlist failed")
-                            form.busy = false
-                            sheet?.setLocked(false)
+                            withContext(Dispatchers.Main) { TopToaster.error(appContext.getString(R.string.lib_action_failed)) }
+                        } finally {
+                            withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) {
+                                form.busy = false
+                                sheet?.setLocked(false)
+                            }
                         }
                     }
                 },

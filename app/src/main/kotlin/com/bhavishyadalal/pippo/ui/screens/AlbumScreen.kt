@@ -121,6 +121,7 @@ fun AlbumScreen(
     val moreByArtist by viewModel.moreByArtist.collectAsState()
     val description by viewModel.description.collectAsState()
     val loadFailed by viewModel.loadFailed.collectAsState()
+    val loading by viewModel.loading.collectAsState()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
     val hideVideoSongs by rememberPreference(key = HideVideoSongsKey, defaultValue = false)
 
@@ -198,7 +199,8 @@ fun AlbumScreen(
     val releasesForYouTitle = stringResource(R.string.album_releases_for_you)
 
     fun play(startIndex: Int = 0, shuffled: Boolean = false) {
-        val current = album ?: return
+        val current = album?.copy(songs = filteredSongs) ?: return
+        if (startIndex !in current.songs.indices) return
         playerConnection.service.getAutomix(playlistId)
         playerConnection.playQueue(
             if (shuffled) {
@@ -260,12 +262,12 @@ fun AlbumScreen(
             )
         } else null,
     ) {
-        if (album == null || album.songs.isEmpty()) {
+        if (album == null || (album.songs.isEmpty() && (loading || loadFailed))) {
             item(key = "loading_header") {
                 Spacer(Modifier.height(playlistCoverHeight() * 0.975f))
             }
             item(key = "loading_tracks") {
-                if (loadFailed) AlbumRetry(onRetry = viewModel::retry) else PlaylistTrackBones()
+                if (loadFailed || !loading) AlbumRetry(onRetry = viewModel::retry) else PlaylistTrackBones()
             }
             return@PlaylistDetailScaffold
         }
@@ -339,7 +341,7 @@ fun AlbumScreen(
                             playerConnection.togglePlayPause()
                         } else {
                             // the index in the whole album, which hidden songs may have shifted
-                            play(startIndex = album.songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0))
+                            play(startIndex = filteredSongs.indexOfFirst { it.id == song.id })
                         }
                     },
                     onLongClick = {

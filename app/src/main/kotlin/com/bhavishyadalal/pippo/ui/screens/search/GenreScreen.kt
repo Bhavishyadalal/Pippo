@@ -90,6 +90,7 @@ fun GenreScreen(
     viewModel: GenreViewModel = hiltViewModel(),
 ) {
     val browseResult by viewModel.result.collectAsState()
+    val failed by viewModel.failed.collectAsState()
     val community by viewModel.communityPlaylists.collectAsState()
     val playerConnection = LocalPlayerConnection.current
 
@@ -160,7 +161,13 @@ fun GenreScreen(
                 }
 
                 val sections = browseResult?.items?.filter { it.items.isNotEmpty() }
-                if (sections == null) {
+                if (failed) {
+                    item(key = "retry") {
+                        androidx.compose.material3.TextButton(onClick = viewModel::retry, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.try_again))
+                        }
+                    }
+                } else if (sections == null) {
                     item(key = "loading") {
                         Box(
                             modifier = Modifier.fillMaxWidth().height(240.dp),
@@ -200,7 +207,7 @@ fun GenreScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 items(
-                                    items = section.items,
+                                    items = section.items.distinctBy { it.id },
                                     key = { it.id },
                                     contentType = { "genreCard" },
                                 ) { item ->

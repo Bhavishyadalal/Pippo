@@ -9,9 +9,9 @@ package com.bhavishyadalal.pippo.viewmodels
 import kotlinx.coroutines.flow.mapNotNull
 import androidx.compose.runtime.Immutable
 import com.bhavishyadalal.pippo.db.MusicDatabase
-import com.bhavishyadalal.pippo.db.entities.Artist
-import com.bhavishyadalal.pippo.db.entities.Playlist
-import com.bhavishyadalal.pippo.db.entities.Song
+import com.mochyy.mochymusic.db.entities.Artist
+import com.mochyy.mochymusic.db.entities.Playlist
+import com.mochyy.mochymusic.db.entities.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,7 +49,7 @@ enum class LibraryShelfKind(val key: String, val label: String) {
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryShelf internal constructor(
     source: Flow<List<Song>>,
-    libraryPlaylists: Flow<List<Playlist>>,
+    libraryPlaylists: StateFlow<LibraryRead<List<Playlist>>>,
     database: MusicDatabase,
     scope: CoroutineScope,
     refreshArtists: (suspend (List<Artist>) -> Unit)? = null,
@@ -72,10 +72,12 @@ class LibraryShelf internal constructor(
      * a downloaded or cached song that was never added to the library has no album in the
      * Library's list, and an imported file only has its album as a tag. See [ShelfAlbum].
      */
-    val albumsRead = loadedSongs
+    private val computedAlbums = loadedSongs
         .map { groupShelfAlbums(it) }
         .flowOn(Dispatchers.Default)
         .libraryRead(scope)
+    val albumsRead = combine(computedAlbums, songsRead) { computed, source -> computed.copy(failed = computed.failed || source.failed) }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), LibraryRead<List<ShelfAlbum>>())
     val albums = albumsRead.map { it.value.orEmpty() }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -84,7 +86,7 @@ class LibraryShelf internal constructor(
      * newest song first. Same rule as the Library's own artist list: only artists that have a page
      * to open (a YouTube channel, or one made for an imported file).
      */
-    val artistsRead = loadedSongs
+    private val computedArtists = loadedSongs
         .map { list ->
             list.flatMap { it.artists }
                 .filter { it.isYouTubeArtist || it.isLocal }
@@ -94,6 +96,8 @@ class LibraryShelf internal constructor(
         .flowOn(Dispatchers.Default)
         .withArtistRefresh(refreshArtists)
         .libraryRead(scope)
+    val artistsRead = combine(computedArtists, songsRead) { computed, source -> computed.copy(failed = computed.failed || source.failed) }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), LibraryRead<List<Artist>>())
     val artists = artistsRead.map { it.value.orEmpty() }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -102,8 +106,8 @@ class LibraryShelf internal constructor(
      * songs change, and whenever a playlist does - [libraryPlaylists] re-emits when a song is added
      * to or taken out of one.
      */
-    val playlistsRead = combine(
-        libraryPlaylists,
+    private val computedPlaylists = combine(
+        libraryPlaylists.mapNotNull { it.value },
         loadedSongs.map { list -> list.map { it.id } }.distinctUntilChanged(),
     ) { lists, ids -> lists to ids }
         .mapLatest { (lists, ids) ->
@@ -116,6 +120,8 @@ class LibraryShelf internal constructor(
         }
         .flowOn(Dispatchers.IO)
         .libraryRead(scope)
+    val playlistsRead = combine(computedPlaylists, songsRead, libraryPlaylists) { computed, source, lists -> computed.copy(failed = computed.failed || source.failed || lists.failed) }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), LibraryRead<List<Playlist>>())
     val playlists = playlistsRead.map { it.value.orEmpty() }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 }
@@ -157,7 +163,10 @@ internal fun groupShelfAlbums(songs: List<Song>): List<ShelfAlbum> =
         .groupBy { song ->
             song.album?.id
                 ?: song.song.albumId
-                ?: song.song.albumName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { "tag:$it" }
+                ?: song.song.albumName?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it.isNotEmpty() }?.let { title ->
+                    val artists = song.artists.map { it.id.ifBlank { it.name.lowercase(java.util.Locale.ROOT) } }.sorted()
+                    "tag:${title.length}:$title:${artists.joinToString("|") { "${it.length}:$it" }}:${song.song.year ?: ""}"
+                }
         }
         .mapNotNull { (key, group) ->
             if (key == null) return@mapNotNull null

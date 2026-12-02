@@ -50,11 +50,13 @@ internal class PairAttempt(private val host: PhoneLinkHost) {
     }
 
     suspend fun pair(peers: List<LinkPeer>, code: String) {
+        if (state == PairUi.Working) return
         if (peers.isEmpty()) {
             state = PairUi.NoneFound
             return
         }
         state = PairUi.Working
+        try {
         var wrong = false
         var full = false
         var outdated = false
@@ -77,6 +79,13 @@ internal class PairAttempt(private val host: PhoneLinkHost) {
             wrong -> PairUi.WrongCode
             outdated -> PairUi.Outdated
             else -> PairUi.Failed
+        }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            state = PairUi.Failed
+        } finally {
+            if (state == PairUi.Working) state = PairUi.Idle
         }
     }
 }

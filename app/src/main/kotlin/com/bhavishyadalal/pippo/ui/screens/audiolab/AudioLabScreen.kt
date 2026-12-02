@@ -316,8 +316,7 @@ private fun StatusLine(status: String, on: Boolean, modifier: Modifier = Modifie
 
 /** the sketch's own clock: still unless it's on screen and something should move */
 @Composable
-private fun sketchTime(moving: () -> Boolean = { true }): androidx.compose.runtime.State<Float> {
-    val onScreen = rememberOnScreen()
+private fun sketchTime(onScreen: androidx.compose.runtime.State<Boolean>, moving: () -> Boolean = { true }): androidx.compose.runtime.State<Float> {
     val held = rememberPicturesHeld(onScreen)
     return rememberLabTime(held, moving)
 }
@@ -334,9 +333,10 @@ private fun BoxScope.EqualizerSketch(eq: EqSettings) {
     val mid by animateFloatAsState(band(250.0, 4000.0), spring(dampingRatio = 0.6f, stiffness = 140f), label = "mid")
     val high by animateFloatAsState(band(4000.0, 30_000.0), spring(dampingRatio = 0.6f, stiffness = 140f), label = "high")
     val level = remember { LevelFollower() }
-    val time = sketchTime { eq.enabled && com.bhavishyadalal.pippo.eq.audio.AudioTap.isLive }
+    val onScreen = rememberOnScreen()
+    val time = sketchTime(onScreen) { eq.enabled && com.bhavishyadalal.pippo.eq.audio.AudioTap.isLive }
     val last = remember { floatArrayOf(-1f) }
-    Canvas(Modifier.fillMaxSize()) {
+    Canvas(Modifier.fillMaxSize().trackOnScreen(onScreen)) {
         val t = time.value
         if (t != last[0]) { level.update(0.016f); last[0] = t }
         val panel = size.height * 1.05f
@@ -362,8 +362,9 @@ private fun BoxScope.EqualizerSketch(eq: EqSettings) {
 private fun BoxScope.FxSketch(active: Boolean) {
     val measurer = rememberTextMeasurer()
     val glow by animateFloatAsState(if (active) 1f else 0f, tween(500), label = "fx")
-    val time = sketchTime { active }
-    Canvas(Modifier.fillMaxSize()) {
+    val onScreen = rememberOnScreen()
+    val time = sketchTime(onScreen) { active }
+    Canvas(Modifier.fillMaxSize().trackOnScreen(onScreen)) {
         val style = TextStyle(
             fontFamily = InterFontFamily, fontWeight = FontWeight.Light, fontStyle = FontStyle.Italic,
             fontSize = (size.height / density * 1.05f).sp,

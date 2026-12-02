@@ -83,6 +83,9 @@ fun SearchSidePane(
     val suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel()
     val suggestionState by suggestionViewModel.viewState.collectAsState()
     LaunchedEffect(query.text) { suggestionViewModel.query.value = query.text }
+    androidx.compose.runtime.DisposableEffect(suggestionViewModel) {
+        onDispose { suggestionViewModel.query.value = "" }
+    }
 
     val listState = rememberLazyListState()
     val glassState = remember { GlassState() }
@@ -139,6 +142,7 @@ fun SearchSidePane(
                 listState = listState,
                 query = query.text,
                 state = suggestionState,
+                onRetry = suggestionViewModel::retry,
                 onFill = { text -> onQueryChange(TextFieldValue(text, TextRange(text.length))) },
                 onSubmit = commit,
                 onDeleteHistory = { entry ->

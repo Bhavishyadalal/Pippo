@@ -78,11 +78,13 @@ internal fun ModuleOptions(
             FieldKind.Toggle -> ToggleField(field, value.equals("true", ignoreCase = true)) { onField(field.id, it.toString()) }
             FieldKind.Select -> {
                 FieldLabel(field.label)
-                OptionList(field.options, value.ifBlank { field.options.firstOrNull()?.id.orEmpty() }) { onField(field.id, it) }
+                OptionList(field.options, value.takeIf { selected -> field.options.any { it.id == selected } } ?: field.options.firstOrNull()?.id.orEmpty()) { onField(field.id, it) }
             }
             FieldKind.Text -> {
                 FieldLabel(field.label)
-                TextField(field, value) { onField(field.id, it) }
+                androidx.compose.runtime.key(entry.id, field.id) {
+                    TextField(field, value) { onField(field.id, it) }
+                }
             }
         }
         if (field.description.isNotBlank() && field.kind != FieldKind.Toggle) {
@@ -150,12 +152,35 @@ private fun ToggleField(field: ModuleField, on: Boolean, onChange: (Boolean) -> 
 @Composable
 private fun TextField(field: ModuleField, saved: String, onSave: (String) -> Unit) {
     var text by remember(field.id) { mutableStateOf(saved) }
+    var dirty by remember(field.id) { mutableStateOf(false) }
+    var submitted by remember(field.id) { mutableStateOf<String?>(null) }
     val save by rememberUpdatedState(onSave)
     val current by rememberUpdatedState(saved)
     val focus = LocalFocusManager.current
-    LaunchedEffect(field.id) {
-        snapshotFlow { text }.drop(1).debounce(600).collect { if (it != current) save(it) }
+    fun commit() {
+        if (!dirty) return
+        dirty = false
+        if (text != current) {
+            submitted = text
+            save(text)
+        }
     }
+    LaunchedEffect(saved) {
+        if (saved == submitted) submitted = null
+        if (!dirty && submitted == null) text = saved
+    }
+    LaunchedEffect(submitted) {
+        val waiting = submitted ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(2_000L)
+        if (submitted == waiting) {
+            submitted = null
+            if (!dirty) text = current
+        }
+    }
+    LaunchedEffect(field.id) {
+        snapshotFlow { text to dirty }.debounce(600).collect { (_, changed) -> if (changed) commit() }
+    }
+    androidx.compose.runtime.DisposableEffect(field.id) { onDispose { commit() } }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -171,16 +196,16 @@ private fun TextField(field: ModuleField, saved: String, onSave: (String) -> Uni
         }
         BasicTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = { text = it; dirty = true },
             singleLine = true,
             textStyle = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.White),
             cursorBrush = SolidColor(Color.White),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = {
-                save(text)
+                commit()
                 focus.clearFocus()
             }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text != current) save(text) },
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() },
         )
     }
 }

@@ -18,6 +18,12 @@ import com.bhavishyadalal.pippo.eq.data.FilterType
 import com.bhavishyadalal.pippo.eq.data.ParametricEQ
 import com.bhavishyadalal.pippo.eq.data.ParametricEQBand
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +42,9 @@ import kotlin.math.pow
 /** what sonic, the player's speed stage, can do */
 const val MinSpeed = 0.1f
 const val MaxSpeed = 8f
+
+internal fun Float.safeAudio(default: Float, min: Float, max: Float): Float = if (isFinite()) coerceIn(min, max) else default
+private fun ParametricEQBand.isValidAudioBand(): Boolean = frequency.isFinite() && frequency > 0.0 && gain.isFinite() && q.isFinite() && q > 0.0
 
 /** a headphone correction picked from the autoeq database, with the filters it came to */
 @Serializable
@@ -78,7 +87,7 @@ data class LoudnessSettings(
     val boostDb: Float = 4f,
     val compression: Float = 0.3f,
 ) {
-    fun toParams() = LoudnessParams(enabled, boostDb, compression)
+    fun toParams() = LoudnessParams(enabled, boostDb.safeAudio(4f, 0f, 12f), compression.safeAudio(0.3f, 0f, 1f))
 }
 
 @Serializable
@@ -94,7 +103,7 @@ data class SpatialSettings(
     /** both ears hear the whole mix */
     val mono: Boolean = false,
 ) {
-    fun toParams() = SpatialParams(enabled, mode, cutoffHz, feedDb, speakerAngle, amount, surround, mono)
+    fun toParams() = SpatialParams(enabled, mode, cutoffHz.safeAudio(700f, 300f, 2000f), feedDb.safeAudio(4.5f, 1f, 15f), speakerAngle.safeAudio(30f, 5f, 90f), amount.safeAudio(1f, 0f, 1f), surround, mono)
 }
 
 /** "even out songs" for files that carry replaygain (monochrome's flacs, many local files) */
@@ -103,7 +112,7 @@ data class NormalizeSettings(
     val replayGainMode: ReplayGainMode = ReplayGainMode.Track,
     val preampDb: Float = 3f,
 ) {
-    fun toParams() = ReplayGainParams(replayGainMode, preampDb)
+    fun toParams() = ReplayGainParams(replayGainMode, preampDb.safeAudio(3f, -24f, 24f))
 }
 
 @Serializable
@@ -118,6 +127,11 @@ data class PlaybackSettings(
         get() = if (preservePitch) 2f.pow(pitchSemitones / 12f) else speed
 
     val isNormal: Boolean get() = speed == 1f && pitch == 1f
+
+    fun normalized(): PlaybackSettings = copy(
+        speed = if (speed.isFinite()) speed.coerceIn(MinSpeed, MaxSpeed) else 1f,
+        pitchSemitones = if (pitchSemitones.isFinite()) pitchSemitones.coerceIn(-12f, 12f) else 0f,
+    )
 }
 
 @Serializable
@@ -126,7 +140,7 @@ data class VolumeSettings(
     val exponent: Float = 2f,
     val limit: Float = 1f,
 ) {
-    fun toCurve() = VolumeCurve(enabled, exponent, limit)
+    fun toCurve() = VolumeCurve(enabled, exponent.takeIf { it.isFinite() && it > 0f } ?: 2f, limit.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f)
 }
 
 /** Audio Lab settings are applied live and each changed preference is submitted for persistence. */
@@ -137,12 +151,17 @@ class AudioLabStore @Inject constructor(
     private val audioFx: AudioFxService,
     private val legacyProfiles: EQProfileRepository,
 ) {
-    private val prefs = context.getSharedPreferences("audio_lab", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("audio_lab", Context.MODE_PRIVATE)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
     private val saveLock = Any()
+    private val pendingWrites = linkedMapOf<String, () -> Boolean>()
+    private val wakeWriter = Channel<Unit>(Channel.CONFLATED)
+    private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var lastSaveNotice = -10_000L
     private val headroomCurve = ResponseCurve(ResponseCurve.logSpaced(160))
     private val boostRoom = headroomCurve.frequencies.map(PeakLimiter::boostRoomDb).toDoubleArray()
 
@@ -166,7 +185,7 @@ class AudioLabStore @Inject constructor(
     val spatial: StateFlow<SpatialSettings> = _spatial.asStateFlow()
 
     /** MusicService applies this to whichever player is playing */
-    private val _playback = MutableStateFlow(load("playback") ?: PlaybackSettings())
+    private val _playback = MutableStateFlow((load<PlaybackSettings>("playback") ?: PlaybackSettings()).normalized())
     val playback: StateFlow<PlaybackSettings> = _playback.asStateFlow()
 
     private val _volume = MutableStateFlow(load("volume") ?: VolumeSettings())
@@ -182,6 +201,20 @@ class AudioLabStore @Inject constructor(
 
     init {
         migrateLegacyEqualizer()
+        saveScope.launch {
+            for (signal in wakeWriter) {
+                delay(50)
+                val batch = synchronized(saveLock) { pendingWrites.toMap().also { pendingWrites.clear() } }
+                for ((key, write) in batch) {
+                    try {
+                        if (!write()) throw java.io.IOException("Audio settings commit failed")
+                    } catch (error: Exception) {
+                        Timber.tag("AudioLab").e(error, "Couldn't save %s", key)
+                        reportSaveFailure()
+                    }
+                }
+            }
+        }
         pushEq()
         pushFx()
     }
@@ -205,7 +238,7 @@ class AudioLabStore @Inject constructor(
     }
 
     fun updatePlayback(transform: (PlaybackSettings) -> PlaybackSettings) {
-        _playback.update { transform(it).let { s -> s.copy(speed = s.speed.coerceIn(MinSpeed, MaxSpeed)) } }
+        _playback.update { transform(it).normalized() }
         persist("playback", PlaybackSettings.serializer(), _playback)
     }
 
@@ -229,7 +262,8 @@ class AudioLabStore @Inject constructor(
 
     fun savePreset(name: String) {
         val current = _eq.value
-        val preset = EqPreset("user_${System.currentTimeMillis()}", name.trim(), current.nodes, current.preamp)
+        if (name.isBlank()) return
+        val preset = EqPreset("user_${java.util.UUID.randomUUID()}", name.trim(), current.nodes, current.preamp)
         _presets.update { it + preset }
         _eq.update { it.copy(presetId = preset.id) }
         pushEq()
@@ -261,7 +295,7 @@ class AudioLabStore @Inject constructor(
     fun autoHeadroom(settings: EqSettings = _eq.value): Double = synchronized(headroomCurve) {
         val response = headroomCurve.response(audibleBands(settings))
         var over = 0.0
-        for (i in response.indices) over = max(over, response[i] - boostRoom[i])
+        for (i in response.indices) if (response[i].isFinite()) over = max(over, response[i] - boostRoom[i])
         -over
     }
 
@@ -275,15 +309,18 @@ class AudioLabStore @Inject constructor(
             correctionOn -> settings.correction.preamp
             else -> 0.0
         }
-        val preamp = settings.preamp + headroom
+        val preamp = ((settings.preamp.takeIf { it.isFinite() } ?: 0.0).coerceIn(-60.0, 24.0) +
+            (headroom.takeIf { it.isFinite() } ?: 0.0).coerceIn(-120.0, 24.0)).coerceIn(-120.0, 24.0)
         if (bands.isEmpty() && preamp == 0.0) return null
         return ParametricEQ(preamp = preamp, bands = bands)
     }
 
     private fun audibleBands(settings: EqSettings): List<ParametricEQBand> {
-        val own = settings.nodes.filter(Biquad::isAudible)
+        val own = settings.nodes.filter { it.isValidAudioBand() && Biquad.isAudible(it) }
         val correction = if (settings.correctionEnabled) settings.correction?.filters.orEmpty() else emptyList()
-        return own + correction.filter(Biquad::isAudible)
+        return (own + correction.filter { it.isValidAudioBand() && Biquad.isAudible(it) }).map {
+            it.copy(frequency = it.frequency.coerceIn(10.0, 96_000.0), gain = it.gain.coerceIn(-30.0, 30.0), q = it.q.coerceIn(0.05, 30.0))
+        }
     }
 
     private fun pushEq() {
@@ -301,31 +338,38 @@ class AudioLabStore @Inject constructor(
         if (curve != audioFx.volumeCurve) audioFx.volumeCurve = curve
     }
 
-    // Apply immediately to SharedPreferences memory; disk writes remain asynchronous.
-    // Serialize only the changed setting, rather than the whole Audio Lab on every slider event.
+    // Apply DSP live, serialize and durably commit on one IO worker. Latest state per key wins.
+    private fun enqueueSave(key: String, write: () -> Boolean) {
+        synchronized(saveLock) { pendingWrites[key] = write }
+        wakeWriter.trySend(Unit)
+    }
+
     private fun <T> persist(key: String, serializer: kotlinx.serialization.KSerializer<T>, state: StateFlow<T>) {
-        synchronized(saveLock) {
-            runCatching { prefs.edit { putString(key, json.encodeToString(serializer, state.value)) } }
-                .onFailure { Timber.tag("AudioLab").e(it, "Couldn't save %s", key) }
-        }
+        if (key == "eq") { persistEqAndPresets(); return }
+        enqueueSave(key) { prefs.edit().putString(key, json.encodeToString(serializer, state.value)).commit() }
     }
 
     private fun persistEqAndPresets() {
-        synchronized(saveLock) {
-            runCatching {
-                prefs.edit {
-                    putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
-                    putString("presets", json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value))
-                }
-            }.onFailure { Timber.tag("AudioLab").e(it, "Couldn't save equalizer presets") }
+        enqueueSave("eq") {
+            prefs.edit()
+                .putString("eq", json.encodeToString(EqSettings.serializer(), _eq.value))
+                .putString("presets", json.encodeToString(kotlinx.serialization.builtins.ListSerializer(EqPreset.serializer()), _presets.value))
+                .commit()
         }
     }
 
-    private inline fun <reified T> load(key: String): T? = prefs.getString(key, null)?.let {
-        runCatching { json.decodeFromString<T>(it) }
-            .onFailure { e -> Timber.tag("AudioLab").w(e, "Couldn't read saved $key") }
-            .getOrNull()
+    private fun reportSaveFailure() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSaveNotice < 3_000L) return
+        lastSaveNotice = now
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(appContext, com.bhavishyadalal.pippo.R.string.pippo_settings_save_failed, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
+
+    private inline fun <reified T> load(key: String): T? = runCatching {
+        prefs.getString(key, null)?.let { json.decodeFromString<T>(it) }
+    }.onFailure { e -> Timber.tag("AudioLab").w(e, "Couldn't read saved $key") }.getOrNull()
 
     /** brings over the old 10-band screen's curve and any profiles saved with it, once */
     private fun migrateLegacyEqualizer() {

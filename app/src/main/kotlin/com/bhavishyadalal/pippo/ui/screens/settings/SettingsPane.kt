@@ -45,6 +45,7 @@ val SettingsPaneRoutes = setOf(
     "equalizer",
     "audio_fx",
     "audio_quality",
+    "audio_pass",
     "crossmix_settings",
     "general_settings",
     PlaybackSettingsRoute,
@@ -55,10 +56,13 @@ val SettingsPaneRoutes = setOf(
     DownloadSettingsRoute,
     IntegrationsRoute,
     DiscordRoute,
+    com.bhavishyadalal.pippo.ui.screens.settings.integrations.spotify.SpotifyRoute,
     ScrobbleServiceRoute,
     ProxySettingsRoute,
     ModulesRoute,
     "module/{id}",
+    "module_page/{id}/{page}",
+    com.bhavishyadalal.pippo.ui.screens.settings.modules.ModuleBrowserRoute,
     "cipher_settings",
     "experimental_settings",
     "playback_diagnostics",
@@ -101,7 +105,11 @@ fun NavController.openSettingsPage(route: String) {
 fun SettingsListPane(navController: NavController, selectedRoute: String?, modifier: Modifier = Modifier) {
     val windowWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
     Box(modifier = modifier.width(settingsListWidth(windowWidth)).fillMaxHeight()) {
-        PippoSettingsScreen(navController = navController, pane = SettingsPane(selectedRoute))
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.bhavishyadalal.pippo.utils.LocalSettingsUiWrites provides true,
+        ) {
+            PippoSettingsScreen(navController = navController, pane = SettingsPane(selectedRoute))
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)

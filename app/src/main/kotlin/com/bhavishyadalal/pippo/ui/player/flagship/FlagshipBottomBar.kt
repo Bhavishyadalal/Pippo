@@ -283,7 +283,8 @@ private fun FlagshipVolumeSlider(listening: Boolean) {
             .pointerInput(volume, listening) {
                 if (!listening) return@pointerInput
                 val reach = StretchMax.toPx()
-                awaitEachGesture {
+                try {
+                    awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var travelled = 0f
                     // up and down is left to the player sheet; only a sideways move takes the line
@@ -325,6 +326,12 @@ private fun FlagshipVolumeSlider(listening: Boolean) {
                         }
                     }
                     scope.launch { held.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 380f)) }
+                    }
+                } finally {
+                    settle[0]?.cancel()
+                    stretch.floatValue = 0f
+                    volume.release()
+                    scope.launch { held.snapTo(0f) }
                 }
             }
             .pointerInput(volume, listening) {
