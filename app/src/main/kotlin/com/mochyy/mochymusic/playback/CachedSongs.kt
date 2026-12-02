@@ -115,7 +115,11 @@ constructor(
         try {
             keys.forEach { key ->
                 try {
-                    playerCache.removeResource(key)
+                    if (!PlaybackCacheAccess.removeIfIdle(playerCache, key)) {
+                        // An active player/read-ahead request still owns these bytes.
+                        // Keep them and report a partial clear rather than interrupt playback.
+                        failed = true
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
