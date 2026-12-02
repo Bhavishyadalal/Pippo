@@ -49,7 +49,7 @@ See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and 
 - Phone and TV pairing recover from temporary credential storage failures, and delayed sync responses are checked against the current pairing.
 - Downloads verify their target folder, and WebM export reads cache spans one at a time.
 
-Earlier releases are listed in the [source archive index](source%20code/README.md).
+[Download the Pippo 0.1.8 source ZIP](source%20code/Pippo-0.1.8-Source.zip) · [Archive details and checksum](source%20code/README.md).
 
 [Download the offline About App preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.7/docs/previews/Pippo-About-App.html).
 
