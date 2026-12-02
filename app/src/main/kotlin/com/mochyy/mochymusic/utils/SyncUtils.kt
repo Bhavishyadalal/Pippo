@@ -169,7 +169,7 @@ class SyncUtils @Inject constructor(
                             if (queued.scheduled) {
                                 executeScheduledFullSync(queued)
                             } else {
-                                processOperation(queued.operation)
+                                processOperation(queued)
                             }
                         }
                     }
@@ -185,9 +185,9 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    private suspend fun processOperation(operation: SyncOperation) {
-        when (operation) {
-            is SyncOperation.FullSync -> executeFullSync(manual = false)
+    private suspend fun processOperation(queued: QueuedSync) {
+        when (val operation = queued.operation) {
+            is SyncOperation.FullSync -> executeFullSync(false, queued.generation, queued.account)
             is SyncOperation.LikedSongs -> executeSyncLikedSongs()
             is SyncOperation.LibrarySongs -> executeSyncLibrarySongs()
             is SyncOperation.UploadedSongs -> executeSyncUploadedSongs()
@@ -251,11 +251,11 @@ class SyncUtils @Inject constructor(
     }
 
     suspend fun performFullSyncSuspend(manual: Boolean = false) {
-        if (!isLoggedIn()) {
-            Timber.w("Skipping full sync - user not logged in")
-            return
+        val generation = syncGeneration.get()
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        operationLock.withLock {
+            executeFullSync(manual, generation, account)
         }
-        serialized { executeFullSync(manual) }
     }
 
     internal suspend fun <T : Any> withManualOperation(
@@ -268,7 +268,7 @@ class SyncUtils @Inject constructor(
         return operationLock.withLock {
             if (!owns()) return@withLock null
             val result = block {
-                if (owns()) executeFullSync(manual = true) else false
+                if (owns()) executeFullSync(true, generation, account) else false
             }
             result.takeIf { owns() }
         }
@@ -299,7 +299,7 @@ class SyncUtils @Inject constructor(
         if (queued.generation != syncGeneration.get() ||
             !com.mochyy.mochymusic.App.ownsAccountChange(queued.account)) return
 
-        if (executeFullSync(manual = false) &&
+        if (executeFullSync(false, queued.generation, queued.account) &&
             queued.generation == syncGeneration.get() &&
             com.mochyy.mochymusic.App.ownsAccountChange(queued.account)
         ) {
@@ -482,7 +482,15 @@ class SyncUtils @Inject constructor(
 
     suspend fun syncAllArtistsSuspend() = serialized { executeSyncArtistsSubscriptions() }
 
-    private suspend fun executeFullSync(manual: Boolean): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun executeFullSync(
+        manual: Boolean,
+        generation: Long,
+        account: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        // Use the owner captured at admission, not one read after a suspend point.
+        fun stillOwned() = generation == syncGeneration.get() &&
+            com.mochyy.mochymusic.App.ownsAccountChange(account)
+        if (!stillOwned()) return@withContext false
         if (!isLoggedIn()) {
             Timber.w("Skipping full sync - user not logged in")
             return@withContext false
@@ -492,17 +500,14 @@ class SyncUtils @Inject constructor(
             return@withContext false
         }
 
-        val account = com.mochyy.mochymusic.App.currentAccountRevision()
-        val generation = syncGeneration.get()
-        fun stillOwned() = generation == syncGeneration.get() &&
-            com.mochyy.mochymusic.App.ownsAccountChange(account)
-
+        if (!stillOwned()) return@withContext false
         updateState { SyncState(overallStatus = SyncStatus.Syncing, currentOperation = "Starting full sync") }
 
         try {
             if (!stillOwned()) return@withContext false
             SyncUndo.begin(context, database)
             val syncLiked = context.dataStore.get(YtSyncLikedSongsKey, true)
+            if (!stillOwned()) return@withContext false
             if (syncLiked) {
                 executeSyncLikedSongs()
                 delay(DB_OPERATION_DELAY_MS)
@@ -543,7 +548,8 @@ class SyncUtils @Inject constructor(
                 updateState { copy(overallStatus = SyncStatus.Error("Sync incomplete"), currentOperation = "") }
                 return@withContext false
             }
-            context.dataStore.edit { it[YtSyncSourcesTaggedKey] = true }
+            context.dataStore.edit { if (stillOwned()) it[YtSyncSourcesTaggedKey] = true }
+            if (!stillOwned()) return@withContext false
             updateState { copy(overallStatus = SyncStatus.Completed, currentOperation = "") }
             Timber.d("Full sync completed successfully")
             true
@@ -554,6 +560,10 @@ class SyncUtils @Inject constructor(
             Timber.e(e, "Error during full sync")
             if (stillOwned()) updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
             false
+        } finally {
+            // Every caller owns operationLock. No newer sync has acquired it yet.
+            // Do not leave stale per-section progress on screen after ownership changes.
+            if (!stillOwned()) updateState { SyncState() }
         }
     }
 
@@ -1222,9 +1232,13 @@ class SyncUtils @Inject constructor(
         }
 
     private suspend fun reconcilePlaylistSnapshot(browseId: String, playlistId: String): PlaylistSyncResult {
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        val generation = syncGeneration.get()
+        fun stillOwned() = generation == syncGeneration.get() &&
+            com.mochyy.mochymusic.App.ownsAccountChange(account)
         var before: List<PlaylistSongMap>? = null
         database.withTransaction {
-            if (playlistEntity(playlistId)?.browseId == browseId) {
+            if (stillOwned() && playlistEntity(playlistId)?.browseId == browseId) {
                 before = playlistSongMaps(playlistId, Int.MIN_VALUE)
             }
         }
@@ -1234,7 +1248,7 @@ class SyncUtils @Inject constructor(
         val remote = songs.map { RemotePlaylistOccurrence(it.id, it.setVideoId) }
         var committed = false
         database.withTransaction {
-            if (playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
+            if (!stillOwned() || playlistEntity(playlistId)?.browseId != browseId) return@withTransaction
             val local = playlistSongMaps(playlistId, Int.MIN_VALUE)
             // Defer reconciliation if a user edit arrived during this remote snapshot.
             if (local != original) return@withTransaction
@@ -1255,7 +1269,7 @@ class SyncUtils @Inject constructor(
             }
             committed = true
         }
-        if (committed) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
+        if (committed && stillOwned()) PlaylistAddedHere.rememberRemote(context, playlistId, remote.map { it.songId })
         return if (committed) PlaylistSyncResult.Applied else PlaylistSyncResult.Superseded
     }
 
