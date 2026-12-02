@@ -178,6 +178,7 @@ fun LocalPlaylistScreen(
     val songs by viewModel.playlistSongs.collectAsState()
     val mutableSongs = remember { mutableStateListOf<com.mochyy.mochymusic.db.entities.PlaylistSong>() }
     val playlistLength = remember(songs) { songs.fastSumBy { it.song.song.duration } }
+    val occurrenceCounts = remember(songs) { songs.groupingBy { it.song.id }.eachCount() }
     val (sortType, onSortTypeChange) = rememberEnumPreference(PlaylistSongSortTypeKey, PlaylistSongSortType.CUSTOM)
     val (sortDescending, onSortDescendingChange) = rememberPreference(PlaylistSongSortDescendingKey, true)
     var locked by rememberPreference(PlaylistEditLockKey, defaultValue = true)
@@ -438,13 +439,17 @@ fun LocalPlaylistScreen(
     }
     val creatorAvatar = profilePicUri.takeIf { it.isNotBlank() }?.let { if (it.contains("://")) it else "file://$it" }
 
-    fun play(items: List<com.mochyy.mochymusic.db.entities.PlaylistSong>, startIndex: Int = 0) {
+    fun play(
+        items: List<com.mochyy.mochymusic.db.entities.PlaylistSong>,
+        startIndex: Int = 0,
+        filtered: Boolean = false,
+    ) {
         val current = playlist ?: return
         if (startIndex !in items.indices) return
         playerConnection.playQueue(
             ListQueue(
                 title = current.playlist.name,
-                collectionId = "local_playlist:${current.id}",
+                collectionId = "local_playlist:${current.id}" + (if (filtered) ":filtered" else ""),
                 items = items.map { it.song.toMediaItem() },
                 startIndex = startIndex,
             )
@@ -656,7 +661,7 @@ fun LocalPlaylistScreen(
                 fun removeWithUndo() {
                     val removed = currentItem
                     if (!pendingRemovals.add(removed.map.id)) return
-                    coroutineScope.launch {
+                    (context.applicationContext as com.mochyy.mochymusic.App).applicationScope.launch(Dispatchers.Main.immediate) {
                         try {
                             val (row, browseId, remoteId) = PlaylistMutationGate.run(removed.map.playlistId) {
                                 val current = withContext(Dispatchers.IO) {
@@ -678,12 +683,13 @@ fun LocalPlaylistScreen(
                                     if (playlistEntity(current.playlistId)?.browseId != browseId) return@withTransaction
                                     val row = playlistSongMaps(current.playlistId, Int.MIN_VALUE).firstOrNull { it.id == current.id }
                                         ?: return@withTransaction
-                                    if (row.setVideoId != remoteId) return@withTransaction
+                                    if (row.songId != current.songId || row.setVideoId != remoteId) return@withTransaction
                                     delete(row)
                                     removedMap = row
                                 }
                                 removedMap?.let { Triple(it, browseId, remoteId) }
-                            } ?: return@launch
+                            } ?: throw IllegalStateException("Playlist changed during removal")
+                            val undoClaimed = java.util.concurrent.atomic.AtomicBoolean(false)
                             com.mochyy.mochymusic.ui.component.TopToaster.show(
                                 text = context.getString(
                                     R.string.playlist_removed_song_from,
@@ -693,8 +699,9 @@ fun LocalPlaylistScreen(
                                 thumbnail = removed.song.song.thumbnailUrl,
                                 iconRes = R.drawable.playlist_add,
                                 actionLabel = context.getString(R.string.undo),
-                                onAction = {
-                                    coroutineScope.launch {
+                                onAction = undo@{
+                                    if (!undoClaimed.compareAndSet(false, true)) return@undo
+                                    (context.applicationContext as com.mochyy.mochymusic.App).applicationScope.launch(Dispatchers.Main.immediate) {
                                         try {
                                             PlaylistMutationGate.run(row.playlistId) {
                                                 val newRemoteId = if (browseId != null && remoteId != null) {
@@ -720,7 +727,7 @@ fun LocalPlaylistScreen(
                                         } catch (error: kotlinx.coroutines.CancellationException) {
                                             throw error
                                         } catch (_: Exception) {
-                                            snackbarHostState.showSnackbar(context.getString(R.string.playlist_sync_failed))
+                                            coroutineScope.launch { snackbarHostState.showSnackbar(context.getString(R.string.playlist_sync_failed)) }
                                         }
                                     }
                                 },
@@ -728,7 +735,7 @@ fun LocalPlaylistScreen(
                         } catch (error: kotlinx.coroutines.CancellationException) {
                             throw error
                         } catch (_: Exception) {
-                            snackbarHostState.showSnackbar(context.getString(R.string.playlist_sync_failed))
+                            coroutineScope.launch { snackbarHostState.showSnackbar(context.getString(R.string.playlist_sync_failed)) }
                         } finally {
                             pendingRemovals.remove(removed.map.id)
                         }
@@ -740,7 +747,11 @@ fun LocalPlaylistScreen(
                 }
 
                 val content: @Composable () -> Unit = {
-                    val active = song.song.id == mediaMetadata?.id
+                    val playlistQueueId = "local_playlist:${currentPlaylist.id}"
+                    val usingFilteredQueue = isSearching && query.text.isNotEmpty()
+                    val active = song.song.id == mediaMetadata?.id &&
+                        occurrenceCounts[song.song.id] == 1 &&
+                        queueCollectionId == (playlistQueueId + (if (usingFilteredQueue) ":filtered" else ""))
                     PlaylistTrackRow(
                         thumbnailUrl = song.song.song.thumbnailUrl,
                         songId = song.song.id,
@@ -756,10 +767,12 @@ fun LocalPlaylistScreen(
                         onClick = {
                             if (inSelectMode) {
                                 onCheckedChange(!selection.contains(song.map.id))
-                            } else if (song.song.id == mediaMetadata?.id) {
+                            } else if (active && !usingFilteredQueue) {
                                 playerConnection.togglePlayPause()
                             } else {
-                                play(songs, startIndex = songs.indexOfFirst { it.map.id == song.map.id })
+                                // Match the exact row, not its media ID. A filtered list is its own queue.
+                                val visible = if (isSearching) filteredSongs else songs
+                                play(visible, startIndex = visible.indexOfFirst { it.map.id == song.map.id }, filtered = usingFilteredQueue)
                             }
                         },
                         onLongClick = {
