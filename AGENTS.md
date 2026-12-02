@@ -15,3 +15,9 @@
 - The owner clarified that the ENTIRE first customization expansion (bb0a4fef), including its extra settings and backing behavior, must be removed from beta and stable. Preserve later playback/Bluetooth fixes, module URL copying, automatic refresh-rate work, startup changes and icon-preview files. Do not restore a whole old repository snapshot or reintroduce the removed settings sections. Main remains untouched.
 
 - Latest requested beta work: the startup portrait and Home badge must match the selected app icon; do not restore the equalizer morph. Preserve existing Home design while correcting scroll-state capture and forced recommendation-row resets. Main and stable remain untouched for this work; no APK/Actions/tests are authorized by the edit request.
+
+## Current branch policy (supersedes historical branch instructions above)
+
+- Develop on `beta-0.1.8`; synchronize approved source updates to `stable-0.1.8`. Do not modify `main` (v0.1.7) until the owner explicitly approves promotion. Preserve other refs, avoid force pushes, and inspect current branch heads before edits.
+- Keep the shared Gradle version resolver: `pippoBaseVersion` is the numeric release version; an exact `stable-<baseVersion>` branch build gets the unsuffixed version, while beta and unknown/detached local checkouts receive the `-beta` suffix. GitHub Actions resolves its selected branch from GITHUB_REF; local named checkouts use Git. Do not replace this with a hard-coded beta versionName or change versionCode just to rename a build. When a future main promotion is approved, explicitly revisit the version resolver for the new main release rather than merging blindly.
+- No builds, tests, checks, APK generation or workflows without explicit owner authorization; keep workflows manual.
