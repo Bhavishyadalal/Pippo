@@ -37,6 +37,7 @@ import com.mochyy.mochymusic.extensions.toEnum
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.modules.SourceModules
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.retryPreferenceReads
 import com.music.innertube.models.IpVersion
 import okhttp3.Dns
 import java.net.InetAddress
@@ -196,24 +197,27 @@ constructor(
         combine(completedDownloads, storageRevision) { downloads, revision -> downloads to revision }
             .collectLatest { (complete, revision) ->
                 val reusable = if (lastGeneration == revision) previous else emptyMap()
-                val checked = buildMap {
-                    for ((id, download) in complete) {
+                val checked = mutableMapOf<String, CheckedDownload>()
+                complete.forEach { (id, download) -> reusable[id]?.takeIf { it.download === download }?.let { checked[id] = it } }
+                send(checked.toMap())
+                var pending = 0
+                for ((id, download) in complete) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        val existing = reusable[id]?.takeIf { it.download === download }
-                        val status = existing?.availability ?: try {
+                        if (checked.containsKey(id)) continue
+                        val status = try {
                             offlineAvailability(download)
                         } catch (error: kotlinx.coroutines.CancellationException) {
                             throw error
                         } catch (error: Exception) {
                             android.util.Log.w(LOG_TAG, "Could not verify completed download", error)
-                            continue
+                            Availability.Inaccessible
                         }
-                        put(id, CheckedDownload(download, status, revision))
-                    }
+                        checked[id] = CheckedDownload(download, status, revision)
+                        if (++pending % 8 == 0) send(checked.toMap())
                 }
-                previous = checked
+                previous = checked.toMap()
                 lastGeneration = revision
-                send(checked)
+                send(previous)
             }
     }.flowOn(Dispatchers.IO)
         .shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0), replay = 1)
@@ -483,7 +487,9 @@ constructor(
                                     Download.STATE_COMPLETED -> {
                                         recordDownloadedLength(download)
                                         val available = isAvailableOffline(download)
+                                        if (downloads.value[id] !== download) return@withLock false
                                         database.updateDownloadedInfo(id, available, LocalDateTime.now().takeIf { available })
+                                        if (downloads.value[id] !== download) return@withLock false
                                         songUrlCache.remove(id)
                                         moduleDownloads.remove(id)
                                         failedProviders.remove(id)
@@ -492,6 +498,7 @@ constructor(
                                     }
                                     Download.STATE_FAILED -> {
                                         database.updateDownloadedInfo(id, false, null)
+                                        if (downloads.value[id] !== download) return@withLock false
                                         forgetStream(id)
                                         if (folderFailed) failedProviders.remove(id)
                                         folderDownloads.clearDestination(id)
@@ -555,7 +562,7 @@ constructor(
         // cannot restart the writer during a copy, and an existing pause stays in place.
         scope.launch {
             var offlineHold = false
-            context.dataStore.data
+            context.dataStore.data.retryPreferenceReads()
                 .map { it[OfflineModeKey] ?: false }
                 .distinctUntilChanged()
                 .collect { offline ->

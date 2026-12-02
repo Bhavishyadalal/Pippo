@@ -430,6 +430,7 @@ private fun Modifier.seekStretch(
 ): Modifier = this
     .pointerInput(Unit) {
         val reach = SeekStretchMax.toPx()
+        try {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
             settle[0]?.cancel()
@@ -448,10 +449,19 @@ private fun Modifier.seekStretch(
             }
             val from = stretch.floatValue
             if (from != 0f) {
-                settle[0] = scope.launch {
-                    animate(from, 0f, animationSpec = SeekStretchBack) { value, _ -> stretch.floatValue = value }
+                if (com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor <= 0f) {
+                    stretch.floatValue = 0f
+                } else {
+                    settle[0] = scope.launch {
+                        animate(from, 0f, animationSpec = SeekStretchBack) { value, _ -> stretch.floatValue = value }
+                    }
                 }
             }
+        }
+        } finally {
+            settle[0]?.cancel()
+            settle[0] = null
+            stretch.floatValue = 0f
         }
     }
     .graphicsLayer {

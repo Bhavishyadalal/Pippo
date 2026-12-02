@@ -2,7 +2,11 @@
 
 [Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md)
 
-## Current 0.1.5 source
+## Current 0.1.8 source
+
+[Download stable-0.1.8 source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.8.zip). This is a GitHub-generated source archive, not a published APK.
+
+## Archived 0.1.5 source
 
 The stable snapshot includes the Android source, Gradle wrapper, assets, Markdown documentation, and license notices. Start with the bundled `README.md`. Previous ZIPs are available below. [Download the Pippo 0.1.5 source ZIP](Pippo-0.1.5-stable-source.zip) · [Source commit](https://github.com/Bhavishyadalal/Pippo/commit/b0070c628bd63e0db6e370160855f5d8a5ce70d7)
 

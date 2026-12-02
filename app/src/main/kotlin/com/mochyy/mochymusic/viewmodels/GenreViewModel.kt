@@ -26,19 +26,28 @@ constructor(
     private val params = savedStateHandle.get<String>("params")?.takeIf { it != "null" }
 
     val result = MutableStateFlow<BrowseResult?>(null)
+    val failed = MutableStateFlow(false)
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     val communityPlaylists = MutableStateFlow<List<CommunityPlaylistItem>?>(null)
 
-    init {
-        viewModelScope.launch {
+    init { retry() }
+
+    fun retry() {
+        loadJob?.cancel()
+        failed.value = false
+        loadJob = viewModelScope.launch {
             YouTube.browse(browseId, params)
                 .onSuccess { page ->
+                    if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) return@onSuccess
                     result.value = page
                     loadCommunity(page)
                 }
                 .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) return@onFailure
+                    failed.value = true
                     reportException(it)
-                    result.value = BrowseResult(title = null, items = emptyList())
                 }
         }
     }
@@ -78,6 +87,6 @@ constructor(
                 }
             }.forEach { it.join() }
         }
-        communityPlaylists.value = resolved.toList()
+        communityPlaylists.value = resolved.sortedBy { item -> candidates.indexOfFirst { it.id == item.playlist.id } }
     }
 }

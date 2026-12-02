@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -59,12 +61,16 @@ fun <T> LibraryEntityListScreen(
     rowWrapper: @Composable (item: T, row: @Composable () -> Unit) -> Unit = { _, row -> row() },
     // shown at the end of the header, where the Library home has its avatar
     trailing: (@Composable () -> Unit)? = null,
+    readLoading: Boolean = false,
+    readFailed: Boolean = false,
+    onVisibleItemClick: ((T, List<T>) -> Unit)? = null,
 ) {
-    var query by remember { mutableStateOf(TextFieldValue()) }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val listState = rememberLazyListState()
     val glassState = remember { GlassState() }
     val collapse = rememberCollapseProgress(listState)
     val scope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
 
     val playerConnection = LocalPlayerConnection.current
@@ -75,8 +81,11 @@ fun <T> LibraryEntityListScreen(
 
     // Sectioned here rather than trusting the caller: an index rail against an unsorted list is
     // meaningless, and every caller wants it in index order anyway.
-    val sections = remember(items, query.text) {
-        val q = query.text.trim()
+    var sections by remember(items, query.text) { mutableStateOf<List<Pair<IndexSection, List<T>>>?>(null) }
+    LaunchedEffect(items, query.text) {
+        val search = query.text.trim()
+        sections = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val q = search
         val visible = if (q.isBlank()) {
             items
         } else {
@@ -86,11 +95,13 @@ fun <T> LibraryEntityListScreen(
             }
         }
         indexSections(visible, nameOf)
+        }
     }
 
+    val visibleItems = remember(sections) { sections.orEmpty().flatMap { it.second } }
     val rows = remember(sections) {
         buildList<IndexedRow<T>> {
-            sections.forEach { (section, entries) ->
+            sections.orEmpty().forEach { (section, entries) ->
                 add(IndexedRow.Header(section))
                 entries.forEach { add(IndexedRow.Entry(it)) }
             }
@@ -122,11 +133,20 @@ fun <T> LibraryEntityListScreen(
         ) {
             item(key = "top_rule") {
                 LibraryRule()
+                if (readFailed && rows.isNotEmpty()) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.pippo_library_read_failed))
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
+            if ((readFailed && rows.isEmpty()) || readLoading || sections == null) {
+                item(key = "read_state") {
+                    if (readFailed) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.pippo_library_read_failed)) else LibraryLoadingState()
+                }
+                return@LibraryScaffold
+            }
             if (rows.isEmpty()) {
-                item(key = "empty") { LibraryEmptyState() }
+                item(key = "empty") {
+                    if (query.text.isNotBlank()) LibraryEmptyState(text = androidx.compose.ui.res.stringResource(com.mochyy.mochymusic.R.string.search_no_results)) else LibraryEmptyState()
+                }
                 return@LibraryScaffold
             }
 
@@ -135,7 +155,7 @@ fun <T> LibraryEntityListScreen(
                 key = { _, row ->
                     when (row) {
                         is IndexedRow.Header -> "h_${row.section.key}"
-                        is IndexedRow.Entry -> idOf(row.item)
+                        is IndexedRow.Entry -> "entry_${idOf(row.item)}"
                     }
                 },
                 contentType = { _, row -> if (row is IndexedRow.Header) "header" else "entry" },
@@ -154,7 +174,7 @@ fun <T> LibraryEntityListScreen(
                             sharedElementKey = sharedElementKeyOf?.invoke(row.item),
                             // only song lists say which song a row is
                             songId = playingIdOf?.invoke(row.item),
-                            onClick = { onClick(row.item) },
+                            onClick = { if (onVisibleItemClick != null) onVisibleItemClick(row.item, visibleItems) else onClick(row.item) },
                             onLongClick = { onLongClick(row.item) },
                         )
                     }
@@ -162,12 +182,13 @@ fun <T> LibraryEntityListScreen(
             }
         }
 
-        if (sectionIndex.isNotEmpty()) {
+        if (!readLoading && sectionIndex.isNotEmpty()) {
             LibraryIndexRail(
-                sections = sections.map { it.first },
+                sections = sections.orEmpty().map { it.first },
                 onSectionSelected = { key ->
                     sectionIndex[key]?.let { index ->
-                        scope.launch { listState.animateScrollToItem(index) }
+                        scrollJob?.cancel()
+                        scrollJob = scope.launch { listState.animateScrollToItem(index) }
                     }
                 },
                 modifier = Modifier.fillMaxSize(),

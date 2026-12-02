@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.mochyy.mochymusic.LocalDatabase
+import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
 import com.mochyy.mochymusic.constants.SongSortType
@@ -92,6 +93,7 @@ fun PopupSheetState.showAddMusicSheet(playlistId: String, startInLibrary: Boolea
                 },
                 enabled = !picks.saving,
                 onClick = {
+                    if (picks.saving || sheet?.isClosing == true) return@SheetPillButton
                     if (count == 0) {
                         sheet?.dismiss()
                         return@SheetPillButton
@@ -108,9 +110,12 @@ fun PopupSheetState.showAddMusicSheet(playlistId: String, startInLibrary: Boolea
                             throw e
                         } catch (e: Exception) {
                             Timber.tag("AddMusicSheet").e(e, "Adding songs to the playlist failed")
-                            TopToaster.error("Couldn't add those songs. Try again.")
-                            picks.saving = false
-                            sheet?.setLocked(false)
+                            withContext(Dispatchers.Main) { TopToaster.error(appContext.getString(R.string.lib_action_failed)) }
+                        } finally {
+                            withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) {
+                                picks.saving = false
+                                sheet?.setLocked(false)
+                            }
                         }
                     }
                 },

@@ -70,33 +70,52 @@ fun PlaybackSpeedSheet(onDismiss: () -> Unit) {
     val songId = metadata?.id
 
     // audio lab's speed when the sheet opened, so ticking "this song only" can put every other song back
-    val openedWith = remember { store.playback.value }
+    var openedWith by remember(songId) { mutableStateOf(store.playback.value) }
+    var lastGlobalWrite by remember(songId) { mutableStateOf(store.playback.value) }
+    var wroteGlobal by remember(songId) { mutableStateOf(false) }
     val own = remember(songId) { songTuning.of(songId) }
     var onlyThisSong by remember(songId) { mutableStateOf(own != null) }
     val speed = remember(songId) { mutableFloatStateOf(own?.speed ?: playback.speed) }
     val pitch = remember(songId) { mutableFloatStateOf(own?.pitch ?: playback.pitch) }
 
+    LaunchedEffect(playback, onlyThisSong) {
+        if (!onlyThisSong) {
+            speed.floatValue = playback.speed
+            pitch.floatValue = playback.pitch
+        }
+    }
+
     fun apply() {
         val s = speed.floatValue.coerceIn(0.25f, 3f)
-        val p = pitch.floatValue.coerceIn(0.25f, 3f)
+        val p = pitch.floatValue.coerceIn(if (onlyThisSong && songId != null) 0.25f else 0.5f, 2f)
+        pitch.floatValue = p
+        if (connection.mediaMetadata.value?.id != songId) return
         if (onlyThisSong && songId != null) {
             songTuning.set(songId, SongTuning.Tuning(s, p))
             return
         }
+        val before = store.playback.value
+        if (!wroteGlobal || before != lastGlobalWrite) openedWith = before
         store.updatePlayback {
             if (abs(p - it.pitch) < 0.001f) it.copy(speed = s)
             else it.copy(speed = s, preservePitch = true, pitchSemitones = (12f * log2(p)).coerceIn(-12f, 12f))
         }
+        lastGlobalWrite = store.playback.value
+        wroteGlobal = true
     }
 
     fun setOnlyThisSong(on: Boolean) {
         val id = songId ?: return
+        if (connection.mediaMetadata.value?.id != id) return
         onlyThisSong = on
         if (on) {
             songTuning.set(id, SongTuning.Tuning(speed.floatValue, pitch.floatValue))
             store.updatePlayback {
-                it.copy(speed = openedWith.speed, preservePitch = openedWith.preservePitch, pitchSemitones = openedWith.pitchSemitones)
+                if (wroteGlobal && it == lastGlobalWrite) {
+                    it.copy(speed = openedWith.speed, preservePitch = openedWith.preservePitch, pitchSemitones = openedWith.pitchSemitones)
+                } else it
             }
+            wroteGlobal = false
         } else {
             // back to everyone's speed, which the sliders show again
             songTuning.clear(id)
@@ -133,6 +152,7 @@ fun PlaybackSpeedSheet(onDismiss: () -> Unit) {
             ValueSlider(
                 label = stringResource(R.string.ps_speed_pitch),
                 value = pitch.floatValue,
+                min = if (onlyThisSong) SpeedMin else 0.5f,
                 onValueChange = { pitch.floatValue = it; apply() },
             )
 
@@ -237,7 +257,7 @@ private fun OnlyThisSongRow(checked: Boolean, songTitle: String?, enabled: Boole
 }
 
 @Composable
-private fun ValueSlider(label: String, value: Float, onValueChange: (Float) -> Unit) {
+private fun ValueSlider(label: String, value: Float, min: Float = SpeedMin, onValueChange: (Float) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -263,9 +283,9 @@ private fun ValueSlider(label: String, value: Float, onValueChange: (Float) -> U
         Spacer(modifier = Modifier.height(6.dp))
         LineSlider(
 
-            value = ((value - SpeedMin) / (SpeedMax - SpeedMin)).coerceIn(0f, 1f),
+            value = ((value - min) / (SpeedMax - min)).coerceIn(0f, 1f),
             onValueChange = { fraction ->
-                val raw = SpeedMin + fraction * (SpeedMax - SpeedMin)
+                val raw = min + fraction * (SpeedMax - min)
                 onValueChange(kotlin.math.round(raw / 0.05f) * 0.05f)
             },
         )

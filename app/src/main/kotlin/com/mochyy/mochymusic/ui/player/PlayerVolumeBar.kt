@@ -212,29 +212,34 @@ private fun Modifier.speakerLight(held: State<Float>): Modifier = graphicsLayer 
  * a few steps); letting go settles on the step the phone actually took.
  */
 internal class MusicVolume(private val audio: AudioManager) {
-    private val steps = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    private val steps: Int get() = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     private var level by mutableFloatStateOf(read())
     private var dragging by mutableStateOf<Float?>(null)
 
     // the step last handed to the phone during a drag, so it's only told when the finger crosses into a new one
     private var sentStep = -1
+    private var sentMax = -1
 
     val shown: Float get() = dragging ?: level
 
     val isDragging: Boolean get() = dragging != null
 
-    fun read(): Float = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / steps
+    fun read(): Float = (audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / steps).coerceIn(0f, 1f)
 
     fun refresh() {
         level = read()
     }
 
     fun drag(fraction: Float) {
-        dragging = fraction
+        if (!fraction.isFinite()) return
+        val bounded = fraction.coerceIn(0f, 1f)
+        dragging = bounded
         // the call is slow on some phones, and made on every move of the finger it made the drag lag
-        val step = (fraction * steps).roundToInt()
-        if (step == sentStep) return
+        val max = steps
+        val step = (bounded * max).roundToInt()
+        if (step == sentStep && max == sentMax) return
         sentStep = step
+        sentMax = max
         // some phones refuse volume changes in Do Not Disturb; the line just stays where it is
         runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0) }
     }
@@ -242,6 +247,7 @@ internal class MusicVolume(private val audio: AudioManager) {
     fun release() {
         dragging = null
         sentStep = -1
+        sentMax = -1
         refresh()
     }
 }
@@ -254,7 +260,7 @@ internal fun rememberMusicVolume(listening: Boolean): MusicVolume {
         MusicVolume(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
     }
     DisposableEffect(volume, listening) {
-        if (!listening) return@DisposableEffect onDispose { }
+        if (!listening) return@DisposableEffect onDispose { volume.release() }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
@@ -269,7 +275,10 @@ internal fun rememberMusicVolume(listening: Boolean): MusicVolume {
             IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        onDispose { context.unregisterReceiver(receiver) }
+        onDispose {
+            volume.release()
+            context.unregisterReceiver(receiver)
+        }
     }
     return volume
 }

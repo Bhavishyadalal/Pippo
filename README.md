@@ -30,10 +30,18 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
 - **Published APKs** are listed in [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases).
-- **0.1.7 source** is on [stable-0.1.7](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.7). The beta branch displays version `0.1.7-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.7)
+- **0.1.8 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.8](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.8). The development branch displays `0.1.8-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.8)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
-## What changed in 0.1.7
+## What changed in 0.1.8
+
+- Native Home Autograph Atelier with ten compact rotating signatures, and nine animated first-name marks in Monument Credits.
+- Refinements across Home, library, settings, player layouts, storage, import and synchronization.
+- Branch-aware version metadata for release and beta builds.
+
+See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and [V20.8 Credits changes](docs/Pippo_V20_8_Monument_Signature_Implementation.md). Source changes do not imply that every audit item is closed or that a release APK has been published.
+
+## Earlier 0.1.7 changes
 
 - Large player covers prefer 1200 px and can fall back to 768 px on supported hosts. Artwork prefetch waits for five seconds of buffered audio and covers just the next song.
 - Playback cancels unused web-module requests and can start a ready fallback sooner when a higher-quality stream is unlikely.

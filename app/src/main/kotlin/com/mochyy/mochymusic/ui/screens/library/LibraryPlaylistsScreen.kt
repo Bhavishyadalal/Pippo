@@ -34,8 +34,10 @@ fun LibraryPlaylistsScreen(
     source: ImportSource? = null,
 ) {
     val viewModel: LibraryHomeViewModel = hiltViewModel()
-    val all by (shelf?.let(viewModel::shelf)?.playlists ?: viewModel.playlists).collectAsStateWithLifecycle()
-    val playlistSources by viewModel.playlistSources.collectAsState()
+    val read by (shelf?.let(viewModel::shelf)?.playlistsRead ?: viewModel.playlistsRead).collectAsStateWithLifecycle()
+    val all = read.value.orEmpty()
+    val sourcesRead by viewModel.playlistSourcesRead.collectAsStateWithLifecycle()
+    val playlistSources = sourcesRead.value.orEmpty()
     val playlists = remember(all, playlistSources, source) {
         if (source == null) all else all.filter { playlistSources[it.id] == source }
     }
@@ -53,6 +55,8 @@ fun LibraryPlaylistsScreen(
         },
         searchPlaceholder = stringResource(R.string.lib_playlists_search),
         items = playlists,
+        readLoading = read.value == null || (source != null && sourcesRead.value == null),
+        readFailed = read.failed || (source != null && sourcesRead.failed),
         idOf = { it.id },
         nameOf = { it.playlist.name },
         subtitleOf = { resources.getQuantityString(R.plurals.lib_song_count, it.songCount, it.songCount) },

@@ -79,9 +79,6 @@ private const val MaxFrameSec = 1f / 40f
 private const val RestDistance = 0.0005f
 private const val RestSpeed = 0.01f
 
-// the swipe's skip goes once the row is this close to its song and this slow: still to the eye, so the new song's work can't make it jump
-private const val SkipDistance = 0.004f
-private const val SkipSpeed = 0.06f
 
 // a skip the player never confirms stops holding the row on its song after this long
 private const val SkipConfirmMs = 1_200L
@@ -177,12 +174,11 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
         } else {
             // no queue to read yet: the song the player says is on
             if (track.mediaId.isEmpty()) return
-            CarouselSong(track.mediaId.hashCode(), track.mediaId, track.title, track.artist, track.album, track.thumbnailUrl, step)
+            CarouselSong(track.mediaId.hashCode() or Int.MIN_VALUE, track.mediaId, track.title, track.artist, track.album, track.thumbnailUrl, step)
         }
         val last = playing
         if (last != null && last.uid != now.uid) {
             // the song changed: a swipe's skip still waiting would be a second one, and a skip that was waiting on this is confirmed
-            pendingSkip = null
             expectedStep = null
             confirmJob?.cancel()
             val delta = when (now.uid) {
@@ -235,9 +231,6 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
     private var velocity = 0f
     private var headingTo = Float.NaN
 
-    // a swipe's skip, held until the row is still, and the step it lands on
-    private var pendingSkip: (() -> Unit)? = null
-    private var pendingTarget = 0
 
     // how a swipe changes the song: through the service, so it fades or blends like the buttons do; rememberSongCarousel fills these in
     internal var swipeSkip: ((forward: Boolean) -> Unit)? = null
@@ -256,12 +249,6 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
         glideTo(restingStep())
     }
 
-    private fun firePendingSkip() {
-        val skip = pendingSkip ?: return
-        pendingSkip = null
-        expect(pendingTarget, SkipConfirmMs)
-        skip()
-    }
 
     // holds the row on [target] until the queue says the song changed, or [confirmMs] goes by without it
     private fun expect(target: Int, confirmMs: Long) {
@@ -278,25 +265,33 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
     /** a skip button: the row glides on at once and [skip] waits until it's still, so the new song's work never lands on the glide; if a fade out holds the song back past the glide anyway ([songChangesAfterMs]), [skip] goes at once so the fade starts with the press */
     fun skipToNext(player: Player?, songChangesAfterMs: Long, skip: () -> Unit) {
         // mid-swipe, at the end of the queue or with a skip already on its way: straight through, and the row follows the songs
-        if (dragging || player?.hasNextMediaItem() != true || pendingSkip != null || expectedStep != null) {
-            firePendingSkip()
+        if (dragging || player?.hasNextMediaItem() != true || expectedStep != null) {
             skip()
             return
         }
         val target = step + 1
-        if (songChangesAfterMs >= GlideStillMs) {
-            expect(target, SkipConfirmMs + songChangesAfterMs)
-            skip()
-        } else {
-            pendingTarget = target
-            pendingSkip = skip
-        }
+        // Playback must not depend on the UI frame clock or the lifetime of the cover.
+        expect(target, SkipConfirmMs + songChangesAfterMs.coerceAtLeast(0L))
+        skip()
         glideTo(target)
     }
 
     // one critically damped spring, stepped per frame with long frames capped, so the row never jumps; the skip waits for it to be still
     private fun glideTo(target: Int) {
         val to = target.toFloat()
+        if (com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor <= 0f) {
+            job?.cancel()
+            headingTo = Float.NaN
+            velocity = 0f
+            position = to
+            if (outgoing != null) {
+                outgoing = null
+                val queue = lastQueue
+                val track = lastTrack
+                if (queue != null && track != null) onQueue(queue, track)
+            }
+            return
+        }
         // already on its way there: a restart would only be the same motion again
         if (headingTo == to && job?.isActive == true) return
         job?.cancel()
@@ -305,6 +300,7 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
             var lastNanos = 0L
             var resting = false
             while (!resting) {
+                if (com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor <= 0f) break
                 resting = withFrameNanos { now ->
                     val dt = if (lastNanos == 0L) 1f / 120f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, MaxFrameSec)
                     lastNanos = now
@@ -317,12 +313,10 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
                     abs(next) < RestDistance && abs(velocity) < RestSpeed
                 }
                 // still to the eye: the song can change now without the cover moving under its work
-                if (pendingSkip != null && abs(position - to) < SkipDistance && abs(velocity) < SkipSpeed) firePendingSkip()
             }
             position = to
             velocity = 0f
             headingTo = Float.NaN
-            firePendingSkip()
             if (restingStep() != target) {
                 // the song didn't change after all: back to the one playing
                 glideTo(restingStep())
@@ -345,7 +339,6 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
         job?.cancel()
         headingTo = Float.NaN
         velocity = 0f
-        firePendingSkip()
     }
 
     // back on its song if something left it part-way: a moving cover rides the row, so even a sliver off shows as a cut
@@ -409,13 +402,9 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
             else -> null
         }
         val changesAfter = if (skip != null) swipeChangesAfterMs() else 0L
-        pendingTarget = target
-        if (skip != null && changesAfter >= GlideStillMs) {
-            // a fade out keeps the old song on past the glide anyway, so it starts with the swipe and the row waits for the change
-            expect(target, SkipConfirmMs + changesAfter)
+        if (skip != null) {
+            expect(target, SkipConfirmMs + changesAfter.coerceAtLeast(0L))
             skip()
-        } else {
-            pendingSkip = skip
         }
         // the finger's own speed carries straight into the settle, so letting go never jolts
         velocity = speed

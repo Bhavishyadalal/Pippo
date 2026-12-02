@@ -343,7 +343,7 @@ private fun PlayerSheet(
     val menuRevealShape = remember { AnimatedCornerShape() }
 
     var coverStyle by rememberEnumPreference(PlayerCoverStyleKey, DefaultPlayerCoverStyle)
-    val (savedPlayerStyle, savePlayerStyle) = rememberEnumPreference(
+    val savedPlayerStyle by rememberEnumPreference(
         com.mochyy.mochymusic.constants.PlayerStyleKey,
         com.mochyy.mochymusic.constants.DefaultPlayerStyle,
     )
@@ -351,6 +351,11 @@ private fun PlayerSheet(
     // settings file is written, which landed in the middle of the player growing back out of its
     // card - the old style grew, then the new one was built mid-spring, and the spring stuttered.
     var pickedPlayerStyle by remember { mutableStateOf<PlayerStyle?>(null) }
+    var pendingReturnStyle by remember { mutableStateOf<String?>(null) }
+    var styleWriteCommitted by remember { mutableStateOf(false) }
+    val styleWriteRevision = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val styleWriteContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val styleWriteHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     // the module style draws the look that's on; with none on, the flagship stands in
     val playerStyle = (pickedPlayerStyle ?: savedPlayerStyle)
         .let { if (it == PlayerStyle.MODULE && !hasModuleStyle) PlayerStyle.FLAGSHIP else it }
@@ -375,15 +380,42 @@ private fun PlayerSheet(
             }
         }
     }
-    LaunchedEffect(savedPlayerStyle) {
-        if (savedPlayerStyle == pickedPlayerStyle) pickedPlayerStyle = null
+    LaunchedEffect(savedPlayerStyle, pickedPlayerStyle, styleWriteCommitted, styleWriteRevision.longValue) {
+        val pending = pickedPlayerStyle ?: return@LaunchedEffect
+        if (!styleWriteCommitted) return@LaunchedEffect
+        if (savedPlayerStyle != pending) kotlinx.coroutines.delay(2_500L)
+        if (pickedPlayerStyle == pending) {
+            pickedPlayerStyle = null
+            pendingReturnStyle = null
+        }
     }
-    val (videoModeReturn, saveVideoModeReturn) = rememberPreference(com.mochyy.mochymusic.constants.VideoModeReturnStyleKey, "")
+    val savedVideoModeReturn by rememberPreference(com.mochyy.mochymusic.constants.VideoModeReturnStyleKey, "")
+    val videoModeReturn = pendingReturnStyle ?: savedVideoModeReturn
     val onPlayerStyleChange: (PlayerStyle) -> Unit = { style ->
-        // the style the full video mode goes back to when it's left
-        if (style == PlayerStyle.VIDEO && playerStyle != PlayerStyle.VIDEO) saveVideoModeReturn(playerStyle.name)
+        val revision = ++styleWriteRevision.longValue
+        val returnStyle = playerStyle.name.takeIf { style == PlayerStyle.VIDEO && playerStyle != PlayerStyle.VIDEO }
+        if (returnStyle != null) pendingReturnStyle = returnStyle
         pickedPlayerStyle = style
-        savePlayerStyle(style)
+        styleWriteCommitted = false
+        com.mochyy.mochymusic.utils.PreferencesCache.editTogether(
+            styleWriteContext,
+            onCommitted = {
+                styleWriteHandler.post {
+                    if (styleWriteRevision.longValue == revision) styleWriteCommitted = true
+                }
+            },
+            onFailure = {
+                styleWriteHandler.post {
+                    if (styleWriteRevision.longValue == revision) {
+                        pickedPlayerStyle = null
+                        pendingReturnStyle = null
+                    }
+                }
+            },
+        ) { preferences ->
+            if (returnStyle != null) preferences[com.mochyy.mochymusic.constants.VideoModeReturnStyleKey] = returnStyle
+            preferences[com.mochyy.mochymusic.constants.PlayerStyleKey] = style.name
+        }
     }
     // the Turntable is the flagship around a record player, whatever cover the flagship is set to
     val isTurntable = playerStyle == com.mochyy.mochymusic.constants.PlayerStyle.TURNTABLE
@@ -464,9 +496,10 @@ private fun PlayerSheet(
         {
             if (!studio.engaged && pending?.isActive != true) {
                 studioContext.playHoldRamp()
+                val revision = studio.interactionRevision
                 pending = studioScope.launch {
                     kotlinx.coroutines.delay(com.mochyy.mochymusic.ui.player.studio.HoldRampMs)
-                    openStudio()
+                    if (state.isExpandedOrExpanding && !studio.engaged && studio.interactionRevision == revision) openStudio()
                 }
             }
         }
@@ -478,9 +511,11 @@ private fun PlayerSheet(
         if (studioRequest == handledStudioRequest.longValue) return@LaunchedEffect
         handledStudioRequest.longValue = studioRequest
         state.expandSoft()
-        androidx.compose.runtime.snapshotFlow { state.isExpanded }.first { it }
-        kotlinx.coroutines.delay(180)
-        openStudio()
+        kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+            androidx.compose.runtime.snapshotFlow { state.isExpanded }.first { it }
+        } ?: return@LaunchedEffect
+        kotlinx.coroutines.delay((180L * com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor).toLong())
+        if (state.isExpanded && !studio.engaged) openStudio()
     }
     // the equalizer page, from the options sheet or a round button: the player steps down so it's in view
     val openEqualizer: () -> Unit = {
@@ -2157,11 +2192,18 @@ private fun ExpandMenuOverlay(
 
     val density = LocalDensity.current
     // one per item, so a style that adds items gets its own set instead of reading past the end
-    val itemProgress = remember(menuItems.size) { List(menuItems.size) { androidx.compose.animation.core.Animatable(0f) } }
+    val itemProgress = remember(slots) { List(slots.size) { androidx.compose.animation.core.Animatable(0f) } }
     val bgAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
     var isRendered by remember { mutableStateOf(false) }
 
-    LaunchedEffect(visible) {
+    val motionScale = com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor
+    LaunchedEffect(visible, slots, motionScale) {
+        if (motionScale <= 0f) {
+            bgAlpha.snapTo(if (visible) com.mochyy.mochymusic.ui.player.styles.ChevronMenuDim else 0f)
+            itemProgress.forEach { it.snapTo(if (visible) 1f else 0f) }
+            isRendered = visible
+            return@LaunchedEffect
+        }
         if (visible) {
             isRendered = true
             launch {
@@ -2172,7 +2214,7 @@ private fun ExpandMenuOverlay(
             }
             itemProgress.forEachIndexed { index, anim ->
                 launch {
-                    kotlinx.coroutines.delay((menuItems.size - 1 - index) * 40L)
+                    kotlinx.coroutines.delay(((menuItems.size - 1 - index) * 40L * motionScale).toLong())
                     anim.animateTo(
                         targetValue = 1f,
                         animationSpec = androidx.compose.animation.core.spring(
@@ -2192,7 +2234,7 @@ private fun ExpandMenuOverlay(
             val itemsJob = launch {
                 val exitJobs = itemProgress.mapIndexed { index, anim ->
                     launch {
-                        kotlinx.coroutines.delay(index * 25L)
+                        kotlinx.coroutines.delay((index * 25L * motionScale).toLong())
                         anim.animateTo(
                             targetValue = 0f,
                             animationSpec = tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
@@ -2356,7 +2398,7 @@ private fun ExpandMenuOverlay(
                                     repeatMode == Player.REPEAT_MODE_ONE
                                 ) "1" else null,
                                 onClick = {
-                                    when (action) {
+                                    if (visible) when (action) {
                                         // toggles that stay open, so the change shows on the button
                                         com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.REPEAT,
                                         com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.SHUFFLE,

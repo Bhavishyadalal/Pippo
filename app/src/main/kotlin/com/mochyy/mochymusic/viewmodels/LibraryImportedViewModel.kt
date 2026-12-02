@@ -13,6 +13,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -27,10 +28,12 @@ constructor(
     /** Null for a route with a source this build doesn't know - the screen then has nothing to show. */
     val source: ImportSource? = ImportSource.fromKey(savedStateHandle.get<String>("source"))
 
-    val songs: StateFlow<List<Song>> = (source?.let { database.importedSongsByNameAsc(it.key) } ?: flowOf(emptyList<Song>()))
+    val songsRead = (source?.let { database.importedSongsByNameAsc(it.key) } ?: flowOf(emptyList<Song>())).libraryRead(viewModelScope)
+    val songs: StateFlow<List<Song>> = songsRead.map { it.value.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // the albums this service's songs come from, for its albums card
-    val albums: StateFlow<List<Album>> = (source?.let { database.importedAlbums(it.key) } ?: flowOf(emptyList<Album>()))
+    val albumsRead = (source?.let { database.importedAlbums(it.key) } ?: flowOf(emptyList<Album>())).libraryRead(viewModelScope)
+    val albums: StateFlow<List<Album>> = albumsRead.map { it.value.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 }

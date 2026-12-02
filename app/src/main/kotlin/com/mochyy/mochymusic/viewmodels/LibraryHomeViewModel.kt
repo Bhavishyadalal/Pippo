@@ -188,7 +188,7 @@ constructor(
      */
     val local = LibraryShelf(
         source = database.onDeviceSongs(SongSortType.CREATE_DATE, true),
-        libraryPlaylists = playlistsRead.mapNotNull { it.value },
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
     )
@@ -200,7 +200,7 @@ constructor(
      */
     val cached = LibraryShelf(
         source = cachedSongs.songs,
-        libraryPlaylists = playlistsRead.mapNotNull { it.value },
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
         refreshArtists = ::refreshArtistImages,
@@ -291,13 +291,23 @@ constructor(
 
     fun unpin(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.speedDialDao.delete(id)
+            try { database.acknowledgedTransaction { speedDialDao.delete(id) } }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Unpin failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { com.mochyy.mochymusic.ui.component.TopToaster.error(context.getString(com.mochyy.mochymusic.R.string.lib_action_failed)) }
+            }
         }
     }
 
     fun pin(item: YTItem) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.pinToSpeedDial(SpeedDialItem.fromYTItem(item))
+            try { database.pinToSpeedDial(SpeedDialItem.fromYTItem(item)) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Pin failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { com.mochyy.mochymusic.ui.component.TopToaster.error(context.getString(com.mochyy.mochymusic.R.string.lib_action_failed)) }
+            }
         }
     }
 }

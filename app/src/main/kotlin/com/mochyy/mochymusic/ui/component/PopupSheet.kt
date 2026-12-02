@@ -519,7 +519,7 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
 
     // The front frame is the topmost one that isn't leaving. Everything else is inert: no drag,
     // no back, no taps through to its content.
-    val isFront = state.frames.lastOrNull { !it.closing } === frame
+    val isFront = state.frames.lastOrNull() === frame && !frame.closing
     val interactive = isFront && !frame.locked
     val currentInteractive by rememberUpdatedState(interactive)
     val currentMetrics by rememberUpdatedState(metrics)
@@ -576,8 +576,8 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
     }
 
     // A locked front sheet still swallows back, so back can't navigate the app away underneath it.
-    BackHandler(enabled = isFront) {
-        if (!frame.locked) close()
+    BackHandler(enabled = state.frames.lastOrNull() === frame) {
+        if (!frame.locked && !frame.closing) close()
     }
 
     val dragHandle = Modifier.draggable(
@@ -672,7 +672,7 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
             // otherwise a tap on an empty patch (beside a row, around the button bar) fell
             // through to the backdrop or the sheet behind and closed something.
             .pointerInput(Unit) {}
-            .then(if (isFront) Modifier else Modifier.clearAndSetSemantics {})
+            .then(if (isFront) Modifier else Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false })
             .onFocusChanged { holdsFocus = it.hasFocus }
             .focusRequester(sheetFocus)
             .focusProperties {

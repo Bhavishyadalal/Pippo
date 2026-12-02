@@ -45,7 +45,8 @@ fun LibraryAlbumsScreen(
     }
 
     val viewModel: LibraryHomeViewModel = hiltViewModel()
-    val albums by viewModel.albums.collectAsState()
+    val read by viewModel.albumsRead.collectAsState()
+    val albums = read.value.orEmpty()
     val entries = remember(albums) { albums.toGridEntries() }
 
     LibraryGridScreen(
@@ -53,6 +54,8 @@ fun LibraryAlbumsScreen(
         subtitle = stringResource(R.string.library_albums_subtitle),
         searchPlaceholder = stringResource(R.string.library_albums_search),
         entries = entries,
+        readLoading = read.value == null,
+        readFailed = read.failed,
         onOpen = { navController.navigate("album/${it.id}") },
         // Both buttons open the newest album rather than building a queue across every album:
         // this screen only loads album metadata, so a real "play everything" would mean fetching
@@ -72,7 +75,8 @@ private fun ImportedAlbumsScreen(
     pureBlack: Boolean,
 ) {
     val viewModel: LibraryImportedViewModel = hiltViewModel()
-    val albums by viewModel.albums.collectAsState()
+    val read by viewModel.albumsRead.collectAsState()
+    val albums = read.value.orEmpty()
     val entries = remember(albums) { albums.toGridEntries() }
 
     LibraryGridScreen(
@@ -80,6 +84,8 @@ private fun ImportedAlbumsScreen(
         subtitle = stringResource(R.string.library_imported_albums_subtitle, source.label),
         searchPlaceholder = stringResource(R.string.library_albums_search),
         entries = entries,
+        readLoading = read.value == null,
+        readFailed = read.failed,
         onOpen = { navController.navigate("album/${it.id}") },
         // same as the library's albums: only album details are loaded here, so both open one
         onPlay = { albums.firstOrNull()?.let { navController.navigate("album/${it.id}") } },
@@ -108,7 +114,8 @@ private fun ShelfAlbumsScreen(
 ) {
     val viewModel: LibraryHomeViewModel = hiltViewModel()
     // with the lifecycle: the Cached shelf looks at the cache every couple of seconds while watched
-    val albums by viewModel.shelf(shelf).albums.collectAsStateWithLifecycle()
+    val read by viewModel.shelf(shelf).albumsRead.collectAsStateWithLifecycle()
+    val albums = read.value.orEmpty()
     val playerConnection = LocalPlayerConnection.current ?: return
 
     val entries = remember(albums) {
@@ -140,6 +147,8 @@ private fun ShelfAlbumsScreen(
         ),
         searchPlaceholder = stringResource(R.string.library_albums_search),
         entries = entries,
+        readLoading = read.value == null,
+        readFailed = read.failed,
         onOpen = { entry ->
             val album = albums.firstOrNull { it.key == entry.id } ?: return@LibraryGridScreen
             if (album.albumId != null) {

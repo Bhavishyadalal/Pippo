@@ -31,20 +31,30 @@ constructor(
     private val params = savedStateHandle.get<String>("params")
 
     val result = MutableStateFlow<BrowseResult?>(null)
+    val failed = MutableStateFlow(false)
+    private var loadJob: kotlinx.coroutines.Job? = null
 
-    init {
-        viewModelScope.launch {
+    init { retry() }
+
+    fun retry() {
+        loadJob?.cancel()
+        failed.value = false
+        loadJob = viewModelScope.launch {
             val hideExplicit = context.dataStore.get(HideExplicitKey, false)
             val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
             val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
             YouTube
                 .browse(browseId, params)
                 .onSuccess {
+                    if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) return@onSuccess
                     result.value = it
                         .filterExplicit(hideExplicit)
                         .filterVideoSongs(hideVideoSongs)
                         .filterYoutubeShorts(hideYoutubeShorts)
                 }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) return@onFailure
+                    failed.value = true
                     reportException(it)
                 }
         }

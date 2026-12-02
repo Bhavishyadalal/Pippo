@@ -39,9 +39,12 @@ constructor(
 ) : ViewModel() {
     var historySource = MutableStateFlow(HistorySource.LOCAL)
 
-    private val today = LocalDate.now()
-    private val thisMonday = today.with(DayOfWeek.MONDAY)
-    private val lastMonday = thisMonday.minusDays(7)
+    private val dateUpdates = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(LocalDate.now())
+            kotlinx.coroutines.delay(60_000L)
+        }
+    }.distinctUntilChanged()
 
     val historyPage = MutableStateFlow<HistoryPage?>(null)
 
@@ -50,9 +53,9 @@ constructor(
             .map { it[HideVideoSongsKey] ?: false }
             .distinctUntilChanged()
             .flatMapLatest { hideVideoSongs ->
-                database
-                    .events()
-                    .map { events ->
+                kotlinx.coroutines.flow.combine(database.events(), dateUpdates) { events, today ->
+                        val thisMonday = today.with(DayOfWeek.MONDAY)
+                        val lastMonday = thisMonday.minusDays(7)
                         events
                             .filter { !hideVideoSongs || !it.song.song.isVideo }
                             .groupBy {
@@ -79,7 +82,7 @@ constructor(
                                 entry.value.distinctBy { it.song.id }
                             }
                     }
-            }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, emptyMap())
+            }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     init {
         fetchRemoteHistory()

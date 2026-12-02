@@ -137,6 +137,8 @@ class StorageViewModel @Inject constructor(
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    private val _measurementFailed = MutableStateFlow(false)
+    val measurementFailed = _measurementFailed.asStateFlow()
     private val usageRefreshes = Channel<Unit>(Channel.CONFLATED)
 
     init {
@@ -144,7 +146,11 @@ class StorageViewModel @Inject constructor(
             for (request in usageRefreshes) {
                 try {
                     _usage.value = readUsage()
-                } catch (error: RuntimeException) {
+                    _measurementFailed.value = false
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    _measurementFailed.value = true
                     timber.log.Timber.w(error, "Unable to measure storage usage")
                 }
             }
@@ -158,7 +164,7 @@ class StorageViewModel @Inject constructor(
 
     /** Songs kept from streaming and every cover picture. Downloads and the library stay. */
     fun clearCaches() = runBusy {
-        cachedSongs.clear().join()
+        if (!cachedSongs.clearAndAwait()) throw IOException("Some cached resources could not be removed")
         SingletonImageLoader.get(context).let { loader ->
             loader.memoryCache?.clear()
             withContext(Dispatchers.IO) { loader.diskCache?.clear() }
@@ -218,8 +224,7 @@ class StorageViewModel @Inject constructor(
     }
 
     private fun runBusy(block: suspend () -> Unit) {
-        if (_busy.value) return
-        _busy.value = true
+        if (!_busy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 block()
@@ -229,8 +234,7 @@ class StorageViewModel @Inject constructor(
                 timber.log.Timber.w(error, "Storage operation failed")
                 android.widget.Toast.makeText(context, R.string.pippo_storage_operation_failed, android.widget.Toast.LENGTH_LONG).show()
             } finally {
-                measure()
-                _busy.value = false
+                try { measure() } finally { _busy.value = false }
             }
         }
     }

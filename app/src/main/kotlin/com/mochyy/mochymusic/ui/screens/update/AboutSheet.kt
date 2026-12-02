@@ -37,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -146,6 +147,7 @@ private fun AboutCredits(onDone: () -> Unit) {
     val entrance = remember { Animatable(if (reducedMotion || showLicense) 1f else 0f) }
     val departure = remember { Animatable(1f) }
     val phase = { if (reducedMotion) 1f else entrance.value }
+    val entranceComplete by remember(entrance) { derivedStateOf { entrance.value >= 1f } }
     val close: () -> Unit = {
         if (!closing) {
             if (showLicense) showLicense = false
@@ -153,8 +155,8 @@ private fun AboutCredits(onDone: () -> Unit) {
         }
     }
 
-    // A single bounded timeline drives the stagger. No per-frame composition,
-    // repeated scene timers, endless canvas animations or replay while open.
+    // A bounded timeline drives the original entrance stagger. The separate
+    // signature cycle below starts only after this finishes and owns its lifecycle.
     LaunchedEffect(reducedMotion, closing) {
         if (!closing) {
             if (reducedMotion) entrance.snapTo(1f)
@@ -271,11 +273,22 @@ private fun AboutCredits(onDone: () -> Unit) {
                                 }
                             }
                         }
-                        MonumentFooter(
-                            phase = phase, enabled = !closing,
-                            stacked = innerWidth < 280.dp || fontScale > 1.3f,
-                            onLicense = { if (!closing) showLicense = true },
-                        )
+                        // Anchor the artwork above legal links, below the social row.
+                        // The scrollable minimum-height layout still expands on compact
+                        // devices and at larger font scales, with no overlapping elements.
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            MonumentSignature(
+                                ready = entranceComplete || reducedMotion,
+                                enabled = !closing,
+                                reducedMotion = reducedMotion,
+                                compact = compact,
+                            )
+                            MonumentFooter(
+                                phase = phase, enabled = !closing,
+                                stacked = innerWidth < 280.dp || fontScale > 1.3f,
+                                onLicense = { if (!closing) showLicense = true },
+                            )
+                        }
                     }
                 }
             }

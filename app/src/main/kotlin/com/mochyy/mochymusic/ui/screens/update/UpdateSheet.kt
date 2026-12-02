@@ -179,23 +179,37 @@ private fun ColumnScope.UpdateSheetContent(
     var latestRelease by remember { mutableStateOf<GithubRelease?>(null) }
     var previous by remember { mutableStateOf<GithubRelease?>(null) }
 
-    suspend fun refresh(force: Boolean) {
-        state = checkUpdate(channel, force)
-        // a failed check keeps what it knew, so the rows don't vanish when offline
-        getLatestRelease(UpdateChannel.Release).onSuccess { latestRelease = it }
-        getPreviousRelease(channel).onSuccess { previous = it }
+    var refreshRevision by remember { mutableStateOf(0L) }
+    var manualRefresh by remember { mutableStateOf(false) }
+    // Every refresh is owned by its channel and revision. A manual check
+    // replaces the earlier effect rather than launching a competing writer.
+    LaunchedEffect(channel, refreshRevision) {
+        val requestedChannel = channel
+        val revision = refreshRevision
+        val force = manualRefresh
+        val result = checkUpdate(requestedChannel, force)
+        if (channel != requestedChannel || refreshRevision != revision) return@LaunchedEffect
+        state = result
+        getLatestRelease(UpdateChannel.Release).onSuccess {
+            if (channel == requestedChannel && refreshRevision == revision) latestRelease = it
+        }
+        getPreviousRelease(requestedChannel).onSuccess {
+            if (channel == requestedChannel && refreshRevision == revision) previous = it
+        }
     }
-    // the shared copy answers instantly when the app already checked on launch, and again after a channel switch
-    LaunchedEffect(channel) { refresh(force = false) }
     val checkAgain: () -> Unit = {
         if (state !is UpdateState.Checking) {
             state = UpdateState.Checking
-            scope.launch { refresh(force = true) }
+            manualRefresh = true
+            refreshRevision++
         }
     }
     fun switchTo(target: UpdateChannel) {
         saveUpdateChannel(context, target)
         state = UpdateState.Checking
+        previous = null
+        manualRefresh = false
+        refreshRevision++
         channel = target
     }
 

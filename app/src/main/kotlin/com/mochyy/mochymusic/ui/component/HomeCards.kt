@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +59,10 @@ import coil3.compose.AsyncImage
 
 // spacing and type straight from the Figma home frames (13:11 / 14:212)
 val HomeContentInset = 36.dp
+// The phone Home opts into refined metrics. Other consumers keep their existing
+// layout, including the Profile and Recap screens.
+internal val LocalHomeContentInset = compositionLocalOf { HomeContentInset }
+internal val LocalRefinedHome = compositionLocalOf { false }
 val HomeCardSpacing = 15.dp
 
 private val HomeTracking = (-0.06).em
@@ -138,6 +147,7 @@ fun HomeSectionTitle(
     thumbnail: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val refined = LocalRefinedHome.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -148,16 +158,17 @@ fun HomeSectionTitle(
                     Modifier.clickable(
                         interactionSource = null,
                         indication = SectionTitleHighlight,
+                        role = Role.Button,
                         onClick = onClick,
-                    )
+                    ).then(if (refined) Modifier.heightIn(min = 48.dp) else Modifier)
                 } else {
                     Modifier
                 }
             )
             // the text still starts on the 36dp inset, inside the wider tap area
             .padding(
-                start = HomeContentInset - SectionTapMargin,
-                end = HomeContentInset - SectionTapMargin,
+                start = LocalHomeContentInset.current - SectionTapMargin,
+                end = LocalHomeContentInset.current - SectionTapMargin,
                 top = 4.dp,
                 bottom = 4.dp,
             ),
@@ -171,17 +182,20 @@ fun HomeSectionTitle(
                 Text(
                     text = label,
                     style = HomeCardSubtitleStyle,
-                    color = Color.White.copy(alpha = 0.45f),
-                    maxLines = 1,
+                    color = Color.White.copy(alpha = if (refined) 0.65f else 0.45f),
+                    maxLines = if (refined) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = title,
-                style = HomeLabelStyle,
-                color = SectionLabelColor,
-                maxLines = 1,
+                style = if (refined) HomeLabelStyle.copy(
+                    fontSize = 18.sp, lineHeight = 23.sp, letterSpacing = (-0.025).em,
+                ) else HomeLabelStyle,
+                color = if (refined) Color.White.copy(alpha = 0.94f) else SectionLabelColor,
+                maxLines = if (refined) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (refined) Modifier.semantics { heading() } else Modifier,
             )
         }
         if (onClick != null) {
@@ -235,6 +249,7 @@ fun HomeCoverCard(
     val size = homeCardSize()
     val shape = if (circular) CircleShape else RoundedCornerShape(HomeCardCornerRadius)
 
+    val refined = LocalRefinedHome.current
     Column(modifier = modifier.width(size)) {
         Box(
             modifier = Modifier
@@ -258,9 +273,10 @@ fun HomeCoverCard(
         Spacer(Modifier.height(8.dp))
         Text(
             text = title,
-            style = HomeCardTitleStyle,
-            color = Color.White.copy(alpha = 0.92f),
-            maxLines = 1,
+            style = if (refined) HomeCardTitleStyle.copy(lineHeight = 18.sp, letterSpacing = (-0.015).em) else HomeCardTitleStyle,
+            color = Color.White.copy(alpha = if (refined) 0.94f else 0.92f),
+            minLines = if (refined) 2 else 1,
+            maxLines = if (refined) 2 else 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = if (circular) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
@@ -271,7 +287,7 @@ fun HomeCoverCard(
                 Text(
                     text = subtitle,
                     style = HomeCardSubtitleStyle,
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = Color.White.copy(alpha = if (refined) 0.65f else 0.5f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -468,7 +484,10 @@ fun HomeTrackRow(
         ) {
             Text(
                 text = title,
-                style = HomeCardTitleStyle.copy(fontSize = 15.sp),
+                style = HomeCardTitleStyle.copy(
+                    fontSize = 15.sp,
+                    letterSpacing = if (LocalRefinedHome.current) (-0.015).em else HomeCardTitleStyle.letterSpacing,
+                ),
                 color = if (isActive) Color.White else Color.White.copy(alpha = 0.92f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -477,7 +496,7 @@ fun HomeTrackRow(
                 Text(
                     text = subtitle,
                     style = HomeCardSubtitleStyle,
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = Color.White.copy(alpha = if (LocalRefinedHome.current) 0.65f else 0.5f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -487,9 +506,9 @@ fun HomeTrackRow(
         if (onMoreClick != null) Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(38.dp)
+                .size(if (LocalRefinedHome.current) 48.dp else 38.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onMoreClick),
+                .clickable(role = Role.Button, onClick = onMoreClick),
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -516,7 +535,7 @@ fun HomeSectionBones(modifier: Modifier = Modifier) {
         Bone(
             width = 128.dp,
             height = 15.dp,
-            modifier = Modifier.padding(start = HomeContentInset),
+            modifier = Modifier.padding(start = LocalHomeContentInset.current),
         )
         Spacer(Modifier.height(14.dp))
         Row(
@@ -524,7 +543,7 @@ fun HomeSectionBones(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentWidth(Alignment.Start, unbounded = true)
-                .padding(start = HomeContentInset),
+                .padding(start = LocalHomeContentInset.current),
         ) {
             repeat(3) {
                 Column {
@@ -541,6 +560,16 @@ fun HomeSectionBones(modifier: Modifier = Modifier) {
 
 private val HopInCardBg = Color(0xFF1A1A1C)
 val HopInCardHeight = 60.dp
+
+@Composable
+private fun hopInHeight(): Dp {
+    if (!LocalRefinedHome.current) return HopInCardHeight
+    val fontScale = LocalDensity.current.fontScale
+    val textHeight = with(LocalDensity.current) {
+        (if (fontScale > 1.3f) 45.sp else 29.sp).toDp()
+    }
+    return maxOf(HopInCardHeight, textHeight + 16.dp)
+}
 
 // compact horizontal pill card used in the hop in 2x2 speed-dial grid at the top of home
 @OptIn(ExperimentalFoundationApi::class)
@@ -559,11 +588,13 @@ fun HomeHopInCard(
 ) {
     val radius = (HomeCardCornerRadius * 0.65f).coerceIn(0.dp, 18.dp)
     val shape = RoundedCornerShape(radius)
+    val refined = LocalRefinedHome.current
+    val largeFont = refined && LocalDensity.current.fontScale > 1.3f
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
-            .height(HopInCardHeight)
+            .height(hopInHeight())
             .clip(shape)
             .background(HopInCardBg)
             .combinedClickable(
@@ -599,7 +630,7 @@ fun HomeHopInCard(
                 text = title,
                 style = HomeCardTitleStyle.copy(fontSize = 13.5.sp, lineHeight = 16.sp),
                 color = Color.White.copy(alpha = 0.94f),
-                maxLines = 1,
+                maxLines = if (largeFont) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrEmpty()) {
@@ -607,7 +638,7 @@ fun HomeHopInCard(
                 Text(
                     text = subtitle,
                     style = HomeCardSubtitleStyle.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = Color.White.copy(alpha = if (refined) 0.65f else 0.5f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -626,7 +657,7 @@ fun HomeCompactTopBones(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = HomeContentInset),
+            .padding(horizontal = LocalHomeContentInset.current),
     ) {
         Bone(width = 148.dp, height = 16.dp)
         Spacer(Modifier.height(14.dp))
@@ -640,7 +671,7 @@ fun HomeCompactTopBones(
                         repeat(2) {
                             Bone(
                                 width = 154.dp,
-                                height = HopInCardHeight,
+                                height = hopInHeight(),
                                 shape = RoundedCornerShape(radius),
                                 modifier = Modifier.weight(1f),
                             )

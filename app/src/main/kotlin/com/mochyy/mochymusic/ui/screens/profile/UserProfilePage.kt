@@ -414,7 +414,7 @@ private fun RecentSection(state: ProfileMorphState, viewModel: UserProfileViewMo
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current
     val playing by playerConnection.mediaMetadata.collectAsState()
-    val isPlaying by playerConnection.isPlaying.collectAsState()
+    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
 
     ProfileSection(
         title = stringResource(R.string.profile_listening_to),

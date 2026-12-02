@@ -16,7 +16,7 @@ data class ReverbSettings(
     val lowCutHz: Float = 180f,
     val presetId: String? = ReverbPresets.Default.id,
 ) {
-    fun toParams() = ReverbParams(enabled, mix, roomSize, damping, wet, dry, width, preDelayMs, lowCutHz)
+    fun toParams() = ReverbParams(enabled, mix.safeAudio(0.5f, 0f, 1f), roomSize.safeAudio(0.55f, 0f, 1f), damping.safeAudio(0.45f, 0f, 1f), wet.safeAudio(0.6f, 0f, 1f), dry.safeAudio(1f, 0f, 1f), width.safeAudio(1f, 0f, 1f), preDelayMs.safeAudio(12f, 0f, 200f), lowCutHz.safeAudio(180f, 10f, 2000f))
 
     fun withPreset(preset: ReverbPresets.Preset) = copy(
         mix = preset.mix,
