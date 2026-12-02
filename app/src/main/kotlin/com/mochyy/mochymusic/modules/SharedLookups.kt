@@ -10,17 +10,19 @@ internal class SharedLookups<K, V>(
     private val scope: CoroutineScope,
     private val maxPending: Int = 32,
 ) {
-    private class Entry<V>(val work: Deferred<V>, var waiters: Int = 0)
+    private class Entry<V>(val work: Deferred<V>, var waiters: Int = 0, var retiring: Boolean = false)
     private val lock = Any()
     private val pending = HashMap<K, Entry<V>>()
 
     suspend fun get(key: K, produce: suspend () -> V): V {
         val entry = synchronized(lock) {
-            val existing = pending[key]?.takeUnless { it.work.isCompleted || it.work.isCancelled }
-            val selected = existing ?: run {
+            val existing = pending[key]
+            // A cancelling job may still be executing non-cooperative provider code.
+            // Do not replace its bookkeeping entry until actual completion.
+            val selected = existing?.takeUnless { it.retiring || it.work.isCompleted || it.work.isCancelled } ?: run {
                 // A full speculative table must not reject foreground playback.
                 // Unshared calls remain owned by their requesting coroutine.
-                if (pending.size >= maxPending && !pending.containsKey(key)) null
+                if (existing != null || pending.size >= maxPending) null
                 else {
                     val next = Entry(scope.async(start = CoroutineStart.LAZY) { produce() })
                     pending[key] = next
@@ -39,7 +41,7 @@ internal class SharedLookups<K, V>(
 
     suspend fun awaitPending(key: K): V? {
         val entry = synchronized(lock) {
-            pending[key]?.takeUnless { it.work.isCancelled }?.also { it.waiters++ }
+            pending[key]?.takeUnless { it.retiring || it.work.isCancelled }?.also { it.waiters++ }
         } ?: return null
         return await(key, entry)
     }
@@ -51,10 +53,7 @@ internal class SharedLookups<K, V>(
         } finally {
             val cancel = synchronized(lock) {
                 entry.waiters--
-                if (entry.waiters == 0 && pending[key] === entry) {
-                    pending.remove(key)
-                    true
-                } else false
+                (entry.waiters == 0 && pending[key] === entry).also { if (it) entry.retiring = true }
             }
             if (cancel) entry.work.cancel()
         }

@@ -35,6 +35,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,6 +53,17 @@ class SourceModules @Inject constructor(
         val module: SourceModule, val track: TrackQuery, val picks: Map<String, String>, val servers: List<String>,
     )
     private val sharedLookups = SharedLookups<ModuleLookup, ResolveResult>(resolveScope)
+    // Count actual executing calls, not their callers' waiting deadlines. A provider
+    // that ignores cancellation retains its permit until it really exits.
+    private val resolvePermits = Semaphore(8)
+
+    private suspend fun resolveBounded(module: SourceModule, track: TrackQuery, picks: Map<String, String>): ResolveResult =
+        withTimeoutOrNull(ModuleTimeoutMs) {
+            resolvePermits.withPermit {
+                currentCoroutineContext().ensureActive()
+                module.resolve(track, picks)
+            }
+        } ?: ResolveResult.Unavailable("Provider lookup timed out")
 
     private val _order = MutableStateFlow(readOrder())
 
@@ -193,6 +206,13 @@ class SourceModules @Inject constructor(
                 answers.trySend(index to resolve(module, track) { config.picks })
             }
         }
+        fun stillConfigured(index: Int): Boolean {
+            val provider = sources[index]
+            val current = module(provider.id) ?: return false
+            return isUsable(provider.id) && current === provider.module &&
+                playbackConfig(current) == provider.config
+        }
+
         val pending = sources.indices.toMutableSet()
         val ready = mutableMapOf<Int, Route.Module>()
         var firstReadyAt: Long? = null
@@ -202,6 +222,12 @@ class SourceModules @Inject constructor(
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val now = SystemClock.elapsedRealtime()
+                // Provider configuration may change while its detached request is running.
+                // Never publish a ready result from a disabled/replaced/reconfigured source.
+                ready.entries.removeAll { (index, _) ->
+                    (!stillConfigured(index)).also { if (it) temporaryFailure = true }
+                }
+                if (ready.isEmpty()) firstReadyAt = null
                 val first = ready.entries.minByOrNull { it.key }
                 var waitUntil = deadline
                 val best = if (first == null) null else {
@@ -240,8 +266,8 @@ class SourceModules @Inject constructor(
                 val answer = answers.tryReceive().getOrNull()
                     ?: if (left > 0 && pending.isNotEmpty()) withTimeoutOrNull(left) { answers.receive() } else null
                 if (answer == null) {
-                    if (best != null) return best.value
-                    temporaryFailure = temporaryFailure || pending.isNotEmpty()
+                    if (best != null && stillConfigured(best.key)) return best.value
+                    temporaryFailure = temporaryFailure || best != null || pending.isNotEmpty()
                     break
                 }
                 val (index, response) = answer
@@ -252,6 +278,10 @@ class SourceModules @Inject constructor(
                 }
                 val (result, quality) = response
                 val provider = sources[index]
+                if (!stillConfigured(index)) {
+                    temporaryFailure = true
+                    continue
+                }
                 when (result) {
                     is ResolveResult.Found -> {
                         val stream = result.stream
@@ -316,10 +346,9 @@ class SourceModules @Inject constructor(
             val snapshot = picks.toMap()
             val servers = (module as? ServerListModule)?.servers?.map { it.url }.orEmpty()
             sharedLookups.get(ModuleLookup(module, track, snapshot, servers)) {
-                withTimeoutOrNull(ModuleTimeoutMs) { module.resolve(track, snapshot) }
-                    ?: ResolveResult.Unavailable("Provider lookup timed out")
+                resolveBounded(module, track, snapshot)
             }
-        } else module.resolve(track, picks)
+        } else resolveBounded(module, track, picks)
         result to streamQuality(module, picks)
     }.onFailure {
         if (it is CancellationException) {
