@@ -112,10 +112,13 @@ class SyncUtils @Inject constructor(
     private val syncJob = SupervisorJob()
     private val syncScope = CoroutineScope(Dispatchers.IO + syncJob + exceptionHandler)
 
-    private data class QueuedSync(val operation: SyncOperation, val generation: Long, val account: Long)
+    private data class QueuedSync(val operation: SyncOperation, val generation: Long, val account: Long, val scheduled: Boolean = false)
     private val operationLock = Mutex()
+    private val autoSyncPending = java.util.concurrent.atomic.AtomicReference<QueuedSync?>(null)
     private val syncGeneration = java.util.concurrent.atomic.AtomicLong()
-    private val syncChannel = Channel<QueuedSync>(Channel.BUFFERED)
+    private val syncChannel = Channel<QueuedSync>(Channel.BUFFERED, onUndeliveredElement = { queued ->
+        if (queued.scheduled) autoSyncPending.compareAndSet(queued, null)
+    })
 
     private suspend fun enqueue(operation: SyncOperation) {
         syncChannel.send(QueuedSync(operation, syncGeneration.get(), com.mochyy.mochymusic.App.currentAccountRevision()))
@@ -163,7 +166,11 @@ class SyncUtils @Inject constructor(
                 try {
                     operationLock.withLock {
                         if (queued.generation == syncGeneration.get() && com.mochyy.mochymusic.App.ownsAccountChange(queued.account)) {
-                            processOperation(queued.operation)
+                            if (queued.scheduled) {
+                                executeScheduledFullSync(queued)
+                            } else {
+                                processOperation(queued.operation)
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
@@ -171,6 +178,8 @@ class SyncUtils @Inject constructor(
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Timber.e(e, "Error processing sync operation: ${queued.operation.javaClass.simpleName}")
+                } finally {
+                    if (queued.scheduled) autoSyncPending.compareAndSet(queued, null)
                 }
             }
         }
@@ -250,26 +259,39 @@ class SyncUtils @Inject constructor(
     }
 
     fun tryAutoSync() {
+        val queued = QueuedSync(SyncOperation.FullSync, syncGeneration.get(),
+            com.mochyy.mochymusic.App.currentAccountRevision(), scheduled = true)
+        if (!autoSyncPending.compareAndSet(null, queued)) return
         syncScope.launch {
-            if (!isLoggedIn()) {
-                Timber.d("Skipping auto sync - user not logged in")
-                return@launch
+            try {
+                syncChannel.send(queued)
+            } catch (failure: Exception) {
+                autoSyncPending.compareAndSet(queued, null)
+                throw failure
             }
+        }
+    }
 
-            if (!context.isSyncEnabled() || !context.isInternetConnected()) {
-                return@launch
-            }
+    // Called only by the existing queue processor under operationLock. Cancellation
+    // of that processor therefore cancels scheduled full syncs as well.
+    private suspend fun executeScheduledFullSync(queued: QueuedSync) {
+        if (!isLoggedIn() || !context.isSyncEnabled() || !context.isInternetConnected() ||
+            context.dataStore.get(YtSyncHoldKey, false)) return
+        val lastSync = context.dataStore.data.first()[LastFullSyncKey] ?: 0L
+        val now = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+        if (lastSync > 0 && now >= lastSync && now - lastSync < SYNC_COOLDOWN) return
+        if (queued.generation != syncGeneration.get() ||
+            !com.mochyy.mochymusic.App.ownsAccountChange(queued.account)) return
 
-            val lastSync = context.dataStore.get(LastFullSyncKey, 0L)
-            val currentTime = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
-            if (lastSync > 0 && (currentTime - lastSync) < SYNC_COOLDOWN) {
-                return@launch
-            }
-
-            enqueue(SyncOperation.FullSync)
-
+        if (executeFullSync(manual = false) &&
+            queued.generation == syncGeneration.get() &&
+            com.mochyy.mochymusic.App.ownsAccountChange(queued.account)
+        ) {
             context.dataStore.edit { settings ->
-                settings[LastFullSyncKey] = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+                if (queued.generation == syncGeneration.get() &&
+                    com.mochyy.mochymusic.App.ownsAccountChange(queued.account)) {
+                    settings[LastFullSyncKey] = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
+                }
             }
         }
     }
@@ -444,56 +466,78 @@ class SyncUtils @Inject constructor(
 
     suspend fun syncAllArtistsSuspend() = serialized { executeSyncArtistsSubscriptions() }
 
-    private suspend fun executeFullSync(manual: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun executeFullSync(manual: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (!isLoggedIn()) {
             Timber.w("Skipping full sync - user not logged in")
-            return@withContext
+            return@withContext false
         }
         if (!manual && context.dataStore.get(YtSyncHoldKey, false)) {
             Timber.d("Skipping auto sync - an undo is holding YouTube pulls")
-            return@withContext
+            return@withContext false
         }
 
-        SyncUndo.begin(context, database)
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        val generation = syncGeneration.get()
+        fun stillOwned() = generation == syncGeneration.get() &&
+            com.mochyy.mochymusic.App.ownsAccountChange(account)
 
-        updateState { copy(overallStatus = SyncStatus.Syncing, currentOperation = "Starting full sync") }
+        updateState { SyncState(overallStatus = SyncStatus.Syncing, currentOperation = "Starting full sync") }
 
         try {
-
-            if (context.dataStore.get(YtSyncLikedSongsKey, true)) {
+            if (!stillOwned()) return@withContext false
+            SyncUndo.begin(context, database)
+            val syncLiked = context.dataStore.get(YtSyncLikedSongsKey, true)
+            if (syncLiked) {
                 executeSyncLikedSongs()
                 delay(DB_OPERATION_DELAY_MS)
             }
 
+            if (!stillOwned()) return@withContext false
             executeSyncLibrarySongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncUploadedSongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncLikedAlbums()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncUploadedAlbums()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncArtistsSubscriptions()
             delay(DB_OPERATION_DELAY_MS)
 
+            if (!stillOwned()) return@withContext false
             executeSyncSavedPlaylists()
             delay(DB_OPERATION_DELAY_MS)
 
-            executeSyncAutoSyncPlaylists()
-
+            if (!stillOwned()) return@withContext false
+            val autoPlaylistsComplete = executeSyncAutoSyncPlaylists()
+            val state = _syncState.value
+            val expected = listOf(state.librarySongs, state.uploadedSongs, state.likedAlbums,
+                state.uploadedAlbums, state.artists, state.playlists) +
+                if (syncLiked) listOf(state.likedSongs) else emptyList()
+            if (!stillOwned()) return@withContext false
+            if (!autoPlaylistsComplete || expected.any { it != SyncStatus.Completed }) {
+                updateState { copy(overallStatus = SyncStatus.Error("Sync incomplete"), currentOperation = "") }
+                return@withContext false
+            }
             context.dataStore.edit { it[YtSyncSourcesTaggedKey] = true }
             updateState { copy(overallStatus = SyncStatus.Completed, currentOperation = "") }
             Timber.d("Full sync completed successfully")
+            true
         } catch (e: CancellationException) {
+            if (stillOwned()) updateState { SyncState() }
             throw e
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
             Timber.e(e, "Error during full sync")
-            updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
+            if (stillOwned()) updateState { copy(overallStatus = SyncStatus.Error(e.message ?: "Unknown error"), currentOperation = "") }
+            false
         }
     }
 
@@ -1100,13 +1144,14 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    private suspend fun executeSyncAutoSyncPlaylists() = withContext(Dispatchers.IO) {
+    private suspend fun executeSyncAutoSyncPlaylists(): Boolean = withContext(Dispatchers.IO) {
         if (!isLoggedIn()) {
             Timber.w("Skipping syncAutoSyncPlaylists - user not logged in")
-            return@withContext
+            return@withContext false
         }
 
         try {
+            var complete = true
             val autoSyncPlaylists = database.playlistsByNameAsc().first()
                 .filter { it.playlist.isAutoSync && it.playlist.browseId != null }
 
@@ -1114,16 +1159,21 @@ class SyncUtils @Inject constructor(
 
             autoSyncPlaylists.forEach { playlist ->
                 try {
-                    executeSyncPlaylistUnlocked(playlist.playlist.browseId!!, playlist.playlist.id)
+                    if (executeSyncPlaylistUnlocked(playlist.playlist.browseId!!, playlist.playlist.id) != PlaylistSyncResult.Applied) {
+                        complete = false
+                    }
                     delay(DB_OPERATION_DELAY_MS)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
+                    complete = false
+                    Timber.e(e, "Failed to sync playlist")
                 }
             }
+            complete
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Timber.e(e, "Error syncing auto-sync playlists")
+            false
         }
     }
 

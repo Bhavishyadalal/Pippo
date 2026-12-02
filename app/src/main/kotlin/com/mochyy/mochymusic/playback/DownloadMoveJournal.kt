@@ -64,7 +64,11 @@ internal class DownloadMoveJournal(private val context: Context) {
                 // Return the previous destination without deleting either complete copy.
                 if (target.exists() && (staging.exists() || !target.renameTo(staging))) return false
                 if (!displaced.renameTo(target)) return false
+                displaced.parentFile?.delete()
             }
+            // A journal-owned staging copy is redundant only while the original source
+            // is still selected and accessible. Never delete an ambiguous installed target.
+            if (staging.exists() && !staging.deleteRecursively()) return false
         }
         clear()
         return true

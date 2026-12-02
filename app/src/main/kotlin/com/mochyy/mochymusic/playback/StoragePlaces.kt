@@ -10,6 +10,8 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.util.Log
+import android.util.AtomicFile
+import java.io.FileNotFoundException
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -198,19 +200,37 @@ object StoragePlaces {
             .onFailure { Log.w(Tag, "Couldn't schedule cleanup for the previous ${kind.folder} folder", it) }
     }
 
+    private fun readLeftovers(file: AtomicFile): JSONArray = try {
+        JSONArray(file.readFully().toString(Charsets.UTF_8))
+    } catch (_: FileNotFoundException) {
+        JSONArray()
+    }
+
+    private fun writeLeftovers(file: AtomicFile, list: JSONArray) {
+        val output = file.startWrite()
+        try {
+            output.write(list.toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+    }
+
+    @Synchronized
     private fun addLeftover(context: Context, kind: StoredKind, dir: File) {
-        val file = File(context.noBackupFilesDir, LeftoversName)
-        val list = runCatching { JSONArray(file.readText()) }.getOrDefault(JSONArray())
+        val file = AtomicFile(File(context.noBackupFilesDir, LeftoversName))
+        val list = readLeftovers(file)
         list.put(JSONObject().put("kind", kind.name).put("path", dir.path))
-        file.writeText(list.toString())
+        writeLeftovers(file, list)
     }
 
     // called first thing in App.onCreate: clears the folders a move left behind, on a thread of its own since a big cache takes a while
+    @Synchronized
     fun cleanUpLeftovers(app: Application) {
-        val file = File(app.noBackupFilesDir, LeftoversName)
-        if (!file.exists()) return
-        val list = runCatching { JSONArray(file.readText()) }.getOrNull()
-        list ?: return
+        val file = AtomicFile(File(app.noBackupFilesDir, LeftoversName))
+        val list = runCatching { readLeftovers(file) }.getOrNull() ?: return
+        if (list.length() == 0) return
         val deferred = JSONArray()
         // Move retired folders out of the way before the app opens caches or lets the user
         // pick the same location again. Only the renamed paths are deleted on the worker.
@@ -237,7 +257,8 @@ object StoragePlaces {
                 if (directory.renameTo(moved)) add(kind to moved) else deferred.put(entry)
             }
         }
-        if (deferred.length() == 0) file.delete() else runCatching { file.writeText(deferred.toString()) }
+        if (deferred.length() == 0) file.delete() else runCatching { writeLeftovers(file, deferred) }
+            .onFailure { Log.w(Tag, "Couldn't save deferred storage cleanup", it) }
         if (retired.isEmpty()) return
         Thread {
             for ((kind, dir) in retired) {
