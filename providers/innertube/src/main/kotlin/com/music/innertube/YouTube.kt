@@ -67,6 +67,7 @@ import io.ktor.client.call.body
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.Url
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -1198,8 +1199,10 @@ object YouTube {
     }
 
     /** adds the videos in batches of batchSize, one edit_playlist call each instead of one per song */
-    suspend fun addVideosToPlaylist(playlistId: String, videoIds: List<String>, batchSize: Int = 50) = runCatching {
+    suspend fun addVideosToPlaylist(playlistId: String, videoIds: List<String>, batchSize: Int = 50, owns: () -> Boolean = { true }) = runCatching {
         videoIds.chunked(batchSize).forEach { batch ->
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            check(owns()) { "Playlist or account changed" }
             val response = innerTube.addVideosToPlaylist(WEB_REMIX, playlistId, batch)
             check(response.status.value in 200..299) { "edit_playlist failed with HTTP ${response.status.value}" }
         }

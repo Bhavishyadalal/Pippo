@@ -67,7 +67,7 @@ object YouTubePlaylistMirror {
                     if (!unchanged || !owned()) return@run false
                     if (eligible.isEmpty()) return@run true
                     currentCoroutineContext().ensureActive()
-                    YouTube.addVideosToPlaylist(browseId, eligible.map { it.songId }).getOrThrow()
+                    YouTube.addVideosToPlaylist(browseId, eligible.map { it.songId }, owns = ::owned).getOrThrow()
                     delay(1500)
                     if (!owned()) return@run false
                     val remote = YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow().songs

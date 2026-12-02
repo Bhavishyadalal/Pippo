@@ -65,29 +65,29 @@ class YouTubeSyncManager @Inject constructor(
         scope.launch { _state.update { it.copy(canUndo = SyncUndo.canUndo(context)) } }
     }
 
-    fun syncNow() = launchTask("Syncing with YouTube…") { fullSync, _ ->
+    fun syncNow() = launchTask("Syncing with YouTube…") { fullSync, owns ->
         requireSignedIn()
-        context.dataStore.edit { it[YtSyncHoldKey] = false }
+        context.dataStore.edit { if (owns()) it[YtSyncHoldKey] = false }
         if (!fullSync()) return@launchTask "Sync did not finish. Check your connection and try again."
         if (context.dataStore.get(YtPullHistoryKey, false)) {
             setLabel("Copying YouTube history…")
-            val copied = pullHistory()
+            val copied = pullHistory(owns)
             "Synced. $copied ${if (copied == 1) "play" else "plays"} copied from YouTube history."
         } else {
             "Synced your likes, library and playlists."
         }
     }
 
-    fun pullHistoryNow() = launchTask("Copying YouTube history…") { _, _ ->
+    fun pullHistoryNow() = launchTask("Copying YouTube history…") { _, owns ->
         requireSignedIn()
-        val copied = pullHistory()
+        val copied = pullHistory(owns)
         if (copied == 0) "Nothing new in your YouTube history." else "$copied ${if (copied == 1) "play" else "plays"} copied from YouTube history."
     }
 
-    fun undoLastSync(withYouTube: Boolean) = launchTask("Undoing the last sync…") { _, _ ->
+    fun undoLastSync(withYouTube: Boolean) = launchTask("Undoing the last sync…") { _, owns ->
         if (!SyncUndo.canUndo(context)) return@launchTask context.getString(R.string.yt_sync_undo_nothing)
         if (withYouTube) requireSignedIn()
-        val failed = SyncUndo.undo(context, database, withYouTube)
+        val failed = SyncUndo.undo(context, database, withYouTube, owns)
         when {
             failed > 0 -> context.resources.getQuantityString(R.plurals.yt_sync_undo_failed, failed, failed)
             withYouTube -> context.getString(R.string.yt_sync_undo_done_both)
@@ -160,11 +160,11 @@ class YouTubeSyncManager @Inject constructor(
     }
 
     /** copies youtube music history into ours, youtube only gives day-ish buckets (today, last week, march 2026) so each play gets a time inside its bucket, a song already played in that bucket is skipped so pulling again never doubles up */
-    private suspend fun pullHistory(): Int {
+    private suspend fun pullHistory(owns: () -> Boolean): Int {
         // english section titles, whatever the app language, so the buckets can be read
-        val account = com.bhavishyadalal.pippo.App.currentAccountRevision()
+        check(owns()) { "Sync owner changed" }
         val page = YouTube.musicHistory(hlOverride = "en", maxRequests = HistoryPagesMax).getOrThrow()
-        check(com.bhavishyadalal.pippo.App.ownsAccountChange(account)) { "Account changed" }
+        check(owns()) { "Sync owner changed" }
         val today = LocalDate.now()
         val now = LocalDateTime.now()
 
@@ -185,9 +185,9 @@ class YouTubeSyncManager @Inject constructor(
                 val timestamp = bucket.anchor(now).minusMinutes(index * 4L)
                     .coerceAtLeast(bucket.from.atStartOfDay())
                 val playTimeMs = (song.duration ?: 0) * 1000L
-                check(com.bhavishyadalal.pippo.App.ownsAccountChange(account)) { "Account changed" }
+                check(owns()) { "Sync owner changed" }
                 database.withTransaction {
-                    check(com.bhavishyadalal.pippo.App.ownsAccountChange(account)) { "Account changed" }
+                    check(owns()) { "Sync owner changed" }
                     insert(song.toMediaMetadata())
                     insert(Event(songId = song.id, timestamp = timestamp, playTime = playTimeMs))
                     if (playTimeMs > 0) incrementTotalPlayTime(song.id, playTimeMs)

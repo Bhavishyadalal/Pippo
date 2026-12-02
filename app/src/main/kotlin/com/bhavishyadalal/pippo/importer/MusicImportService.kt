@@ -103,6 +103,7 @@ class MusicImportService @Inject constructor(
             synchronized(this) {
                 if (runningJob !== job) return@synchronized
                 synchronized(resyncQueue) { resyncQueue.clear(); resyncing = false }
+                steps.ownsRemoteBatch = { false }
                 if (error != null || _progress.value.isRunning) {
                     _progress.update { it.copy(isRunning = false, isDone = true,
                         cancelled = error is CancellationException, currentLabel = "",
@@ -117,6 +118,8 @@ class MusicImportService @Inject constructor(
     @Synchronized
     fun startImport(parsed: ParsedImport, options: ImportOptions = ImportOptions()): Boolean {
         if (isRunning) return false
+        val account = com.bhavishyadalal.pippo.App.currentAccountRevision()
+        steps.ownsRemoteBatch = { com.bhavishyadalal.pippo.App.ownsAccountChange(account) }
         steps.source = parsed.provider ?: ImportSource.OTHER
         _progress.value = ImportProgress(isRunning = true, totalTracks = parsed.totalSongs, source = parsed.provider)
         launchOwned {
@@ -158,6 +161,8 @@ class MusicImportService @Inject constructor(
             resyncQueue.addAll(requests)
             resyncing = true
         }
+        val account = com.bhavishyadalal.pippo.App.currentAccountRevision()
+        steps.ownsRemoteBatch = { com.bhavishyadalal.pippo.App.ownsAccountChange(account) }
         _progress.value = ImportProgress(isRunning = true, source = first.source, resync = ResyncSummary(first.playlistName, playlists = requests.size))
         launchOwned {
             try {
