@@ -331,7 +331,7 @@ fun StyleCircle(
                 role = Role.Button
                 accessibilityLabel?.let { contentDescription = it }
                 if (!enabled) disabled()
-                else onClick {
+                else this.onClick {
                     if (interactive()) { currentOnClick(); true } else false
                 }
             } else Modifier)
