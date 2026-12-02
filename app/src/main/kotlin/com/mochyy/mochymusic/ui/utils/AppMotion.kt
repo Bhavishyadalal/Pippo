@@ -35,13 +35,14 @@ object AppMotion {
     /** handed to the window's recomposer, so every animation in the app reads it each frame */
     val durationScale: MotionDurationScale = object : MotionDurationScale {
         override val scaleFactor: Float
-            get() = if (!enabled) 0f else systemScale / speed.coerceAtLeast(0.1f)
+            get() = if (!enabled) 0f else systemScale / speed.takeIf { it.isFinite() && it > 0f }.let { it ?: 1f }.coerceAtLeast(0.1f)
     }
 
     // keeps android's animator duration scale in step, the way compose's own scale did before we replaced it
     fun followSystemScale(context: Context): ContentObserver {
         val resolver = context.contentResolver
         fun read() = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            .takeIf { it.isFinite() && it >= 0f } ?: 1f
         systemScale = read()
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
