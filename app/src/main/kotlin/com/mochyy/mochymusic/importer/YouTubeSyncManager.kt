@@ -65,7 +65,7 @@ class YouTubeSyncManager @Inject constructor(
         scope.launch { _state.update { it.copy(canUndo = SyncUndo.canUndo(context)) } }
     }
 
-    fun syncNow() = launchTask("Syncing with YouTube…") { fullSync ->
+    fun syncNow() = launchTask("Syncing with YouTube…") { fullSync, _ ->
         requireSignedIn()
         context.dataStore.edit { it[YtSyncHoldKey] = false }
         if (!fullSync()) return@launchTask "Sync did not finish. Check your connection and try again."
@@ -78,13 +78,13 @@ class YouTubeSyncManager @Inject constructor(
         }
     }
 
-    fun pullHistoryNow() = launchTask("Copying YouTube history…") {
+    fun pullHistoryNow() = launchTask("Copying YouTube history…") { _, _ ->
         requireSignedIn()
         val copied = pullHistory()
         if (copied == 0) "Nothing new in your YouTube history." else "$copied ${if (copied == 1) "play" else "plays"} copied from YouTube history."
     }
 
-    fun undoLastSync(withYouTube: Boolean) = launchTask("Undoing the last sync…") {
+    fun undoLastSync(withYouTube: Boolean) = launchTask("Undoing the last sync…") { _, _ ->
         if (!SyncUndo.canUndo(context)) return@launchTask context.getString(R.string.yt_sync_undo_nothing)
         if (withYouTube) requireSignedIn()
         val failed = SyncUndo.undo(context, database, withYouTube)
@@ -95,7 +95,7 @@ class YouTubeSyncManager @Inject constructor(
         }
     }
 
-    fun uploadLocalPlaylists() = launchTask("Creating playlists on YouTube…") {
+    fun uploadLocalPlaylists() = launchTask("Creating playlists on YouTube…") { _, owns ->
         requireSignedIn()
         val keepOffYouTube = context.dataStore.get(YtExcludeImportsKey, false)
         val locals = database.playlistsByNameAsc().first().filter {
@@ -107,8 +107,9 @@ class YouTubeSyncManager @Inject constructor(
         var created = 0
         val failed = mutableListOf<String>()
         locals.forEachIndexed { index, playlist ->
+            if (!owns()) return@launchTask "Account changed or sync was cancelled. Please try again."
             setLabel("Creating \"${playlist.playlist.name}\" (${index + 1}/${locals.size})")
-            if (YouTubePlaylistMirror.mirror(database, playlist.playlist.id, playlist.playlist.name)) created++
+            if (YouTubePlaylistMirror.mirror(database, playlist.playlist.id, playlist.playlist.name, owns)) created++
             else failed += playlist.playlist.name
             delay(400)
         }
@@ -132,7 +133,7 @@ class YouTubeSyncManager @Inject constructor(
         _state.update { it.copy(label = label) }
     }
 
-    private fun launchTask(label: String, block: suspend (suspend () -> Boolean) -> String) {
+    private fun launchTask(label: String, block: suspend (suspend () -> Boolean, () -> Boolean) -> String) {
         val previous = _state.value
         if (previous.running ||
             !_state.compareAndSet(previous, previous.copy(running = true, label = label, message = null))

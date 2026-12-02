@@ -24,9 +24,14 @@ object YouTubePlaylistMirror {
      * True only after the new link and every eligible remote occurrence were acknowledged.
      * A partially populated but linked playlist must be reconciled, not created again.
      */
-    suspend fun mirror(database: MusicDatabase, playlistId: String, name: String): Boolean {
+    suspend fun mirror(
+        database: MusicDatabase,
+        playlistId: String,
+        name: String,
+        ownsBatch: () -> Boolean = { true },
+    ): Boolean {
         val account = App.currentAccountRevision()
-        fun owned() = App.ownsAccountChange(account) && !OfflineMode.isOn
+        fun owned() = ownsBatch() && App.ownsAccountChange(account) && !OfflineMode.isOn
         return withContext(Dispatchers.IO) {
             try {
                 // Manual sync already owns its broader lock. Never block or reacquire it here.
