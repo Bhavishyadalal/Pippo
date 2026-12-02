@@ -81,7 +81,7 @@ internal class HomeAutographRotation private constructor(
     fun rememberProgress(owner: Int, value: Float) {
         if (designIndex == owner) savedProgress = value.coerceIn(0f, 1f)
     }
-    fun setVisible(value: Boolean) { visible = value }
+    fun updateVisibility(value: Boolean) { visible = value }
     fun markVisited() { visited = true }
     fun markFinished() { savedProgress = 1f; finished = true }
     fun advance() {
@@ -122,7 +122,7 @@ internal fun FollowHomeAutographScroll(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(list, rotation, enabled, lifecycle) {
         if (!enabled) {
-            rotation.setVisible(false)
+            rotation.updateVisibility(false)
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -144,18 +144,18 @@ internal fun FollowHomeAutographScroll(
                     when (visibility) {
                         AutographVisibility.Entered -> {
                             rotation.markVisited()
-                            rotation.setVisible(true)
+                            rotation.updateVisibility(true)
                         }
-                        AutographVisibility.Partial -> rotation.setVisible(rotation.visited)
+                        AutographVisibility.Partial -> rotation.updateVisibility(rotation.visited)
                         AutographVisibility.Above -> {
-                            rotation.setVisible(false)
+                            rotation.updateVisibility(false)
                             if (rotation.visited) rotation.advance()
                         }
-                        AutographVisibility.Between -> rotation.setVisible(false)
+                        AutographVisibility.Between -> rotation.updateVisibility(false)
                     }
                 }
             } finally {
-                rotation.setVisible(false)
+                rotation.updateVisibility(false)
             }
         }
     }
