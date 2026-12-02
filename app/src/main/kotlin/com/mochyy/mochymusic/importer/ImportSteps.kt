@@ -146,13 +146,13 @@ internal class ImportSteps(
             if (existing.thumbnailUrl == null && cover != null) database.update(existing.copy(thumbnailUrl = cover))
             val fresh = record.newTracks(existing.id, tracks)
             countAsDone(tracks.size - fresh.size)
-            val added = topUp(matcher, existing, fresh, signedIn, intoLibrary = true)
-            record.remember(source, existing.id, tracks, origin)
+            val added = topUp(matcher, existing, fresh, signedIn, intoLibrary = true, sourceTracks = tracks, origin = origin)
             if (existing.browseId == null && mirror && added.isNotEmpty()) mirrorPlaylist(existing.id, name)
             return
         }
 
-        val matched = matchAll(matcher, tracks, playlistName = name, label = name).map { it.item }
+        val matches = matchAll(matcher, tracks, playlistName = name, label = name)
+        val matched = matches.map { it.item }
         val songIds = matched.map { it.id }.distinct()
         // nothing found: don't leave an empty playlist behind (an intentionally empty one has no tracks at all)
         if (songIds.isEmpty() && tracks.isNotEmpty()) return
@@ -179,9 +179,11 @@ internal class ImportSteps(
             songIds.forEachIndexed { index, songId ->
                 insert(PlaylistSongMap(songId = songId, playlistId = playlist.id, position = index))
             }
+            // Room's nested transaction shares the outer transaction's coroutine context.
+            fileIntoLibrary(songIds)
+            // A track that failed to match must remain eligible for a later retry.
+            record.remember(source, playlist.id, matches.map { it.track }, origin)
         }
-        record.remember(source, playlist.id, tracks, origin)
-        fileIntoLibrary(songIds)
         progress.update { it.copy(playlistsCreated = it.playlistsCreated + 1) }
         if (mirror) mirrorPlaylist(playlist.id, name)
     }
@@ -199,24 +201,35 @@ internal class ImportSteps(
         tracks: List<ImportedTrack>,
         signedIn: Boolean,
         intoLibrary: Boolean,
+        sourceTracks: List<ImportedTrack>? = null,
+        origin: PlaylistOrigin? = null,
     ): List<String> {
-        if (tracks.isEmpty()) return emptyList()
-        val matched = matchAll(matcher, tracks, playlistName = playlist.name, label = playlist.name).map { it.item }
+        if (tracks.isEmpty() && sourceTracks == null) return emptyList()
+        val matches = if (tracks.isEmpty()) emptyList() else matchAll(matcher, tracks, playlistName = playlist.name, label = playlist.name)
+        val matched = matches.map { it.item }
         val songIds = matched.map { it.id }.distinct()
-        if (songIds.isEmpty()) return emptyList()
-
-        // after the last position rather than the count: removing songs leaves gaps
-        val start = (database.playlistSongs(playlist.id).first().maxOfOrNull { it.map.position } ?: -1) + 1
         var added: List<String> = emptyList()
         database.withTransaction {
-            matched.distinctBy { it.id }.forEach { insert(it.toMediaMetadata()) }
-            val already = playlistDuplicates(playlist.id, songIds).toSet()
-            added = songIds.filterNot { it in already }
-            added.forEachIndexed { index, songId ->
-                insert(PlaylistSongMap(songId = songId, playlistId = playlist.id, position = start + index))
+            check(playlistEntity(playlist.id) != null) { "Playlist was removed during import" }
+            if (songIds.isNotEmpty()) {
+                matched.distinctBy { it.id }.forEach { insert(it.toMediaMetadata()) }
+                val already = playlistDuplicates(playlist.id, songIds).toSet()
+                added = songIds.filterNot { it in already }
+                // Read the current position in the same transaction as appending.
+                val start = nextPlaylistPosition(playlist.id)
+                added.forEachIndexed { index, songId ->
+                    insert(PlaylistSongMap(songId = songId, playlistId = playlist.id, position = start + index))
+                }
+                if (intoLibrary) fileIntoLibrary(songIds)
+            }
+            // Preserve already-known source keys (including intentionally removed tracks),
+            // but do not permanently mark new, unmatched tracks as imported.
+            sourceTracks?.let { all ->
+                val attemptedKeys = tracks.mapTo(HashSet()) { it.trackKey() }
+                val matchedKeys = matches.mapTo(HashSet()) { it.track.trackKey() }
+                record.remember(source, playlist.id, all.filter { it.trackKey() !in attemptedKeys || it.trackKey() in matchedKeys }, origin)
             }
         }
-        if (intoLibrary) fileIntoLibrary(songIds)
 
         // already linked to youtube: keep both sides in step
         val browseId = playlist.browseId
