@@ -2,7 +2,20 @@
 
 [Project README](../README.md) · [Build guide](OPTIMIZED-APK.md) · [Module guide](../modules/README.md) · [Source archives](../source%20code/README.md)
 
-## Pippo 0.1.4
+## Current release — Pippo 0.1.8
+
+| Topic | Reference |
+| --- | --- |
+| Published APK and checksum | [Official download page](https://pippo-listening.vercel.app/download.html) · [GitHub release](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) |
+| Playback reliability hotfix | [December 3 source change](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52) |
+| App changes | [V24.2 implementation](Pippo_V24_2_Implementation.md) · [Release candidate gates](Pippo_V24_Release_Candidate_Gates.md) |
+| Module maintenance and architecture | [Module guide](../modules/README.md) |
+| Website V4.1 | [Live website](https://pippo-listening.vercel.app) · [Website source branch](https://github.com/Bhavishyadalal/Pippo/tree/website-v3) |
+| Build, signing and archives | [APK guide](OPTIMIZED-APK.md) · [Source archive index](../source%20code/README.md) |
+
+The owner updated the published v0.1.8 APK on December 3, 2026. Source commits, release assets, archive snapshots and deployment records are separate evidence. No fresh app build, tests or hardware validation were performed during the documentation update.
+
+## Historical reference — Pippo 0.1.4
 
 The [stable source branch](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4) contains the 0.1.4 code. Its Android build metadata uses version name `0.1.4` and version code `77`. Published APKs are listed separately. [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases)
 

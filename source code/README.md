@@ -51,3 +51,8 @@ The ZIP contains the complete tracked source from the [stable snapshot](https://
 [Download both updated Amber editions](Amber_Both_UI_Versions_Music_Sources.zip) with music source settings, playback source and quality badges, and Home and queue recommendations. The ZIP contains both source packages and Windows rebuild instructions.
 
 **SHA-256** `49442ccbd8c82eedf46c825f35dc5f4efdca79215a9ea0223a424e0dcbbc0d39`
+
+
+## December 3, 2026 source checkpoint
+
+[Current stable branch archive](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.8.zip) includes the latest tracked stable changes. [Playback hotfix source commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Previously recorded static ZIPs and their checksums are historical snapshots and have not been rebuilt. They are not the refreshed APK. The [published v0.1.8 APK](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) has its own separately recorded checksum on the [Download page](https://pippo-listening.vercel.app/download.html).

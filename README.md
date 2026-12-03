@@ -3,6 +3,7 @@
   <h1>Pippo — Open-Source Android Music Player</h1>
   <p>Music for your space. An open-source Android music player for local files and the sources you choose, maintained by Bhavishya Dalal.</p>
   <p>
+    <a href="https://pippo-listening.vercel.app">Official website</a> ·
     <a href="https://github.com/Bhavishyadalal/Pippo/releases">APK releases</a> ·
     <a href="docs/OPTIMIZED-APK.md">Build an APK</a> ·
     <a href="modules/README.md">Modules</a> ·
@@ -29,9 +30,21 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Published APKs** are listed in [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases).
+- **Stable APK:** [Pippo v0.1.8](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.8/Pippo-arm64-gms-release.apk) (40.89 MB; asset updated December 3, 2026).
+- **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
 - **0.1.8 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.8](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.8). The development branch displays `0.1.8-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.8)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
+
+### Installation and Play Protect
+
+Android may request a Google Play Protect scan when installing an unfamiliar APK from outside Google Play. The maintainer reported that the current release passed a Play Protect scan. This is not a guarantee of safety or a Google Play endorsement. Keep Play Protect enabled, review its results, obtain the APK from the official release, and do not bypass harmful-app warnings. Back up important data before upgrading; the application ID and signing certificate must match for an in-place update.
+
+## December 3 maintenance checkpoint
+
+- Android source: focused safeguards for premature track transitions and interrupted playback, including transition timing, incoming-player readiness and recovery. See the [hotfix commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Existing saved transition preferences remain supported; choose Off for non-overlapping playback.
+- Release: the owner refreshed the v0.1.8 APK on December 3. GitHub asset metadata was verified; the new binary was not independently compiled, inspected or playback-tested by the documentation author.
+- Website: V4.1 is deployed on Vercel with updated release information and live checksum handling.
+- Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
 
 ## What changed in 0.1.8
 
@@ -39,7 +52,7 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 - Refinements across Home, library, settings, player layouts, storage, import and synchronization.
 - Branch-aware version metadata for release and beta builds.
 
-See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and [V20.8 Credits changes](docs/Pippo_V20_8_Monument_Signature_Implementation.md). Source changes do not imply that every audit item is closed or that a release APK has been published.
+See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and [V20.8 Credits changes](docs/Pippo_V20_8_Monument_Signature_Implementation.md). Source changes do not imply that every audit item is closed or that runtime behavior has been independently verified. Published APK assets and source snapshots are distinct.
 
 ## Earlier 0.1.7 changes
 
