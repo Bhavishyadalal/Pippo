@@ -27,3 +27,31 @@ body{background:#000;font-weight:700}a,button{touch-action:manipulation}main:foc
 @media(max-width:760px){.nav nav{top:64px}.nav .github{display:none}.hero-grid{min-height:0}.quick-strip{grid-template-columns:repeat(2,1fr);gap:0;padding:12px 0}.quick-strip>div{padding:15px 10px}.quick-strip>div:nth-child(2){border-right:0}.quick-strip>div:nth-child(-n+2){border-bottom:1px solid var(--soft-border)}.quick-strip svg{width:22px;height:22px}.entry-grid{grid-template-columns:1fr;gap:12px}.entry-card{min-height:245px;padding:20px;border-radius:24px}.entry-copy{max-width:75%}.entry-copy h3{font-size:35px}.entry-copy p{font-size:13px;max-width:205px}.entry-phones{height:215px;bottom:-65px;width:48%}.entry-arrow{width:38px;height:38px}.entry-logo{width:39%;bottom:6px;right:9px}.page-mast{min-height:0;padding:24px 0 45px}.mast-content{margin-top:44px}.page-mast h1{font-size:clamp(49px,12.8vw,83px);margin:15px 0 18px}.mast-watermark{bottom:-22%;right:0}.page-first{padding-top:32px}.next-panel{flex-direction:column;align-items:start;padding:25px;border-radius:24px;gap:22px}.next-section{padding-block:35px 60px}.shot-grid{gap:9px}.shot-card{padding:7px;border-radius:17px}.shot-frame{border-radius:12px}.shot-label{gap:5px;padding:10px 0 4px}.shot-label b{font-size:14px}.shot-label small{font-size:9px}.shot-label>svg{width:13px}.studio-note{grid-template-columns:1fr;gap:26px}.studio-image{min-height:350px;border-radius:24px;padding:20px}.studio-image img{width:min(180px,60%)}.release-banner{padding:23px;gap:10px}.release-banner img{width:29%}.release-highlights,.principles,.support-grid{grid-template-columns:1fr;gap:9px}.release-highlights article{padding:22px}.release-highlights strong{font-size:52px;margin-bottom:12px}.signal-flow{gap:8px}.signal-flow article{padding:16px;border-radius:18px}.signal-flow article>svg{width:26px;height:26px;margin:13px 0}.signal-flow h3{font-size:23px}.signal-flow p{font-size:12px}.change-list article{grid-template-columns:26px 1fr;gap:12px;padding:21px 0}.attribution-note{padding:24px}.spec-panel{padding:10px 16px}.spec-panel>div:not(.checksum){font-size:12px;gap:12px}.footer-top{grid-template-columns:repeat(2,1fr);gap:24px 18px}.footer-brand{grid-column:1/-1}.footer-bottom{flex-wrap:wrap;justify-content:space-between}.footer-bottom>span{width:100%}}
 @media(max-width:360px){.nav .brand{font-size:25px}.nav .brand img{width:31px}.nav .pill.small{padding-inline:10px}.page-mast h1{font-size:47px}.entry-copy h3{font-size:30px}.entry-copy p{max-width:170px}.shot-label .index{display:none}}
 @media(prefers-reduced-motion:reduce){::view-transition-old(root),::view-transition-new(root){animation:none!important}.page-mast{animation:none!important}}
+
+/* V4.2 targeted reliability rules: retain approved V4 visual language. */
+@media(max-width:930px){
+  html:not(.nav-ready) .header{position:relative}
+  html:not(.nav-ready) .nav{height:auto;flex-wrap:wrap;padding-block:12px}
+  html:not(.nav-ready) .nav nav{position:static;display:flex;order:3;flex-basis:100%;padding:0;background:transparent}
+  html:not(.nav-ready) .menu{display:none}
+  .nav-ready .nav nav{max-height:calc(100vh - 76px);max-height:calc(100dvh - 76px);overflow-y:auto;overscroll-behavior:contain}
+}
+@media(max-width:760px){
+  .nav-ready .nav nav{max-height:calc(100vh - 64px);max-height:calc(100dvh - 64px)}
+  .gallery-controls .icon-button{width:44px;height:44px}
+  .gallery-caption{max-width:100px;bottom:29px}
+  .gallery-stage{padding-bottom:64px}
+  .page-mast h1,.entry-copy h3,.next-panel h2{overflow-wrap:break-word}
+}
+.gallery-status{position:absolute;z-index:4;top:12px;left:12px;right:12px;min-height:0!important;max-width:none!important;text-align:center;font-size:12px!important;background:#0b0b0de6;border-radius:12px;padding:8px;margin:0!important}
+.gallery-status:empty{display:none}
+.gallery-retry{position:absolute;z-index:5;top:54px;left:50%;transform:translateX(-50%);min-height:44px}
+.gallery-retry:hover{transform:translateX(-50%)}
+[hidden]{display:none!important}
+button:disabled{cursor:default;opacity:.58;transform:none!important}
+.js .reveal:focus-within,.js .reveal:focus{opacity:1;transform:none;transition:none}
+.motion-off *, .motion-off *::before,.motion-off *::after{transition:none!important;scroll-behavior:auto!important}
+html.motion-off::view-transition-old(root),html.motion-off::view-transition-new(root){animation:none!important}
+#refresh-release{margin-top:10px;min-height:44px}
+#lightbox-status:empty{display:none}
+@media(forced-colors:active){.silver{background:none;-webkit-text-fill-color:CanvasText;color:CanvasText}}

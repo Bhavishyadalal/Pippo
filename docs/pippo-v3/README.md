@@ -15,3 +15,8 @@ The stable v0.1.8 APK was replaced in GitHub Releases without a version or filen
 ### Production checkpoint
 
 V4.1 source commit `8978c6556093a268d20bde5bbbd550f38a1c9645` was deployed to the existing production project and reported READY, with `pippo-listening.vercel.app` assigned and no alias error. The December 3 APK metadata was read from GitHub. APK contents and browser/device rendering were not independently validated. Later README-only changes do not alter the site's HTML, JavaScript, screenshots or styles.
+
+
+## V4.2 maintenance
+
+The website features v0.1.8 consistently. Live checks refresh the asset of that exact tag; the latest-release link is separate. A failed check leaves only the official release link and disables checksum copying. For a future featured version, update all eight pages, release JS constants, compatibility facts, structured data and screenshot captions together. Keep the shared static header/footer and SVG definitions synchronized across pages. Preserve the approved screenshot bytes, upstream notices and existing static architecture. Vercel header rules are intended to discourage indexing historical documents; they are not access control. Review production routing before restricting public documentation. Google Fonts retain system fallbacks; local redistribution has not been added. CSS changes are targeted rather than a broad rewrite. Real browser/device tests remain necessary for final acceptance.
