@@ -121,11 +121,10 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            // the plain 5 s crossfade used to be the default and onboarding's pick, and it never mixed a thing: anyone left on it moves to crossmix once
+            // Retire the old automatic mode migration without changing any listener's saved choice.
             try {
                 if (dataStore.data.first()[CrossmixDefaultMovedKey] != true) {
                     dataStore.edit { prefs ->
-                        if (prefs[CrossmixModeKey] == CrossmixMode.AUTO_CROSSFADE.name) prefs[CrossmixModeKey] = CrossmixMode.CROSSMIX.name
                         prefs[CrossmixDefaultMovedKey] = true
                     }
                 }

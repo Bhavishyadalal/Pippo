@@ -410,6 +410,7 @@ class MusicService :
     private var crossmixMode = CrossmixMode.OFF
     private var crossmixSettings = CrossmixSettings.Default
     private var crossfadeTriggerJob: Job? = null
+    private var pendingAutomaticCrossfadeJob: Job? = null
 
     private val secondaryPlayerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -1662,6 +1663,11 @@ class MusicService :
                 crossfadeEnabled = config.enabled
                 crossfadeDuration = config.durationSeconds * 1000f
                 crossfadeGapless = config.disableForGaplessAlbums
+                if (::player.isInitialized) {
+                    cancelPendingAutomaticCrossfade()
+                    if (!isCrossfading) crossmixDirector.onSettingsChanged()
+                    scheduleCrossfade()
+                }
             }
 
         // how crossmix mixes; a change re-plans the mix coming up the new way
@@ -2370,6 +2376,12 @@ class MusicService :
         announceStreamFailure()
         clearStreamFailure()
         if (!wasPlaying || !allowAutoRecovery) return
+        // A recording that has already started must not be silently abandoned on a read error.
+        // Preserve the existing explicit retry preference; otherwise stay paused on the song.
+        if (target.contentPosition >= 1_000L && !dataStore.get(DontSkipOnFailureKey, false)) {
+            showBanner("Playback interrupted. Tap Play to retry this song, or Next to skip it.")
+            return
+        }
         fun canRecover(): Boolean = player === target && providerOccurrence == occurrence &&
             transport.pauseGeneration == pauseGeneration && !target.playWhenReady &&
             target.currentMediaItem?.mediaId?.let(::handoffFor) == null &&
@@ -3639,6 +3651,7 @@ class MusicService :
     ) {
         cancelTemporarySpeed()
         // The same ID can occupy two queue entries or loop back to the start.
+        cancelPendingAutomaticCrossfade()
         bufferingRecoveryJob?.cancel()
         bufferingRecoveryJob = null
         moduleEndRecoveryJob?.cancel()
@@ -3868,6 +3881,11 @@ class MusicService :
                 if (!isStillStalled()) return@launch
                 val offlineMode = com.bhavishyadalal.pippo.utils.OfflineMode.isOn
                 if (offlineMode || !connectivityObserver.isCurrentlyConnected()) {
+                    if (!offlineMode && !onDevice && target.contentPosition >= 1_000L) {
+                        target.stop()
+                        waitOnNetworkError()
+                        return@launch
+                    }
                     val next = nextOfflineIndex()
                     if (next != C.INDEX_UNSET) {
                         playOfflineSong(next)
@@ -3967,6 +3985,33 @@ class MusicService :
         }
     }
 
+    // Only a substantial shortfall against a known catalogue duration is suspicious.
+    // Small duration rounding and ordinary gapless transitions must remain unaffected.
+    private fun suspectedShortModuleEnd(item: MediaItem?, positionMs: Long): Boolean {
+        val media = item ?: return false
+        val stream = playingStreams[media.mediaId] ?: return false
+        if (stream.cacheKey?.startsWith(ModuleCacheKeyPrefix) != true || stream.isDash || stream.isHls) return false
+        if (resolvedSourceIds[media.mediaId] in setOf(PlayingFrom.Device, PlayingFrom.Downloads)) return false
+        val expected = media.metadata?.duration?.takeIf { it > 0 }?.times(1_000L) ?: return false
+        return positionMs >= 1_000L && expected - positionMs > maxOf(15_000L, expected / 8)
+    }
+
+    private fun pauseForShortModuleEnd(target: ExoPlayer, index: Int, positionMs: Long) {
+        if (index !in 0 until target.mediaItemCount) return
+        val mediaId = target.getMediaItemAt(index).mediaId
+        val cacheKey = playingStreams[mediaId]?.cacheKey
+        target.pause()
+        target.stop()
+        songUrlCache.remove(mediaId)
+        warmYouTube.remove(mediaId)
+        resolvedStreamSources.remove(mediaId)
+        discardFailedRendition(cacheKey)
+        // Resume from just before the interruption if the listener retries or switches source.
+        target.seekTo(index, (positionMs - 1_000L).coerceAtLeast(0L))
+        showBanner("This stream ended early. Tap Play to retry, or switch source.")
+        Timber.tag(TAG).w("Suspected premature module end for %s at %d ms", mediaId, positionMs)
+    }
+
     private fun advanceQueueAtEnd(target: Player): Boolean {
         if (!target.playWhenReady || transport.playIntent.value == false || sleepTimer.pauseWhenSongEnd ||
             castConnectionHandler?.isCasting?.value == true || handoffFor(target.currentMediaItem?.mediaId.orEmpty()) != null
@@ -3974,6 +4019,11 @@ class MusicService :
         val timeline = target.currentTimeline
         val index = target.currentMediaItemIndex
         if (index !in 0 until timeline.windowCount) return false
+        if (target is ExoPlayer && !isCrossfading && !crossmixDirector.isTransitioning &&
+            suspectedShortModuleEnd(target.currentMediaItem, target.contentPosition)) {
+            pauseForShortModuleEnd(target, index, target.contentPosition)
+            return true
+        }
         val next = timeline.getNextWindowIndex(index, target.repeatMode, target.shuffleModeEnabled)
         if (next == C.INDEX_UNSET) return false
         moduleEndWaiting = null
@@ -4055,6 +4105,8 @@ class MusicService :
                 closeAudioEffectSession()
             }
         }
+        if (events.containsAny(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_IS_PLAYING_CHANGED)) scheduleCrossfade()
         if (events.containsAny(EVENT_TIMELINE_CHANGED, EVENT_POSITION_DISCONTINUITY)) {
             currentMediaMetadata.value = player.currentMetadata
         }
@@ -4369,6 +4421,11 @@ class MusicService :
         // no internet and this song needs it: waiting stopped the queue for good, so go on to the next song that's on the phone
         val connected = connectivityObserver.isCurrentlyConnected()
         if (player.playWhenReady && !onPhone && !connected) {
+            if (player.contentPosition >= 1_000L) {
+                lastPlaybackError = error
+                waitOnNetworkError()
+                return
+            }
             val next = nextOfflineIndex()
             if (next != C.INDEX_UNSET) {
                 Timber.tag(TAG).i("No internet for ${player.currentMediaItem?.mediaId}, moving on to the next song on the phone")
@@ -5619,6 +5676,7 @@ class MusicService :
                 outputMonitorJob?.cancel()
                 bufferingRecoveryJob?.cancel()
                 moduleEndRecoveryJob?.cancel()
+                cancelPendingAutomaticCrossfade()
                 retryJob?.cancel()
                 widgetRenderJob?.cancel()
             }
@@ -5849,6 +5907,30 @@ class MusicService :
             crossmixDirector.onUserSeek()
             scheduleCrossfade()
         }
+        // A normal Media3 AUTO transition can happen without STATE_ENDED for the old item.
+        // Defer any correction until the transition callbacks have finished, and never undo a user skip.
+        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !isCrossfading &&
+            !crossmixDirector.isTransitioning && !sleepTimer.pauseWhenSongEnd &&
+            castConnectionHandler?.isCasting?.value != true && player.playWhenReady) {
+            val target = player
+            val oldIndex = oldPosition.mediaItemIndex
+            val newIndex = newPosition.mediaItemIndex
+            val oldItem = oldPosition.mediaItem
+            val nextItem = newPosition.mediaItem
+            val endedAt = oldPosition.contentPositionMs
+            val occurrence = providerOccurrence
+            val pauseGeneration = transport.pauseGeneration
+            if (oldIndex != newIndex && suspectedShortModuleEnd(oldItem, endedAt)) {
+                Handler(Looper.getMainLooper()).post {
+                    if (!destroying && player === target && target.playWhenReady &&
+                        providerOccurrence in occurrence..(occurrence + 1) && transport.pauseGeneration == pauseGeneration &&
+                        target.currentMediaItemIndex == newIndex && target.currentMediaItem == nextItem &&
+                        oldIndex in 0 until target.mediaItemCount && target.getMediaItemAt(oldIndex) == oldItem) {
+                        pauseForShortModuleEnd(target, oldIndex, endedAt)
+                    }
+                }
+            }
+        }
         // this comes before the song change itself, the last moment the old song's real end spot is known
         val sameSong = reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
             oldPosition.mediaItemIndex == newPosition.mediaItemIndex
@@ -5857,26 +5939,35 @@ class MusicService :
 
     private fun scheduleCrossfade() {
         // crossmix plans its own hand-overs, but not mid-blend: standing down then wiped the new song's effect, so it's asked again once the blend is over
-        if (!isCrossfading) crossmixDirector.schedule()
+        if (!isCrossfading && pendingAutomaticCrossfadeJob?.isActive != true) crossmixDirector.schedule()
         crossfadeTriggerJob?.cancel()
         crossfadeTriggerJob = null
-        if (usesSingleExternalOutput || crossmixMode == CrossmixMode.CROSSMIX) return
-        if (!crossfadeEnabled || player.duration == C.TIME_UNSET || player.duration <= crossfadeDuration) return
-        if (crossfadeGapless && isNextItemGapless()) return
-        // repeat one goes straight round on the same player; crossfaded into itself, the second time round played silent
-        if (player.repeatMode == REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
-
-        val duration = player.duration
-        val triggerTime = duration - crossfadeDuration.toLong()
-        val delayMs = triggerTime - player.currentPosition
-        if (delayMs <= 0) return
-
-        val targetMediaId = player.currentMediaItem?.mediaId
-
+        if (usesSingleExternalOutput || crossmixMode == CrossmixMode.CROSSMIX || isCrossfading ||
+            pendingAutomaticCrossfadeJob?.isActive == true || !crossfadeEnabled) return
+        val target = player
+        val occurrence = providerOccurrence
+        val pauseGeneration = transport.pauseGeneration
+        if (!target.isPlaying || target.duration == C.TIME_UNSET || target.duration <= crossfadeDuration ||
+            target.repeatMode == REPEAT_MODE_ONE || !target.hasNextMediaItem() ||
+            (crossfadeGapless && isNextItemGapless())) return
+        // Recompute against the live media clock: wall time alone is not playback progress.
         crossfadeTriggerJob = scope.launch {
-            delay(delayMs)
-            if (isActive && player.isPlaying && player.currentMediaItem?.mediaId == targetMediaId && !sleepTimer.pauseWhenSongEnd) {
-                startCrossfade()
+            while (isActive && player === target && providerOccurrence == occurrence &&
+                transport.pauseGeneration == pauseGeneration && crossfadeEnabled &&
+                crossmixMode != CrossmixMode.CROSSMIX && !usesSingleExternalOutput &&
+                target.playWhenReady && target.repeatMode != REPEAT_MODE_ONE && target.hasNextMediaItem() &&
+                !sleepTimer.pauseWhenSongEnd && castConnectionHandler?.isCasting?.value != true) {
+                val duration = target.duration
+                if (duration == C.TIME_UNSET || duration <= crossfadeDuration ||
+                    (crossfadeGapless && isNextItemGapless())) return@launch
+                val remaining = duration - target.contentPosition
+                if (remaining <= 250L) return@launch
+                if (target.isPlaying && remaining <= crossfadeDuration.toLong()) {
+                    startCrossfade()
+                    return@launch
+                }
+                val speed = target.playbackParameters.speed.coerceAtLeast(0.25f)
+                delay(if (!target.isPlaying) 200L else ((remaining - crossfadeDuration) / speed).toLong().coerceIn(50L, 1_000L))
             }
         }
     }
@@ -5891,7 +5982,11 @@ class MusicService :
 
     /** the plain fixed-length crossfade (Auto and Manual): two equal-power volume ramps */
     private fun startCrossfade() {
-        if (usesSingleExternalOutput || isCrossfading || crossmixDirector.isTransitioning) return
+        if (usesSingleExternalOutput || isCrossfading || crossmixDirector.isTransitioning ||
+            pendingAutomaticCrossfadeJob?.isActive == true || !crossfadeEnabled || !player.isPlaying ||
+            player.duration <= 0 || player.duration - player.contentPosition > crossfadeDuration ||
+            player.repeatMode == REPEAT_MODE_ONE || sleepTimer.pauseWhenSongEnd ||
+            suspectedShortModuleEnd(player.currentMediaItem, player.duration)) return
         val targetIndex = player.nextMediaItemIndex
         if (targetIndex == C.INDEX_UNSET) return
         crossfadeTo(targetIndex, crossfadeDuration.toLong())
@@ -6211,10 +6306,30 @@ class MusicService :
         }
     }
 
+    private fun discardSecondaryDeck(deck: ExoPlayer) {
+        if (secondaryPlayer !== deck) return
+        secondaryPlayer = null
+        deck.removeListener(secondaryPlayerListener)
+        CrossmixHost().discard(deck)
+    }
+
+    private fun cancelPendingAutomaticCrossfade() {
+        if (pendingAutomaticCrossfadeJob == null) return
+        pendingAutomaticCrossfadeJob?.cancel()
+        pendingAutomaticCrossfadeJob = null
+        secondaryPlayer?.let(::discardSecondaryDeck)
+    }
+
     // starts a second player on whatever [load] gives it and crosses the two over in durationMs
     private fun crossfadeInto(durationMs: Long, skipCurve: Boolean, load: (ExoPlayer) -> Unit) {
+        cancelPendingAutomaticCrossfade()
+        if (isCrossfading || secondaryPlayer != null) return
         // a skip calls off what crossmix had lined up for the old song, its tempo ramp included, before the new one copies the speed
         if (skipCurve) crossmixDirector.onItemChanged()
+        val outgoing = player
+        val occurrence = providerOccurrence
+        val pauseGeneration = transport.pauseGeneration
+        val queuedItems = if (skipCurve) emptyList() else (0 until outgoing.mediaItemCount).map { outgoing.getMediaItemAt(it) }
         val savedRepeatMode = player.repeatMode
         val savedShuffleEnabled = player.shuffleModeEnabled
 
@@ -6229,10 +6344,52 @@ class MusicService :
         secPlayer.shuffleModeEnabled = savedShuffleEnabled
         // armed before it decodes a thing, so the new song's very first note already comes in through the effect
         val incomingFx = if (skipCurve) armBlend(secPlayer, CrossmixRole.Incoming, durationMs) else null
+        if (skipCurve) {
+            secPlayer.prepare()
+            if (secondaryPlayer !== secPlayer) return
+            secPlayer.playWhenReady = true
+            performCrossfadeSwap(durationMs, true, incomingFx)
+            return
+        }
+        // A natural transition is optional. Keep the old deck authoritative until the new one
+        // actually starts, and abandon a late/failed preparation rather than truncating the song.
+        val nextIndex = outgoing.nextMediaItemIndex
+        fun currentPlan() = !destroying && secondaryPlayer === secPlayer && player === outgoing &&
+            providerOccurrence == occurrence && transport.pauseGeneration == pauseGeneration &&
+            outgoing.isPlaying && crossfadeEnabled && crossmixMode != CrossmixMode.CROSSMIX &&
+            !usesSingleExternalOutput && !sleepTimer.pauseWhenSongEnd &&
+            castConnectionHandler?.isCasting?.value != true && outgoing.repeatMode != REPEAT_MODE_ONE &&
+            outgoing.nextMediaItemIndex == nextIndex && outgoing.duration > 0L &&
+            outgoing.duration - outgoing.contentPosition in 251L..crossfadeDuration.toLong()
+        secPlayer.playWhenReady = false
         secPlayer.prepare()
-        secPlayer.playWhenReady = true
-
-        performCrossfadeSwap(durationMs, skipCurve, incomingFx)
+        if (secondaryPlayer !== secPlayer) return
+        pendingAutomaticCrossfadeJob = scope.launch {
+            try {
+                val ready = withTimeoutOrNull(CrossfadeStartWaitMs) {
+                    while (currentPlan() && secPlayer.playbackState != Player.STATE_READY && secPlayer.playerError == null) delay(40)
+                    if (!currentPlan() || secPlayer.playbackState != Player.STATE_READY || secPlayer.playerError != null) return@withTimeoutOrNull false
+                    secPlayer.playWhenReady = true
+                    while (currentPlan() && !secPlayer.isPlaying && secPlayer.playerError == null) delay(20)
+                    currentPlan() && secPlayer.isPlaying && secPlayer.playerError == null
+                } == true
+                if (!ready || !currentPlan() || secPlayer.currentMediaItemIndex != nextIndex ||
+                    StreamFacts.selectedAudio(secPlayer.currentTracks) == null ||
+                    !secPlayer.currentTracks.isTypeSupported(C.TRACK_TYPE_AUDIO, true) ||
+                    suspectedShortModuleEnd(outgoing.currentMediaItem, outgoing.duration) ||
+                    queuedItems.size != outgoing.mediaItemCount || queuedItems.indices.any { queuedItems[it] != outgoing.getMediaItemAt(it) }) return@launch
+                val remaining = outgoing.duration - outgoing.contentPosition
+                val actualFadeMs = (remaining / outgoing.playbackParameters.speed.coerceAtLeast(0.25f)).toLong()
+                    .coerceIn(1L, durationMs)
+                pendingAutomaticCrossfadeJob = null
+                performCrossfadeSwap(actualFadeMs, false, null)
+            } finally {
+                if (secondaryPlayer === secPlayer) {
+                    pendingAutomaticCrossfadeJob = null
+                    discardSecondaryDeck(secPlayer)
+                }
+            }
+        }
     }
 
     /**
@@ -6308,6 +6465,15 @@ class MusicService :
             timber.log.Timber.e(e, "Failed to swap player in MediaSession")
         }
 
+        if (!skipCurve) {
+            currentMediaMetadata.value = nextPlayer.currentMetadata
+            promotingCrossmix = true
+            try {
+                onMediaItemTransition(nextPlayer.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+            } finally {
+                promotingCrossmix = false
+            }
+        }
         crossfadeJob = scope.launch {
             // however it ends (finished, the new song never started, or called off) the old player goes and the flag comes down:
             // left up, Crossmix said "a plain crossfade is running" with nothing fading and never mixed again
@@ -7168,6 +7334,7 @@ class MusicService :
             player.repeatMode == REPEAT_MODE_ONE -> "Repeat one plays the song straight round"
             castConnectionHandler?.isCasting?.value == true -> "Casting: Crossmix waits until you're back"
             sleepTimer.pauseWhenSongEnd -> "The sleep timer stops after this song"
+            suspectedShortModuleEnd(player.currentMediaItem, player.duration) -> "The stream duration needs checking"
             else -> null
         }
 

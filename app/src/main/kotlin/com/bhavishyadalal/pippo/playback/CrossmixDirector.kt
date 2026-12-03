@@ -312,7 +312,7 @@ class CrossmixDirector(
                 report("Bringing this song up to the next one's tempo…")
                 if (!rampOutgoing(outgoing, item, plan, base, firstMoveMs - ArmLeadMs)) return
             }
-            prepareAndStart(outgoing, item, nextIndex, plan, base, firstMoveMs)
+            prepareAndStart(outgoing, item, next, nextIndex, durationMs, plan, base, firstMoveMs)
         } finally {
             // called off at any point before the mix took this song over: it plays on at the listener's own speed
             if (running?.outgoing !== outgoing) restoreSpeed()
@@ -352,12 +352,17 @@ class CrossmixDirector(
     private suspend fun prepareAndStart(
         outgoing: ExoPlayer,
         item: MediaItem,
+        expectedNext: MediaItem,
         nextIndex: Int,
+        expectedDurationMs: Long,
         plan: CrossmixPlan,
         base: PlaybackParameters,
         firstMoveMs: Double,
     ) {
-        if (!waitForOutgoing(outgoing, item, firstMoveMs - ArmLeadMs)) return
+        fun validPlan() = stillCurrent(outgoing, item) && outgoing.duration == expectedDurationMs &&
+            host.nextIndex() == nextIndex && nextIndex in 0 until outgoing.mediaItemCount &&
+            outgoing.getMediaItemAt(nextIndex) == expectedNext && host.crossmixBlocker() == null
+        if (!waitForOutgoing(outgoing, item, firstMoveMs - ArmLeadMs) || !validPlan()) return
         host.crossmixBlocker()?.let { report(it); return }
         if (outgoing.currentPosition > firstMoveMs - MinArmLeadMs) {
             report("Too close to the end to mix this one")
@@ -430,12 +435,22 @@ class CrossmixDirector(
         // start the next player early by its start latency and by the delay it begins with, both counted on this song's clock
         val playAt = plan.outMediaAt(plan.inStartBeat) - initialDelayMs * plan.outSpeed / plan.inSpeed -
             startLatencyMs * base.speed * plan.outSpeed
-        if (!waitForOutgoing(outgoing, item, playAt, precise = true)) {
+        if (!waitForOutgoing(outgoing, item, playAt, precise = true) || !validPlan() ||
+            !outgoing.isPlaying || incoming.playbackState != Player.STATE_READY || incoming.playerError != null) {
             // the song changed in the last moment: put everything back
             outProcessor.clear()
             return giveUp(incoming)
         }
 
+        // Do not abandon the outgoing deck if the prepared incoming deck cannot start.
+        incoming.play()
+        val startDeadline = android.os.SystemClock.elapsedRealtime() + 750L
+        while (!incoming.isPlaying && incoming.playerError == null && validPlan() && outgoing.isPlaying &&
+            android.os.SystemClock.elapsedRealtime() < startDeadline) delay(20)
+        if (!incoming.isPlaying || incoming.playerError != null || !validPlan() || !outgoing.isPlaying) {
+            outProcessor.clear()
+            return giveUp(incoming)
+        }
         armed = null
         val session = Running(plan, outgoing, incoming, outProcessor, inProcessor, base)
         running = session
@@ -445,7 +460,6 @@ class CrossmixDirector(
         planningKey = null
 
         host.promote(incoming, outgoing)
-        incoming.play()
         host.onMixingChanged(true)
         report("Mixing · ${plan.style.label}")
         session.lastSetSpeed = incoming.playbackParameters.speed

@@ -105,8 +105,8 @@ fun CrossmixSettingsScreen(navController: NavController) {
                 title = stringResource(R.string.transition_off),
                 subtitle = stringResource(R.string.transition_off_desc),
                 checked = selectedMode == CrossmixMode.OFF,
-                // turning "off" off brings back the everyday mix
-                onCheckedChange = { selectMode(if (it) CrossmixMode.OFF else DefaultTransitionMode) },
+                // Turning Off off explicitly selects a predictable five-second transition.
+                onCheckedChange = { selectMode(if (it) CrossmixMode.OFF else CrossmixMode.AUTO_CROSSFADE) },
             )
         }
         Spacer(Modifier.height(10.dp))
