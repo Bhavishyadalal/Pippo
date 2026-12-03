@@ -7,3 +7,7 @@ Use branch website-v3, publishing directory /docs, with GitHub Pages or Vercel (
 
 ## Verification
 Source-level structure, navigation targets, asset references and Git diff verified; browser/device and hosting verification not performed unless separately reported. Original Android app branches, tags and releases are not modified.
+
+### December 3, 2026 release refresh
+
+The stable v0.1.8 APK was replaced in GitHub Releases without a version or filename change. The recorded checksum and asset date are refreshed. Download now updates the version, size, timestamp and digest together from GitHub; an absent live digest disables copying instead of showing a stale checksum. The release page distinguishes source-level playback changes from independently verified APK contents.

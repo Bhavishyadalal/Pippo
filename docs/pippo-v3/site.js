@@ -17,6 +17,28 @@ tabs.forEach((b,i)=>b.addEventListener('click',()=>select(i)));editions.forEach(
 }
 if($('#wave')){const motion=$('#motion-toggle'),wave=$('#wave');let paused=reduced.matches;function setMotion(){wave.classList.toggle('paused',paused);motion.setAttribute('aria-pressed',String(paused));motion.setAttribute('aria-label',paused?'Play visualizer':'Pause visualizer');motion.querySelector('use').setAttribute('href',paused?'#i-play':'#i-pause')}motion.addEventListener('click',()=>{paused=!paused;setMotion()});setMotion();const modes={flac:['FLAC','Lossless source'],dac:['USB DAC','External output'],eq:['Audio Lab','Sound shaping']};$$('[data-signal]').forEach(b=>b.addEventListener('click',()=>{const key=b.dataset.signal;$('#signal-label').textContent=modes[key][0];$('#signal-detail').textContent=modes[key][1];$$('[data-signal]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));wave.querySelectorAll('i').forEach((bar,i)=>bar.style.setProperty('--h',(15+Math.round(Math.abs(Math.sin(i*(key==='eq'?.19:key==='dac'?.46:.32))*Math.cos(i*.091))*76))+'%'))}));
 }
-if($('#apk')){const repo='Bhavishyadalal/Pippo';const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);fetch('https://api.github.com/repos/'+repo+'/releases/latest',{signal:controller.signal,headers:{Accept:'application/vnd.github+json'}}).then(r=>{if(!r.ok)throw Error('unavailable');return r.json()}).then(data=>{if(data.draft||data.prerelease||!/^v?\d+\.\d+\.\d+$/.test(data.tag_name))return;const apk=data.assets?.find(a=>/^Pippo-arm64-gms-release\.apk$/i.test(a.name));if(!apk||!Number.isFinite(apk.size)||!apk.browser_download_url.startsWith('https://github.com/'+repo+'/releases/download/'))return;$('#version').textContent=data.tag_name;$('#release-meta').textContent='ARM64 GMS · '+(apk.size/1000000).toFixed(2)+' MB';$('#apk').href=apk.browser_download_url;if(typeof data.html_url==='string'&&data.html_url.startsWith('https://github.com/'+repo+'/releases/tag/'))$('#release-link').href=data.html_url;$('#release-status').textContent='Live release data from GitHub.'}).catch(()=>{$('#release-status').textContent='GitHub live lookup unavailable. Showing recorded v0.1.8 release.'}).finally(()=>clearTimeout(timeout));
+if($('#apk')){
+  const repo='Bhavishyadalal/Pippo';
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
+  const set=(id,value)=>{const el=$(id);if(el)el.textContent=value};
+  fetch('https://api.github.com/repos/'+repo+'/releases/latest',{signal:controller.signal,cache:'no-store',headers:{Accept:'application/vnd.github+json'}})
+    .then(r=>{if(!r.ok)throw Error('unavailable');return r.json()})
+    .then(data=>{
+      if(data.draft||data.prerelease||!/^v?\d+\.\d+\.\d+$/.test(data.tag_name))throw Error('invalid release');
+      const apk=data.assets?.find(a=>/^Pippo-arm64-gms-release\.apk$/i.test(a.name));
+      if(!apk||!Number.isFinite(apk.size)||apk.size<=0||typeof apk.browser_download_url!=='string'||!apk.browser_download_url.startsWith('https://github.com/'+repo+'/releases/download/'))throw Error('missing asset');
+      const size=(apk.size/1000000).toFixed(2)+' MB';
+      const digest=typeof apk.digest==='string'&&/^sha256:[a-f0-9]{64}$/i.test(apk.digest)?apk.digest.slice(7).toLowerCase():null;
+      const updated=new Date(apk.updated_at);
+      const date=Number.isFinite(updated.getTime())?new Intl.DateTimeFormat('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'}).format(updated):'Not reported';
+      set('#version',data.tag_name);set('#release-meta','ARM64 GMS · '+size);set('#spec-release',data.tag_name);set('#spec-size',size);
+      set('#asset-updated','APK updated '+date);set('#spec-updated',date);
+      set('#checksum-label',data.tag_name+' APK SHA-256');set('#checksum',digest||'Not supplied by GitHub');
+      const copy=$('#copy-checksum');if(copy)copy.disabled=!digest;
+      set('#copy-status','');
+      $('#apk').href=apk.browser_download_url;
+      if(typeof data.html_url==='string'&&data.html_url.startsWith('https://github.com/'+repo+'/releases/tag/'))$('#release-link').href=data.html_url;
+      set('#release-status','Live release data from GitHub.');
+    }).catch(()=>{set('#release-status','GitHub live lookup unavailable. Showing recorded December 3, 2026 release metadata; confirm the checksum on GitHub before installing.')}).finally(()=>clearTimeout(timeout));
 }
 })();
