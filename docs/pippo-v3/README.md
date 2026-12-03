@@ -11,3 +11,7 @@ Source-level structure, navigation targets, asset references and Git diff verifi
 ### December 3, 2026 release refresh
 
 The stable v0.1.8 APK was replaced in GitHub Releases without a version or filename change. The recorded checksum and asset date are refreshed. Download now updates the version, size, timestamp and digest together from GitHub; an absent live digest disables copying instead of showing a stale checksum. The release page distinguishes source-level playback changes from independently verified APK contents.
+
+### Production checkpoint
+
+V4.1 source commit `8978c6556093a268d20bde5bbbd550f38a1c9645` was deployed to the existing production project and reported READY, with `pippo-listening.vercel.app` assigned and no alias error. The December 3 APK metadata was read from GitHub. APK contents and browser/device rendering were not independently validated. Later README-only changes do not alter the site's HTML, JavaScript, screenshots or styles.
