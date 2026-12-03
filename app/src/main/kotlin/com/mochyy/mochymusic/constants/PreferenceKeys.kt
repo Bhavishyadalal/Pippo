@@ -278,10 +278,10 @@ enum class CrossmixMode {
     CROSSMIX,
 }
 
-// crossmix unless someone picked otherwise: the old default was a plain 5 s crossfade that never mixed anything
-val DefaultTransitionMode = CrossmixMode.CROSSMIX
+// Preserve full recordings unless a listener explicitly chooses a transition.
+val DefaultTransitionMode = CrossmixMode.OFF
 
-// the transition that really plays: the saved pick, then the old crossfade switch for those who set it before modes existed, then crossmix
+// Honor the saved pick, then a legacy enabled crossfade switch, otherwise play through.
 fun transitionModeOf(prefs: Preferences): CrossmixMode =
     prefs[CrossmixModeKey]?.let { saved -> runCatching { CrossmixMode.valueOf(saved) }.getOrNull() }
         ?: if (prefs[CrossfadeEnabledKey] == true) CrossmixMode.MANUAL_CROSSFADE else DefaultTransitionMode
