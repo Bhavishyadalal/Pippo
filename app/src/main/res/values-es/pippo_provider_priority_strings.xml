@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_strict_provider_priority">Prioridad estricta de proveedores</string>
+    <string name="pippo_strict_provider_off">Reproducción rápida · alternativas inteligentes</string>
+    <string name="pippo_strict_provider_on">Prioridad estricta · alternativas ordenadas</string>
+    <string name="pippo_strict_provider_detail">Desactivado: prioriza el orden y la calidad con esperas cortas. Activado: respeta el orden; si hay otra fuente lista, la búsqueda pendiente de mayor prioridad dispone de 4,5 segundos desde el inicio. Sin fuentes listas, la búsqueda puede durar hasta 12 segundos. Abrir y almacenar audio en búfer puede tardar más. Solo para reproducción automática, no descargas ni selección manual.</string>
+</resources>
