@@ -4,22 +4,22 @@
 
 ## Latest Android source — Pippo 0.1.9
 
-[Main source](https://github.com/Bhavishyadalal/Pippo/tree/main) · [Stable source](https://github.com/Bhavishyadalal/Pippo/commit/c857732de87af5434fb0a32a0ef6f70c552cb564) · [Beta source](https://github.com/Bhavishyadalal/Pippo/commit/02776788d355d87e6f8eab4edb1097183c806789)
+[Main source](https://github.com/Bhavishyadalal/Pippo/tree/main) · [Stable source](https://github.com/Bhavishyadalal/Pippo/commit/17e894e5741fcd5521c997cf0d7baa44df6c789a) · [Beta source](https://github.com/Bhavishyadalal/Pippo/commit/0bc55854909d66e746ec300a7c997272e85727dc)
 
-The 0.1.9 source includes Home maintenance, the restored in-app updater and strict streaming provider priority. The current published APK and custom source ZIP remain 0.1.8. No new APK, tests or workflows were run for this promotion.
+The 0.1.9 source includes Home maintenance, the restored in-app updater and strict streaming provider priority. The owner has published the stable v0.1.9 APK. The custom source ZIP remains a historical v0.1.8 archive; use the stable source branch or GitHub's generated tag archive for v0.1.9.
 
-## Current published release — Pippo 0.1.8
+## Current published release — Pippo 0.1.9
 
 | Topic | Reference |
 | --- | --- |
-| Published APK and checksum | [Official download page](https://pippo-listening.vercel.app/download.html) · [GitHub release](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) |
-| Playback reliability hotfix | [December 3 source change](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52) |
-| App changes | [V24.2 implementation](Pippo_V24_2_Implementation.md) · [Release candidate gates](Pippo_V24_Release_Candidate_Gates.md) |
+| Published APK and checksum | [Official download page](https://pippo-listening.vercel.app/download.html) · [GitHub release](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) |
+| Latest Android maintenance | [Stable source checkpoint](https://github.com/Bhavishyadalal/Pippo/commit/17e894e5741fcd5521c997cf0d7baa44df6c789a) |
+| App changes | [v0.1.9 release notes](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) |
 | Module maintenance and architecture | [Module guide](../modules/README.md) |
-| Website V4.1 | [Live website](https://pippo-listening.vercel.app) · [Website source branch](https://github.com/Bhavishyadalal/Pippo/tree/website-v3) |
+| Website | [Live website](https://pippo-listening.vercel.app) · [Website source branch](https://github.com/Bhavishyadalal/Pippo/tree/website-v3) |
 | Build, signing and archives | [APK guide](OPTIMIZED-APK.md) · [Source archive index](../source%20code/README.md) |
 
-The owner updated the published v0.1.8 APK on December 3, 2026. Source commits, release assets, archive snapshots and deployment records are separate evidence. No fresh app build, tests or hardware validation were performed during the documentation update.
+The owner published the v0.1.9 ARM64 GMS APK on December 4, 2026 (40,979,239 bytes; GitHub-reported SHA-256 `7876bb08e7e17f28d881cd93aa986de2e2dc02b6cc368c493279e0a1f5269487`). Source commits, release assets, archive snapshots and deployment records are separate evidence. No fresh app build, tests or hardware validation were performed during the documentation update.
 
 ## Historical reference — Pippo 0.1.4
 

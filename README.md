@@ -30,29 +30,31 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Stable APK:** [Pippo v0.1.8](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.8/Pippo-arm64-gms-release.apk) (40.89 MB; asset updated December 3, 2026).
+- **Stable APK:** [Pippo v0.1.9](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.9/Pippo-arm64-gms-release.apk) (40.98 MB; published December 4, 2026).
 - **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
-- **Latest source: 0.1.9** on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.9](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The [development branch](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9) displays `0.1.9-beta`. The published APK remains v0.1.8 until a new release is uploaded.
+- **Latest source: 0.1.9** on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.9](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The [development branch](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9) displays `0.1.9-beta`. The published stable APK is v0.1.9.
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
 ### Installation and Play Protect
 
-Android may request a Google Play Protect scan when installing an unfamiliar APK from outside Google Play. The maintainer reported that the current release passed a Play Protect scan. This is not a guarantee of safety or a Google Play endorsement. Keep Play Protect enabled, review its results, obtain the APK from the official release, and do not bypass harmful-app warnings. Back up important data before upgrading; the application ID and signing certificate must match for an in-place update.
+Android may request a Google Play Protect scan when installing an unfamiliar APK from outside Google Play. The maintainer previously reported that an earlier release passed a Play Protect scan; this does not verify v0.1.9. This is not a guarantee of safety or a Google Play endorsement. Keep Play Protect enabled, review its results, obtain the APK from the official release, and do not bypass harmful-app warnings. Back up important data before upgrading; the application ID and signing certificate must match for an in-place update.
 
-## December 3 maintenance checkpoint
+## December 3 maintenance checkpoint (historical)
 
 - Android source: focused safeguards for premature track transitions and interrupted playback, including transition timing, incoming-player readiness and recovery. See the [hotfix commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Existing saved transition preferences remain supported; choose Off for non-overlapping playback.
 - Release: the owner refreshed the v0.1.8 APK on December 3. GitHub asset metadata was verified; the new binary was not independently compiled, inspected or playback-tested by the documentation author.
 - Website: V4.1 is deployed on Vercel with updated release information and live checksum handling.
 - Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
 
-## What changed in 0.1.9 (source)
+## What changed in 0.1.9
 
 - Home badge framing, startup branding, Home loading and recommendation carousel maintenance.
 - Restored GitHub release discovery, launch-time checks, About app update indicator, update panels and access to Credits; APK integrity, package identity, version and signing checks before installation.
 - Priority-first streaming resolution: concurrent module lookups with ordered selection, bounded timeouts, priority-aware read-ahead and shorter per-provider failure exclusions.
 
-[Stable source checkpoint](https://github.com/Bhavishyadalal/Pippo/commit/c857732de87af5434fb0a32a0ef6f70c552cb564). These are source changes, not a published 0.1.9 APK. Compilation, hardware playback and updater installation have not been independently validated for this revision. Use only authorized music sources.
+- Improved update-file cleanup, installer handoff protection, account-aware Home refreshes, and stale request cancellation.
+
+[Official release notes](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) · [Stable source checkpoint](https://github.com/Bhavishyadalal/Pippo/commit/17e894e5741fcd5521c997cf0d7baa44df6c789a). The owner built and published the APK; release metadata was verified from GitHub. Hardware playback, updater installation and binary contents were not independently validated during this documentation update. Use only authorized music sources.
 
 ## What changed in 0.1.8
 
