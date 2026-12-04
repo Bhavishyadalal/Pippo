@@ -186,6 +186,10 @@ class DynamicResolvingMediaSource(
         }
     }
 
+    // Same-item replacement is intentionally a fresh resolution after a priority
+    // change; an existing child must not silently keep its previous provider.
+    override fun canUpdateMediaItem(mediaItem: MediaItem): Boolean = false
+
     override fun getMediaItem(): MediaItem = originalMediaItem
 
     override fun maybeThrowSourceInfoRefreshError() {

@@ -46,6 +46,15 @@ internal class SharedLookups<K, V>(
         return await(key, entry)
     }
 
+    /** Retire speculative work before promoting a foreground request.
+     * A non-cooperative producer keeps its permit until it actually exits. */
+    fun cancelPending(key: K) {
+        val work = synchronized(lock) {
+            pending[key]?.also { it.retiring = true }?.work
+        }
+        work?.cancel()
+    }
+
     private suspend fun await(key: K, entry: Entry<V>): V {
         try {
             entry.work.start()

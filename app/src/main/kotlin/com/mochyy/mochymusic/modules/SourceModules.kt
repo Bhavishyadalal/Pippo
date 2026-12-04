@@ -345,9 +345,14 @@ class SourceModules @Inject constructor(
                 rejected.entries.filter { it.key < index }.minByOrNull { it.key }?.let {
                     onUndecodable(candidates[it.key].id, it.value)
                 }
-                if (!speculative) android.util.Log.d(Tag, "Playback " +
-                    (if (strictPriority) "strict" else "fast") + ": " + candidates[index].id +
-                    " rank=" + (index + 1) + " lookupMs=" + (SystemClock.elapsedRealtime() - started))
+                if (!speculative) {
+                    val elapsed = SystemClock.elapsedRealtime() - started
+                    val detail = (if (strictPriority) "Strict" else "Fast") +
+                        " · " + candidates[index].id + " · rank " + (index + 1) + " · " + elapsed + " ms"
+                    android.util.Log.d(Tag, "Playback resolution: " + detail)
+                    com.mochyy.mochymusic.utils.PlaybackLogManager.log(
+                        com.mochyy.mochymusic.utils.PlaybackLogLevel.DEBUG, "Provider lookup completed", detail)
+                }
                 return checkNotNull(ready[index])
             }
             fun rankOf(route: Route): Int? = (route as? Route.Module)?.let { streamRank(it.stream) }
@@ -498,8 +503,11 @@ class SourceModules @Inject constructor(
                 withTimeoutOrNull(SpeculativeJoinMs) { sharedLookups.awaitPending(key.copy(speculative = true)) }
                 else null
             if (prepared is ResolveResult.Found) prepared
-            else sharedLookups.get(key) {
-                resolveBounded(module, track, snapshot, speculative, priorityHead, download)
+            else {
+                if (reuseSpeculative) sharedLookups.cancelPending(key.copy(speculative = true))
+                sharedLookups.get(key) {
+                    resolveBounded(module, track, snapshot, speculative, priorityHead, download)
+                }
             }
         } else resolveBounded(module, track, picks, speculative, priorityHead, download)
         result to streamQuality(module, picks)
