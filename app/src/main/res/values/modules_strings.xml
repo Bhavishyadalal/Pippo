@@ -119,6 +119,7 @@
     <string name="web_mix_atmos_detail">The Dolby Atmos mix when the service has one. It isn\'t lossless, and a phone that can\'t decode it gets stereo.</string>
     <string name="quality_provider_footnote">Tap YouTube Music to turn it on or off, or a module to open its page. Drag a handle to change the order: each song plays from the first one that\'s on and has it. Modules you\'ve switched off aren\'t listed here.</string>
     <string name="quality_provider_automatic_footnote">This order is shared with Settings → Modules. Pippo gives higher providers first chance and can switch to a ready stream when a provider is slow or returns a lower quality. Data Saver can lower streaming quality.</string>
+    <string name="pippo_priority_order_footnote">This order is shared with Settings → Modules. Pippo uses the first enabled provider with a playable match within its lookup window. Faster or higher-quality results from lower providers cannot jump the order. Data Saver can lower streaming quality; local files, downloads and manual choices retain their own routes.</string>
     <string name="quality_download_footnote">How songs downloaded from YouTube are saved, from now on. Downloads already made stay as they are.</string>
     <string name="quality_streaming_order">Streaming order</string>
     <string name="quality_reorder_hint">Hold and drag a handle to reorder providers.</string>
