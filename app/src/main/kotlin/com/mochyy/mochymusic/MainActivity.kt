@@ -182,7 +182,7 @@ import com.mochyy.mochymusic.ui.component.scrollPlayerFraction
 import com.mochyy.mochymusic.ui.component.applyNavigationMotion
 import com.mochyy.mochymusic.constants.StopMusicOnTaskClearKey
 
-import com.mochyy.mochymusic.core.updater.getAutoUpdateCheckSetting
+import com.mochyy.mochymusic.ui.screens.update.showAboutSheet
 import com.mochyy.mochymusic.core.updater.isNewerVersion
 import com.mochyy.mochymusic.core.updater.saveUpdateAvailableState
 import com.mochyy.mochymusic.core.updater.getUpdateNotificationsSetting
@@ -372,6 +372,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        lifecycleScope.launch {
+            val result = com.mochyy.mochymusic.core.updater.refreshAppUpdate(applicationContext, force = true)
+            val release = (result as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
+            if (release != null && getUpdateNotificationsSetting(applicationContext)) {
+                com.mochyy.mochymusic.ui.screens.update.maybeNotifyUpdate(applicationContext, release)
+            }
+        }
         playerConnection?.isUiVisible?.value = true
         // paired phones are checked on, and a steered device asked what it plays, only while mochy is on screen
         if (!isTelevision()) phoneLink.get().appShown()
@@ -518,26 +525,6 @@ class MainActivity : ComponentActivity() {
     ) {
         val enableDynamicTheme by rememberPreference(DynamicThemeKey, defaultValue = true)
         val context = LocalContext.current
-
-        LaunchedEffect(Unit) {
-            if (getAutoUpdateCheckSetting(context)) {
-
-                delay(2000L)
-                // Same cached lookup the version sheet and home prompt use (this app's own
-                // releases - the old checker here queried another project's repo). Launch-time
-                // only: nothing about updates runs in the background.
-                val channel = com.mochyy.mochymusic.core.updater.updateChannel(context)
-                val release = com.mochyy.mochymusic.core.updater.getLatestRelease(channel).getOrNull()
-                val isAvailable = release != null &&
-                    com.mochyy.mochymusic.core.updater.isNewerThanInstalled(release.version)
-                saveUpdateAvailableState(context, isAvailable)
-
-                if (release != null && isAvailable && getUpdateNotificationsSetting(context)) {
-                    // At most three reminders per release (now, +2 weeks, +3 months).
-                    com.mochyy.mochymusic.ui.screens.update.maybeNotifyUpdate(context, release)
-                }
-            }
-        }
 
         // "Keep screen on" (the player's menu, or a chevron button): the phone doesn't sleep while
         // Mochy is on screen. A window flag only holds while the app is in front, which is the point.
@@ -1757,31 +1744,42 @@ private const val UpdateSnoozeWindowMillis = 24L * 60L * 60L * 1000L
 
 @Composable
 private fun HomeUpdatePrompt(currentRoute: String?) {
-    if (currentRoute != Screens.Home.route) return
     val (noticeHidden) = rememberPreference(com.mochyy.mochymusic.constants.HideUpdateNoticeKey, defaultValue = false)
-    if (noticeHidden) return
-
     val updateState by com.mochyy.mochymusic.ui.screens.update.rememberUpdateState()
+    val context = LocalContext.current
+    val popup = com.mochyy.mochymusic.ui.component.LocalZoomOutOverlayState.current
+    var introReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        LaunchGate.awaitIntro()
+        introReady = true
+    }
     val (snoozedAt, setSnoozedAt) = rememberPreference(
         com.mochyy.mochymusic.constants.UpdatePromptSnoozedAtKey,
         defaultValue = 0L,
     )
     val (userName) = rememberPreference(com.mochyy.mochymusic.constants.UsernameKey, "")
 
-    var dismissed by rememberSaveable { mutableStateOf(false) }
-
     val release = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
-    val snoozeExpired = System.currentTimeMillis() - snoozedAt > UpdateSnoozeWindowMillis
+    var dismissed by rememberSaveable(release?.tag) { mutableStateOf(false) }
+    val snoozePrefs = remember(context) { context.getSharedPreferences("pippo_update_prompt", android.content.Context.MODE_PRIVATE) }
+    val snoozeTag = snoozePrefs.getString("tag", null)
+    val snoozeExpired = snoozeTag != release?.tag ||
+        System.currentTimeMillis() - snoozedAt !in 0L..UpdateSnoozeWindowMillis
 
-    if (release != null && snoozeExpired && !dismissed) {
+    if (currentRoute == Screens.Home.route && !noticeHidden && introReady && release != null && snoozeExpired && !dismissed) {
         com.mochyy.mochymusic.ui.screens.update.UpdatePromptSheet(
             release = release,
             userName = userName,
             onSnooze = {
+                snoozePrefs.edit().putString("tag", release.tag).apply()
                 setSnoozedAt(System.currentTimeMillis())
                 dismissed = true
             },
             onDismiss = { dismissed = true },
+            onCredits = {
+                dismissed = true
+                popup.showAboutSheet()
+            },
         )
     }
 }

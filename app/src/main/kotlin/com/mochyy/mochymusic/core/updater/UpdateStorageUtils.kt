@@ -4,37 +4,25 @@ import android.content.Context
 import android.os.Environment
 import java.io.File
 
-fun getDownloadedApksDir(context: Context): File {
-    return File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "mochy_updates")
-}
+fun getDownloadedApksDir(context: Context): File = File(context.cacheDir, "pippo_updates")
 
-fun getDownloadedApkCount(context: Context): Int {
-    val dir = getDownloadedApksDir(context)
-    if (!dir.exists() || !dir.isDirectory) return 0
-    return dir.listFiles { file ->
-        file.isFile && file.name.endsWith(".apk", ignoreCase = true)
-    }?.size ?: 0
-}
-
-fun clearDownloadedApks(context: Context): Boolean {
-    val dir = getDownloadedApksDir(context)
-    if (!dir.exists() || !dir.isDirectory) return true
-    var allDeleted = true
-    dir.listFiles { file ->
-        file.isFile && file.name.endsWith(".apk", ignoreCase = true)
-    }?.forEach { file ->
-        if (!file.delete()) {
-            allDeleted = false
-        }
+private fun updateFiles(context: Context): List<File> = buildList {
+    val dirs = listOfNotNull(getDownloadedApksDir(context),
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "mochy_updates") })
+    for (dir in dirs) {
+        addAll(dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".apk", ignoreCase = true) &&
+                !file.name.startsWith("download-")
+        }.orEmpty())
     }
-    return allDeleted
 }
+
+fun getDownloadedApkCount(context: Context): Int = updateFiles(context).size
+
+fun clearDownloadedApks(context: Context): Boolean =
+    updateFiles(context).map { it.delete() }.all { it }
 
 fun autoClearOldApks(context: Context) {
-    val dir = getDownloadedApksDir(context)
-    if (!dir.exists() || !dir.isDirectory) return
-    val oneDayAgo = System.currentTimeMillis() - (24 * 60 * 60 * 1000)
-    dir.listFiles { file ->
-        file.isFile && file.name.endsWith(".apk", ignoreCase = true) && file.lastModified() < oneDayAgo
-    }?.forEach { it.delete() }
+    val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+    updateFiles(context).filter { it.lastModified() < cutoff }.forEach { it.delete() }
 }

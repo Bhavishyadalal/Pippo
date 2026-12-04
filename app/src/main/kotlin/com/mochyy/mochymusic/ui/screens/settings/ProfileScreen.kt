@@ -822,9 +822,10 @@ fun ProfileScreen(navController: NavController) {
                         ListeningTimeCard(totalListeningMs, onViewStats = { navController.navigate("stats") })
                         Spacer(Modifier.height(16.dp))
                         VersionCard(
-                            updateHeadline = null,
-                            onCardClick = { zoomOutState.showAboutSheet() },
-                            onPillClick = { zoomOutState.showAboutSheet() },
+                            updateHeadline = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)
+                                ?.let { "Update available: " + it.release.version },
+                            onCardClick = { zoomOutState.showUpdateSheet(updateState) },
+                            onPillClick = { zoomOutState.showUpdateSheet(updateState) },
                         )
                         Spacer(Modifier.height(28.dp))
                         Text(stringResource(R.string.profile_settings_title), style = PageTitle.copy(fontSize = 15.sp), modifier = Modifier.padding(start = 2.dp, bottom = 10.dp))
