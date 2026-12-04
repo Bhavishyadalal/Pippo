@@ -24,3 +24,7 @@ The website features v0.1.8 consistently. Live checks refresh the asset of that 
 ## V4.3 — December 4, 2026 release refresh
 
 The featured stable release is v0.1.9. The published ARM64 GMS APK is 40,979,239 bytes and GitHub reports SHA-256 `7876bb08e7e17f28d881cd93aa986de2e2dc02b6cc368c493279e0a1f5269487`. Download validates live metadata for that exact tag; the site does not claim to have hashed the binary independently. The earlier v0.1.8 screenshots remain labeled with their actual version. Android source and historical assets remain unchanged.
+
+## V4.4 — December 5, 2026 (IST) playback update
+
+Updated the featured v0.1.9 release, Download metadata, What's New, Audio and Support pages for the same-version replacement uploaded December 4 at 18:47:21 UTC. GitHub reports 41,001,475 bytes and SHA-256 `be709a7f02c4d6da2c40d9786bd9c10bd63f4a56f45ff5b134bb4cc7a9441baf`. Live asset checks still use the exact tag and fail closed to the official release. Existing v0.1.9 users must manually download the replacement. No APK binary hashing or browser rendering was performed. Prior screenshot labels, styling and assets remain intact.

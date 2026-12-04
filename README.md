@@ -30,9 +30,9 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Stable APK:** [Pippo v0.1.9](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.9/Pippo-arm64-gms-release.apk) (40.98 MB; published December 4, 2026).
+- **Stable APK:** [Pippo v0.1.9](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.9/Pippo-arm64-gms-release.apk) (41.00 MB; APK updated December 4, 2026, 18:47 UTC).
 - **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
-- **0.1.9 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.8](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The development branch displays `0.1.9-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9)
+- **0.1.9 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.9](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The development branch displays `0.1.9-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
 ### Installation and Play Protect
@@ -47,6 +47,9 @@ Android may request a Google Play Protect scan when installing an unfamiliar APK
 - Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
 
 ## What changed in 0.1.9
+
+- Updated build: Fast Playback by default, optional Strict Provider Priority, improved stream reuse, request cancellation, queue ownership and playback diagnostics.
+- Existing v0.1.9 users should download the replacement manually because the version is unchanged.
 
 - Integrated GitHub updater with compatible APK selection, cancellation, download progress and integrity checks.
 - Improved ordered provider selection, read-ahead coordination and fallback behavior.
