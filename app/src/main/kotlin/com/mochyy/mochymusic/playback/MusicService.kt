@@ -248,6 +248,7 @@ import com.mochyy.mochymusic.constants.ShowStreamSourceToastKey
 import com.mochyy.mochymusic.constants.YtReportPlaysKey
 import com.mochyy.mochymusic.constants.ForcePlaybackKey
 import com.mochyy.mochymusic.constants.PlaybackReadAheadKey
+import com.mochyy.mochymusic.constants.StrictProviderPriorityKey
 import com.mochyy.mochymusic.constants.MaxSongCacheSizeKey
 import com.mochyy.mochymusic.constants.DataSaverKey
 import com.mochyy.mochymusic.constants.DataSaverMobileOnlyKey
@@ -1713,9 +1714,10 @@ class MusicService :
 
         // Prepared results belong to the same eligible order and provider settings.
         // Do not interrupt an already audible track merely because settings changed.
-        var lastPrioritySnapshot = sourceModules.playbackOrder(emptySet())
-        combine(sourceModules.order, sourceModules.entries, sourceModules.youTubeEnabled) { _, _, _ ->
-            sourceModules.playbackOrder(emptySet())
+        var lastPrioritySnapshot = playbackPrioritySnapshot()
+        val strictPriorityChanges = dataStore.data.map { it[StrictProviderPriorityKey] ?: false }.distinctUntilChanged()
+        combine(sourceModules.order, sourceModules.entries, sourceModules.youTubeEnabled, strictPriorityChanges) { _, _, _, strict ->
+            sourceModules.playbackOrder(emptySet()) to strict
         }.distinctUntilChanged().collect(scope) { snapshot ->
             if (snapshot != lastPrioritySnapshot) {
                 lastPrioritySnapshot = snapshot
@@ -1744,7 +1746,7 @@ class MusicService :
             }
         }
         sourceModules.foregroundLookupCount.map { it > 0 }.distinctUntilChanged().collect(scope) { busy ->
-            if (!busy && playerInitialized.value) {
+            if (!busy && playerInitialized.value && readAheadJob?.isActive != true) {
                 readAheadPlan = null
                 schedulePlaybackReadAhead()
             }
@@ -5350,7 +5352,7 @@ class MusicService :
                 continue
             }
             val forced = handoff != null || savedIsUsable
-            val providerSnapshot = sourceModules.playbackOrder(emptySet())
+            val providerSnapshot = playbackPrioritySnapshot()
             val useCachedAudio = com.mochyy.mochymusic.utils.OfflineMode.isOn ||
                 (::connectivityObserver.isInitialized && !connectivityObserver.networkStatus.value)
             // A hand-off must prove the selected provider opens before it can commit.
@@ -5362,7 +5364,7 @@ class MusicService :
             // the current route instead of leaving its source without a timeline.
             if (handoffFor(mediaId) !== handoff ||
                 (handoff == null && manualRouteFor(mediaId) !== saved) ||
-                (!forced && providerSnapshot != sourceModules.playbackOrder(emptySet()))
+                (!forced && providerSnapshot != playbackPrioritySnapshot())
             ) continue
             if (handoff != null) handoff.stream = stream
             else if (stream == null) playingStreams.remove(mediaId)
@@ -6751,6 +6753,9 @@ class MusicService :
         return null
     }
 
+    private fun playbackPrioritySnapshot() =
+        sourceModules.playbackOrder(emptySet()) to dataStore.get(StrictProviderPriorityKey, false)
+
     private suspend fun routeStream(mediaItem: MediaItem): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
         val mediaId = mediaItem.mediaId
         // offline: no provider is asked; the song plays if it's cached, and is skipped if not.
@@ -6784,27 +6789,28 @@ class MusicService :
         // a fresh lookup: a notice from one that never got to play no longer holds
         if (skip.isEmpty()) decoderNotices.remove(mediaId)
         var automaticSkip = skip
-        var configuration = sourceModules.playbackOrder(emptySet())
+        var configuration = playbackPrioritySnapshot()
         while (true) {
             currentCoroutineContext().ensureActive()
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
-            val latestConfiguration = sourceModules.playbackOrder(emptySet())
+            val latestConfiguration = playbackPrioritySnapshot()
             if (configuration != latestConfiguration) {
                 configuration = latestConfiguration
                 // Earlier misses belong to the previous settings snapshot.
                 automaticSkip = recentFailures(mediaId) + listOfNotNull(failedOverride)
             }
-            val order = configuration.filterNot { it.id in automaticSkip }
+            val order = configuration.first.filterNot { it.id in automaticSkip }
             // Read-ahead can keep cached bytes, but module URLs have no reliable expiry
             // contract. Do not admit a completed speculative URL as a new playback route.
             warmedModules.remove(mediaId)
             val route = sourceModules.route(trackQueryOf(mediaId, mediaItem.metadata), order,
+                strictPriority = configuration.second,
                 validateYouTube = { canResolveOrderedYouTube(mediaId) }) { id, passed ->
                 if (!decoderNotices.containsKey(mediaId)) {
                     noteMissingDecoder(mediaId, passed.codec?.uppercase(), passed.sampleRateHz, from = id)
                 }
             }
-            if (configuration != sourceModules.playbackOrder(emptySet())) continue
+            if (configuration != playbackPrioritySnapshot()) continue
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
             when (route) {
                 is SourceModules.Route.Module -> return moduleStream(mediaId, route.module, route.stream, route.selectedQuality)
