@@ -826,6 +826,7 @@ class MusicService :
     // Each actual playback failure has its own monotonic expiry. Lookup misses and
     // timeouts remain local to a resolver attempt; they must not blacklist providers.
     private val failedSources = java.util.concurrent.ConcurrentHashMap<String, Map<String, Long>>()
+    private var providerFallbackAttempts = 0
     /** the request headers each source module stream needs, by its cache key */
     private val moduleStreamHeaders = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
     // which provider each song was last handed to (a module id, or "youtube")
@@ -1114,9 +1115,11 @@ class MusicService :
                 connectivityManager = connectivityManager, preferStudio = key.studio)
         }
 
-    private suspend fun lookupYouTube(key: WarmYouTubeKey): Result<YTPlayerUtils.PlaybackData> = try {
-        if (key.account != null || key.mediaId in bypassCacheForQualityChange) fetchYouTube(key)
-        else sharedYouTube.get(key) { fetchYouTube(key) }
+    private suspend fun lookupYouTube(key: WarmYouTubeKey, speculative: Boolean = false): Result<YTPlayerUtils.PlaybackData> = try {
+        suspend fun lookup(): Result<YTPlayerUtils.PlaybackData> =
+            if (key.account != null || key.mediaId in bypassCacheForQualityChange) fetchYouTube(key)
+            else sharedYouTube.get(key) { fetchYouTube(key) }
+        if (speculative) lookup() else sourceModules.foregroundLookup { lookup() }
     } catch (error: Exception) {
         currentCoroutineContext().ensureActive()
         Result.failure(error)
@@ -1716,12 +1719,33 @@ class MusicService :
         }.distinctUntilChanged().collect(scope) { snapshot ->
             if (snapshot != lastPrioritySnapshot) {
                 lastPrioritySnapshot = snapshot
+                providerFallbackAttempts = 0
                 failedSources.clear()
                 warmedModules.clear()
                 warmYouTube.clear()
                 readAheadPlan = null
                 readAheadJob?.cancel()
                 prefetchJob?.cancel()
+                if (::player.isInitialized && playerInitialized.value && !isCrossfading &&
+                    !crossmixDirector.isTransitioning) {
+                    cancelPendingAutomaticCrossfade()
+                    // Replace only non-current upcoming items. Dynamic source creation
+                    // then runs the new order without stopping the audible track.
+                    val currentIndex = player.currentMediaItemIndex
+                    upcomingIndices(3).distinct().filter { it != currentIndex }.forEach { index ->
+                        if (index in 0 until player.mediaItemCount && index != player.currentMediaItemIndex) {
+                            player.replaceMediaItem(index, player.getMediaItemAt(index))
+                        }
+                    }
+                    crossmixDirector.onSettingsChanged()
+                    scheduleCrossfade()
+                }
+                schedulePlaybackReadAhead()
+            }
+        }
+        sourceModules.foregroundLookupCount.map { it > 0 }.distinctUntilChanged().collect(scope) { busy ->
+            if (!busy && playerInitialized.value) {
+                readAheadPlan = null
                 schedulePlaybackReadAhead()
             }
         }
@@ -2245,6 +2269,7 @@ class MusicService :
         if (!target.playWhenReady || castConnectionHandler?.isCasting?.value == true) return
         retryCount++
         // Reconnection is a new opportunity for the preferred source.
+        providerFallbackAttempts = 0
         failedSources.remove(mediaId)
         warmedModules.remove(mediaId)
         if (retryCount > 3) {
@@ -3678,6 +3703,7 @@ class MusicService :
         manualRoute.set(null)
         // Failures belong to the old queue occurrence, not the next play.
         failedSources.clear()
+        providerFallbackAttempts = 0
         providerSwitch.onMediaChanged()
         // A recovery belongs to the old item; it must not prepare or skip a newly selected song.
         retryJob?.cancel()
@@ -5223,7 +5249,7 @@ class MusicService :
         }
         // Slowness alone shouldn't disqualify a stream when it is the only source left.
         if (stalledStream != null && (!hasAlternate || playingStreams[mediaId] !== stalledStream)) return false
-        if (!hasAlternate) return false
+        if (!hasAlternate || providerFallbackAttempts >= sourceModules.playbackOrder(emptySet()).size) return false
         val now = android.os.SystemClock.elapsedRealtime()
         val duration = when {
             stalledStream != null -> StalledSourceMemoryMs
@@ -5239,6 +5265,7 @@ class MusicService :
             }
         }
         if (!added) return false
+        providerFallbackAttempts++
         // Preserve an explicit choice until an actual alternative is available.
         manualRouteFor(mediaId)?.takeIf { it.route.providerId == failed }?.let { manualRoute.compareAndSet(it, null) }
         warmedModules.remove(mediaId)
@@ -6230,7 +6257,8 @@ class MusicService :
                 }
                 if (cacheBytes && stream.format == StreamFormat.Progressive && allowed()) {
                     val key = moduleRenditionKey(id, route.module, stream, route.selectedQuality)
-                    playbackReadAhead.fill(PlaybackReadAhead.File(id, key, uri, stream.headers), PlaybackReadAhead.UpcomingBytes, allowRead = allowed)
+                    playbackReadAhead.fill(PlaybackReadAhead.File(id, key, uri, stream.headers), PlaybackReadAhead.UpcomingBytes,
+                        allowRead = { allowed() && order == sourceModules.playbackOrder(emptySet()) })
                 }
             }
             SourceModules.Route.YouTube -> {
@@ -6241,7 +6269,7 @@ class MusicService :
                         cachedYouTube(id) == null
                     ) {
                         val key = warmYouTubeKey(id)
-                        lookupYouTube(key).getOrNull()?.let { if (allowed() && id in protectedReadAheadIds) rememberWarmYouTube(key, it) }
+                        lookupYouTube(key, speculative = true).getOrNull()?.let { if (allowed() && id in protectedReadAheadIds) rememberWarmYouTube(key, it) }
                     }
                     return
                 }
@@ -6772,8 +6800,8 @@ class MusicService :
             }
             val route = when {
                 warmed != null -> warmed.route
-                order.firstOrNull()?.id == youtubeId -> SourceModules.Route.YouTube
-                else -> sourceModules.route(trackQueryOf(mediaId, mediaItem.metadata), order) { id, passed ->
+                else -> sourceModules.route(trackQueryOf(mediaId, mediaItem.metadata), order,
+                    validateYouTube = { canResolveOrderedYouTube(mediaId) }) { id, passed ->
                     if (!decoderNotices.containsKey(mediaId)) {
                         noteMissingDecoder(mediaId, passed.codec?.uppercase(), passed.sampleRateHz, from = id)
                     }
@@ -6784,15 +6812,8 @@ class MusicService :
             when (route) {
                 is SourceModules.Route.Module -> return moduleStream(mediaId, route.module, route.stream, route.selectedQuality)
                 SourceModules.Route.YouTube -> {
-                    // If YouTube is ahead of another provider, verify that it can resolve the
-                    // selected tier so a catalog miss can fall through even with Force playback off.
-                    val canPlay = order.lastOrNull()?.id == youtubeId || canResolveOrderedYouTube(mediaId)
-                    if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
-                    if (configuration != sourceModules.playbackOrder(emptySet())) continue
-                    if (canPlay) return youTubeRoute(mediaId)
-                    // Earlier modules already had their chance on this exact
-                    // configuration. Do not ask them a second time.
-                    automaticSkip = automaticSkip + order.takeWhile { it.id != youtubeId }.map { it.id } + youtubeId
+                    // The ordered resolver checks YouTube if lower alternatives exist.
+                    return youTubeRoute(mediaId)
                 }
                 is SourceModules.Route.Exhausted -> {
                     val retryable = route.temporaryFailure || automaticSkip.any(sourceModules::isUsable)
@@ -7455,7 +7476,8 @@ class MusicService :
         const val PrefetchDelayMs = 4_000L
         private const val ArtworkAheadDelayMs = 1_500L
         private const val UpcomingReadAheadSliceMs = 12_000L
-        private const val WarmedModuleLifetimeMs = 60_000L
+        // Modules do not expose signed-URL expiry; use a conservative short lifetime.
+        private const val WarmedModuleLifetimeMs = 15_000L
 
         /** Bounded per-provider exclusions, not a catalog blacklist. */
         const val FailedSourceMemoryMs = 90_000L

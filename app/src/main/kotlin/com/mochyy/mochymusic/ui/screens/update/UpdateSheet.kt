@@ -95,6 +95,7 @@ import com.mochyy.mochymusic.core.updater.formatBytes
 import com.mochyy.mochymusic.core.updater.getLatestRelease
 import com.mochyy.mochymusic.core.updater.getPreviousRelease
 import com.mochyy.mochymusic.core.updater.installApk
+import com.mochyy.mochymusic.core.updater.UpdateTransfer
 import com.mochyy.mochymusic.core.updater.isDownloaded
 import com.mochyy.mochymusic.core.updater.isNewerThanInstalled
 import com.mochyy.mochymusic.core.updater.parseFullVersion
@@ -166,6 +167,7 @@ private fun ColumnScope.UpdateSheetContent(
     val scope = rememberCoroutineScope()
     var channel by remember { mutableStateOf(updateChannel(context)) }
     val sharedState by rememberUpdateState()
+    val activeTransfer by UpdateTransfer.state.collectAsStateWithLifecycle()
     var checking by remember { mutableStateOf(false) }
     val state = if (checking) UpdateState.Checking else sharedState
     // the newest plain release, which decides the badge and whether a nightly may switch back
@@ -252,6 +254,17 @@ private fun ColumnScope.UpdateSheetContent(
                 onRetry = checkAgain,
             )
 
+            activeTransfer.release?.takeIf {
+                (activeTransfer.running || activeTransfer.ready) &&
+                    (state as? UpdateState.Available)?.release?.assetId != it.assetId
+            }?.let { active ->
+                Spacer(Modifier.height(10.dp))
+                ActionRow(
+                    icon = R.drawable.update,
+                    label = stringResource(R.string.pippo_update_active_transfer),
+                    onClick = { popup.showUpdateDetailSheet(active) },
+                )
+            }
             Spacer(Modifier.height(22.dp))
             Text(stringResource(R.string.update_actions), fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
             Spacer(Modifier.height(10.dp))
@@ -280,14 +293,14 @@ private fun ColumnScope.UpdateSheetContent(
                 if (channel == UpdateChannel.Release) {
                     ActionRow(
                         icon = R.drawable.bedtime,
-                        label = stringResource(R.string.channel_switch_to_nightly),
+                        label = stringResource(R.string.pippo_update_beta_channel),
                         onClick = { popup.showPathChangeSheet(toNightly = true) { switchTo(UpdateChannel.Nightly) } },
                     )
                 } else {
                     val canLeave = canLeaveNightly(latestRelease)
                     ActionRow(
                         icon = R.drawable.update,
-                        label = stringResource(R.string.channel_switch_to_release),
+                        label = stringResource(R.string.pippo_update_stable_channel),
                         hint = if (canLeave) null else stringResource(R.string.channel_release_waits),
                         enabled = canLeave,
                         onClick = {
@@ -302,12 +315,12 @@ private fun ColumnScope.UpdateSheetContent(
                 }
                 ActionRow(
                     icon = R.drawable.info,
-                    label = "View credits",
+                    label = stringResource(R.string.pippo_update_credits),
                     onClick = { popup.showAboutSheet(onOpenDevSpace = onOpenDevSpace) },
                 )
                 ActionRow(
                     icon = R.drawable.info,
-                    label = "GitHub releases",
+                    label = stringResource(R.string.pippo_update_releases),
                     onClick = { context.openUrl("https://github.com/Bhavishyadalal/Pippo/releases") },
                 )
             }
@@ -366,7 +379,7 @@ private fun UpdateStatusCard(
         ) { shown ->
             when (shown) {
                 is UpdateState.Available -> StatusRow(
-                    title = stringResource(R.string.update_status_new_update),
+                    title = if (shown.release.apkUrl == null) stringResource(R.string.pippo_update_incompatible) else stringResource(R.string.update_status_new_update),
                     big = shortVersion(shown.release.version),
                     action = stringResource(R.string.update_action_update_now),
                     onAction = { onUpdate(shown.release) },
@@ -515,9 +528,12 @@ private fun ColumnScope.UpdateDetailContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var downloading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val progress = remember { mutableFloatStateOf(0f) }
+    val transfer by UpdateTransfer.state.collectAsStateWithLifecycle()
+    val owned = transfer.release?.assetId == release.assetId && transfer.release?.tag == release.tag
+    val downloading = transfer.running
+    val ready = !downloading && isDownloaded(context, release)
+    val error = transfer.error.takeIf { owned }
+    val progress = if (owned) transfer.progress else 0f
 
     // a tv remote starts on Install, the back row at the top would close this the moment OK is pressed
     val installFocus = remember { FocusRequester() }
@@ -526,13 +542,6 @@ private fun ColumnScope.UpdateDetailContent(
         if (remote && release.apkUrl != null) runCatching { installFocus.requestFocus() }
     }
 
-    val startInstall: (java.io.File) -> Unit = { file ->
-        val permissionMissing = !canInstallPackages(context)
-        if (!installApk(context, file)) {
-            error = if (permissionMissing) context.getString(R.string.update_allow_unknown_apps)
-                else "Android installer could not be opened. Try again."
-        }
-    }
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
 
@@ -634,7 +643,7 @@ private fun ColumnScope.UpdateDetailContent(
     Spacer(modifier = Modifier.height(18.dp))
 
     val animatedProgress by animateFloatAsState(
-        targetValue = progress.floatValue,
+        targetValue = progress,
         animationSpec = tween(durationMillis = 120),
         label = "downloadProgress",
     )
@@ -653,21 +662,7 @@ private fun ColumnScope.UpdateDetailContent(
                 indication = RemoteFocus,
                 onClick = {
                     if (downloading) return@clickable
-                    error = null
-                    downloading = true
-                    onLocked(true)
-                    progress.floatValue = 0f
-                    scope.launch {
-                        try {
-                            downloadApk(context, release) { progress.floatValue = it }.fold(
-                                onSuccess = { startInstall(it) },
-                                onFailure = { error = it.message ?: context.getString(R.string.update_download_failed) },
-                            )
-                        } finally {
-                            downloading = false
-                            onLocked(false)
-                        }
-                    }
+                    UpdateTransfer.start(context, release, install = ready)
                 },
             )
     ) {
@@ -682,7 +677,8 @@ private fun ColumnScope.UpdateDetailContent(
             text = when {
                 downloading -> stringResource(R.string.update_downloading_progress, (animatedProgress * 100).toInt())
                 release.apkUrl == null -> stringResource(R.string.update_no_apk)
-                else -> stringResource(R.string.update_install_here)
+                ready -> stringResource(R.string.pippo_update_install)
+                 else -> stringResource(R.string.pippo_update_download)
             },
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
@@ -708,7 +704,8 @@ private fun ColumnScope.UpdateDetailContent(
         Text(text = stringResource(R.string.update_open_web), fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
     Spacer(modifier = Modifier.height(10.dp))
-    if (!downloading) SheetPrimaryButton("View credits", onCredits)
+    if (downloading && owned) SheetPrimaryButton(stringResource(R.string.pippo_update_cancel), UpdateTransfer::cancel)
+    if (!downloading) SheetPrimaryButton(stringResource(R.string.pippo_update_credits), onCredits)
     }
 }
 

@@ -730,7 +730,8 @@ private fun HomeScreenContent(
     // right after a launch Home shows its bones through the intro and reveals its content after
     val launchHold = rememberLaunchHold()
     ReportLaunchHomeComposed()
-    val isFirstLoad = keepListening == null || launchHold
+    val isFirstLoad = keepListening == null || launchHold ||
+        (isLoading && homePage == null && keepListening.isNullOrEmpty() && starterSongs == null)
     val revealSeen = rememberRevealSeenState()
 
     // the gacha's reel: songs you play most, favourites you've drifted from, recommendations and

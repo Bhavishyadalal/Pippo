@@ -3,6 +3,7 @@
 package com.mochyy.mochymusic.ui.component
 
 import android.content.Context
+import kotlinx.coroutines.flow.collectLatest
 import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.SoundPool
@@ -805,10 +806,13 @@ private fun HeroPager(
         }
 
         // warm the next cover so a swipe never fades in from an empty page
-        LaunchedEffect(pagerState.currentPage, items, resumed) {
-            if (!resumed || latestHeld.value() || latestScrollProgress.value() > HeroStillFrom) return@LaunchedEffect
-            items[(pagerState.currentPage + 1).mod(items.size)].thumbnailUrl?.let { url ->
-                context.imageLoader.execute(
+        LaunchedEffect(pagerState, items, resumed) {
+            if (!resumed) return@LaunchedEffect
+            snapshotFlow {
+                if (latestHeld.value() || latestScrollProgress.value() > HeroStillFrom || items.isEmpty()) null
+                else items[(pagerState.currentPage + 1).mod(items.size)].thumbnailUrl
+            }.collectLatest { url ->
+                if (url != null) context.imageLoader.execute(
                     ImageRequest.Builder(context).data(url.resize(1200, 1200)).build()
                 )
             }
