@@ -39,7 +39,8 @@ class DynamicResolvingMediaSource(
     private val originalMediaItem: MediaItem,
     private val mediaSourceFactoryProvider: (androidx.media3.exoplayer.drm.DrmSessionManager?, CustomStreamResult?) -> MediaSource.Factory,
     private val fetcherAction: suspend (String) -> CustomStreamResult?,
-    private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> }
+    private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> },
+    private val onSourceReleased: () -> Unit = {},
 ) : CompositeMediaSource<Void>() {
 
     private var innerMediaSource: MediaSource? = null
@@ -69,9 +70,13 @@ class DynamicResolvingMediaSource(
 
         fetchScope.launch {
             val mediaId = originalMediaItem.mediaId
+            val started = android.os.SystemClock.elapsedRealtime()
             try {
                 val result = fetcherAction(mediaId)
                 ensureActive()
+                com.mochyy.mochymusic.utils.PlaybackLogManager.log(
+                    com.mochyy.mochymusic.utils.PlaybackLogLevel.DEBUG, "Media source resolved",
+                    "Preparation: " + (android.os.SystemClock.elapsedRealtime() - started) + " ms")
                 openResolvedStream(gen, mediaId, result)
             } catch (e: Exception) {
                 // A provider may cancel its own request. A live MediaSource still has to
@@ -186,6 +191,10 @@ class DynamicResolvingMediaSource(
         }
     }
 
+    // Same-item replacement is intentionally a fresh resolution after a priority
+    // change; an existing child must not silently keep its previous provider.
+    override fun canUpdateMediaItem(mediaItem: MediaItem): Boolean = false
+
     override fun getMediaItem(): MediaItem = originalMediaItem
 
     override fun maybeThrowSourceInfoRefreshError() {
@@ -214,6 +223,7 @@ class DynamicResolvingMediaSource(
         generation++
         playbackHandler = null
         fetchScope.cancel()
+        onSourceReleased()
         innerMediaSource = null
         timeline = null
     }
