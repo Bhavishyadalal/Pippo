@@ -25,4 +25,6 @@
     <string name="pippo_update_check_failed">Update check failed</string>
     <string name="pippo_update_available_version">Update available: %1$s</string>
     <string name="pippo_update_action">Update</string>
+    <string name="pippo_update_whats_changed">What changed in %1$s</string>
+    <string name="pippo_update_to_be_installed">To be installed</string>
 </resources>

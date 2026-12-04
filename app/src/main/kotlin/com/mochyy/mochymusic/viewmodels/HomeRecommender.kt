@@ -65,6 +65,14 @@ data class HomeCategory(
     }
 }
 
+/** A completed empty response is different from unavailable or partially failed data. */
+data class CategoryBatch(val rows: List<HomeCategory>, val complete: Boolean) {
+    companion object {
+        fun from(parts: List<List<HomeCategory>?>) =
+            CategoryBatch(parts.filterNotNull().flatten(), parts.all { it != null })
+    }
+}
+
 /** what you've been listening to, read once per load and shared by every row */
 class TasteProfile(
     /** songs played in the last three months */
@@ -158,36 +166,38 @@ class HomeRecommender(
     }
 
     /** "Because you like <song>": the song's related page, mostly new to you */
-    suspend fun becauseYouLike(profile: TasteProfile, seeds: List<Song>, hideExplicit: Boolean): List<HomeCategory> =
+    suspend fun becauseYouLike(profile: TasteProfile, seeds: List<Song>, hideExplicit: Boolean): CategoryBatch =
         coroutineScope {
-            seeds.map { seed ->
+            val parts = seeds.map { seed ->
                 async(Dispatchers.IO) {
                     gate.withPermit {
-                        val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
-                            ?: return@withPermit null
+                        val next = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull() ?: return@withPermit null
+                        val endpoint = next.relatedEndpoint ?: return@withPermit emptyList<HomeCategory>()
                         val page = YouTube.related(endpoint).getOrNull() ?: return@withPermit null
                         val songs = pick(page.songs.filter { it.id != seed.id }, profile, hideExplicit, limit = 10, perArtist = 2)
                         val playlists = page.playlists.filterExplicit(hideExplicit).take(3)
-                        HomeCategory(
+                        listOf(HomeCategory(
                             id = "because_${seed.id}",
                             kind = HomeCategory.Kind.BecauseYouLike,
                             title = seed.title,
                             items = mix(songs, playlists),
                             thumbnailUrl = seed.thumbnailUrl,
-                        )
+                        ))
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll()
+            CategoryBatch.from(parts)
         }
 
     /** "More like <artist>": the artist's radio minus the artist, one song per artist, and playlists they're on */
-    suspend fun moreLike(profile: TasteProfile, seeds: List<Artist>, hideExplicit: Boolean): List<HomeCategory> =
+    suspend fun moreLike(profile: TasteProfile, seeds: List<Artist>, hideExplicit: Boolean): CategoryBatch =
         coroutineScope {
-            seeds.map { seed ->
+            val parts = seeds.map { seed ->
                 async(Dispatchers.IO) {
                     val page = artistPage(seed.id) ?: return@async null
-                    val radio = page.artist.radioEndpoint ?: return@async null
-                    val queue = gate.withPermit { YouTube.next(radio).getOrNull()?.items }.orEmpty()
+                    val radio = page.artist.radioEndpoint
+                    val queue = if (radio == null) emptyList() else
+                        gate.withPermit { YouTube.next(radio).getOrNull()?.items } ?: return@async null
                     val name = seed.artist.name
                     val others = queue.filter { song ->
                         song.artists.none { it.id == seed.id || it.name.equals(name, ignoreCase = true) }
@@ -199,29 +209,31 @@ class HomeRecommender(
                         ?.items.orEmpty()
                         .filterExplicit(hideExplicit)
                         .take(2)
-                    HomeCategory(
+                    listOf(HomeCategory(
                         id = "more_like_${seed.id}",
                         kind = HomeCategory.Kind.MoreLikeArtist,
                         title = name,
                         items = mix(songs, playlists),
                         thumbnailUrl = seed.artist.thumbnailUrl ?: page.artist.thumbnail,
                         endpoint = BrowseEndpoint(browseId = seed.id),
-                    )
+                    ))
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll()
+            CategoryBatch.from(parts)
         }
 
     /**
      * five genres: up to three your top artists are filed under (iTunes knows an artist's genre,
      * YouTube doesn't), weighted by listening time, and the rest ones you don't play yet
      */
-    suspend fun genres(profile: TasteProfile, hideExplicit: Boolean): List<HomeCategory> {
-        val genres = YouTube.moodAndGenres().getOrNull()
+    suspend fun genres(profile: TasteProfile, hideExplicit: Boolean): CategoryBatch {
+        val response = YouTube.moodAndGenres().getOrNull() ?: return CategoryBatch(emptyList(), false)
+        val genres = response
             // the grid whose titles read as genres; the other one is moods
-            ?.maxByOrNull { section -> ListeningGenres.genreScore(section.items.map { it.title }) }
+            .maxByOrNull { section -> ListeningGenres.genreScore(section.items.map { it.title }) }
             ?.items
             ?.takeIf { it.isNotEmpty() }
-            ?: return emptyList()
+            ?: return CategoryBatch(emptyList(), true)
 
         val artistGenres = coroutineScope {
             profile.topArtists.take(12).map { artist ->
@@ -239,7 +251,7 @@ class HomeRecommender(
         val fresh = genres.filter { it !in yours && ListeningGenres.isGenre(it.title) }.shuffled().take(5 - yours.size)
 
         return coroutineScope {
-            (yours.map { it to HomeCategory.Kind.YourGenre } + fresh.map { it to HomeCategory.Kind.NewGenre })
+            val parts = (yours.map { it to HomeCategory.Kind.YourGenre } + fresh.map { it to HomeCategory.Kind.NewGenre })
                 .map { (genre, kind) ->
                     async(Dispatchers.IO) {
                         val page = gate.withPermit {
@@ -256,25 +268,27 @@ class HomeRecommender(
                             .filterExplicit(hideExplicit)
                             .shuffled()
                             .take(3)
-                        HomeCategory(
+                        listOf(HomeCategory(
                             id = "genre_${genre.endpoint.browseId}_${genre.endpoint.params}",
                             kind = kind,
                             title = genre.title,
                             items = mix(songs, playlists),
                             endpoint = genre.endpoint,
-                        )
+                        ))
                     }
-                }.awaitAll().filterNotNull()
+                }.awaitAll()
+            CategoryBatch.from(parts)
         }
     }
 
     /** the newest singles and albums of the artists you play most, this year and last */
-    suspend fun newFromArtists(profile: TasteProfile, hideExplicit: Boolean): HomeCategory? {
-        val pages = coroutineScope {
+    suspend fun newFromArtists(profile: TasteProfile, hideExplicit: Boolean): CategoryBatch {
+        val responses = coroutineScope {
             profile.topArtists.take(8).map { async(Dispatchers.IO) { artistPage(it.id) } }.awaitAll()
-        }.filterNotNull()
+        }
+        val complete = responses.all { it != null }
         val since = LocalDate.now().year - 1
-        val releases = pages.flatMap { page ->
+        val releases = responses.filterNotNull().flatMap { page ->
             // "Albums" and "Singles & EPs" list the newest first
             page.sections
                 .filter { section -> section.items.isNotEmpty() && section.items.all { it is AlbumItem } }
@@ -286,13 +300,13 @@ class HomeRecommender(
             .distinctBy { it.id }
             .sortedByDescending { it.year }
             .take(12)
-        if (releases.size < 3) return null
-        return HomeCategory(
+        if (releases.size < 3) return CategoryBatch(emptyList(), complete)
+        return CategoryBatch(listOf(HomeCategory(
             id = "new_from_artists",
             kind = HomeCategory.Kind.NewFromArtists,
             title = "",
             items = releases,
-        )
+        )), complete)
     }
 
     /**

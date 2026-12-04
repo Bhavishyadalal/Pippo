@@ -4969,6 +4969,7 @@ class MusicService :
 
     private fun createDataSourceFactory(
         stream: com.mochyy.mochymusic.playback.custom.CustomStreamResult? = null,
+        speculativeLookup: Boolean = false,
     ): DataSource.Factory {
         val cached = createCacheDataSource(stream = stream)
         val playbackSource = DataSource.Factory {
@@ -5077,7 +5078,7 @@ class MusicService :
             Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
             val requestKey = warmYouTubeKey(mediaId)
             val playbackData = runBlocking(Dispatchers.IO) {
-                takeWarmYouTube(requestKey)?.let { Result.success(it) } ?: lookupYouTube(requestKey)
+                takeWarmYouTube(requestKey)?.let { Result.success(it) } ?: lookupYouTube(requestKey, speculative = speculativeLookup)
             }.getOrElse { throwable ->
                 if (throwable is PlaybackException && throwable.errorCode != PlaybackException.ERROR_CODE_REMOTE_ERROR) {
                     throw throwable
@@ -5349,6 +5350,7 @@ class MusicService :
                 continue
             }
             val forced = handoff != null || savedIsUsable
+            val providerSnapshot = sourceModules.playbackOrder(emptySet())
             val useCachedAudio = com.mochyy.mochymusic.utils.OfflineMode.isOn ||
                 (::connectivityObserver.isInitialized && !connectivityObserver.networkStatus.value)
             // A hand-off must prove the selected provider opens before it can commit.
@@ -5359,7 +5361,8 @@ class MusicService :
             // A prepare may survive the change of queue occurrence. Resolve it again against
             // the current route instead of leaving its source without a timeline.
             if (handoffFor(mediaId) !== handoff ||
-                (handoff == null && manualRouteFor(mediaId) !== saved)
+                (handoff == null && manualRouteFor(mediaId) !== saved) ||
+                (!forced && providerSnapshot != sourceModules.playbackOrder(emptySet()))
             ) continue
             if (handoff != null) handoff.stream = stream
             else if (stream == null) playingStreams.remove(mediaId)
@@ -6329,8 +6332,8 @@ class MusicService :
 
     // reads a song's first bytes through the player's own data source, which keeps them in the player's cache
     private fun warmStart(mediaId: String, allowed: () -> Boolean = { true }) {
-        if (playerCache.isCached(mediaId, 0, PrefetchBytes)) return
-        val source = createDataSourceFactory().createDataSource()
+        if (!allowed() || sourceModules.isForegroundResolving || playerCache.isCached(mediaId, 0, PrefetchBytes)) return
+        val source = createDataSourceFactory(speculativeLookup = true).createDataSource()
         try {
             source.open(
                 androidx.media3.datasource.DataSpec.Builder()
@@ -6341,7 +6344,7 @@ class MusicService :
             )
             val buffer = ByteArray(32 * 1024)
             var total = 0L
-            while (total < PrefetchBytes && allowed()) {
+            while (total < PrefetchBytes && allowed() && !sourceModules.isForegroundResolving) {
                 val read = source.read(buffer, 0, minOf(buffer.size.toLong(), PrefetchBytes - total).toInt())
                 if (read <= 0) break
                 total += read
@@ -6792,19 +6795,13 @@ class MusicService :
                 automaticSkip = recentFailures(mediaId) + listOfNotNull(failedOverride)
             }
             val order = configuration.filterNot { it.id in automaticSkip }
-            val warmed = warmedModules.remove(mediaId)?.takeIf {
-                dataStore.get(PlaybackReadAheadKey, true) && readAheadCanUseNetwork() &&
-                    mediaId !in bypassCacheForQualityChange &&
-                    it.expiresAt > android.os.SystemClock.elapsedRealtime() && it.order == order &&
-                    order.firstOrNull()?.module === it.route.module
-            }
-            val route = when {
-                warmed != null -> warmed.route
-                else -> sourceModules.route(trackQueryOf(mediaId, mediaItem.metadata), order,
-                    validateYouTube = { canResolveOrderedYouTube(mediaId) }) { id, passed ->
-                    if (!decoderNotices.containsKey(mediaId)) {
-                        noteMissingDecoder(mediaId, passed.codec?.uppercase(), passed.sampleRateHz, from = id)
-                    }
+            // Read-ahead can keep cached bytes, but module URLs have no reliable expiry
+            // contract. Do not admit a completed speculative URL as a new playback route.
+            warmedModules.remove(mediaId)
+            val route = sourceModules.route(trackQueryOf(mediaId, mediaItem.metadata), order,
+                validateYouTube = { canResolveOrderedYouTube(mediaId) }) { id, passed ->
+                if (!decoderNotices.containsKey(mediaId)) {
+                    noteMissingDecoder(mediaId, passed.codec?.uppercase(), passed.sampleRateHz, from = id)
                 }
             }
             if (configuration != sourceModules.playbackOrder(emptySet())) continue

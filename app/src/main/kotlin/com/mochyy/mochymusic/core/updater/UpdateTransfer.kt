@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.withLock
 
 /** Process-owned transfer. A sheet observes rather than owns the network work. */
 data class UpdateTransferState(
@@ -55,11 +56,20 @@ object UpdateTransfer {
                 val error = if (install) {
                     val activity = owner.get()?.let(::foregroundActivity)
                     if (activity == null) app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
-                    else {
-                        if (canInstallPackages(app)) handoffUntil = android.os.SystemClock.elapsedRealtime() + 10 * 60_000L
-                        if (installApk(activity, file)) null
-                        else if (!canInstallPackages(app)) app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
-                        else app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+                    else downloadLock.withLock {
+                        ensureActive()
+                        if (foregroundActivity(activity) == null || !file.isFile) {
+                            app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
+                        } else {
+                            val permitted = canInstallPackages(app)
+                            if (permitted) handoffUntil = android.os.SystemClock.elapsedRealtime() + 10 * 60_000L
+                            if (installApk(activity, file)) null
+                            else {
+                                if (permitted) handoffUntil = 0L
+                                if (!canInstallPackages(app)) app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
+                                else app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+                            }
+                        }
                     }
                 } else null
                 mutable.value = UpdateTransferState(release, progress = 1f, ready = true, error = error)

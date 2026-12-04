@@ -455,6 +455,9 @@ class MainActivity : ComponentActivity() {
         com.mochyy.mochymusic.utils.AppIcons.migrateRetiredSelection(this, intent)
         lifecycleScope.launch(Dispatchers.IO) {
             applicationContext.removeCustomizationExpansionPreferences()
+            if (savedInstanceState == null) {
+                com.mochyy.mochymusic.core.updater.clearAbandonedUpdatePartials(applicationContext)
+            }
         }
         // a tv that opens the phone app from an old shortcut gets the big-screen one instead
         if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN && isTelevision()) {
