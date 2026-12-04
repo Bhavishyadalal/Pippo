@@ -53,7 +53,7 @@ class SourceModules @Inject constructor(
     private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private data class ModuleLookup(
         val module: SourceModule, val track: TrackQuery, val picks: Map<String, String>, val servers: List<String>,
-        val settings: Map<String, String>, val speculative: Boolean,
+        val settings: Map<String, String>, val speculative: Boolean, val download: Boolean,
     )
     private val sharedLookups = SharedLookups<ModuleLookup, ResolveResult>(resolveScope)
     // Count actual executing calls, not their callers' waiting deadlines. A provider
@@ -61,6 +61,7 @@ class SourceModules @Inject constructor(
     // Reserve execution capacity for the first eligible provider of a group.
     private val resolvePermits = Semaphore(6)
     private val headPermits = Semaphore(2)
+    private val downloadPermits = Semaphore(2)
     // A background lookup must never occupy all the real execution slots. Separate
     // sharing keys keep a foreground caller from inheriting a speculative rejection.
     private val speculativePermits = Semaphore(1)
@@ -73,7 +74,7 @@ class SourceModules @Inject constructor(
     }
 
     private suspend fun resolveBounded(
-        module: SourceModule, track: TrackQuery, picks: Map<String, String>, speculative: Boolean, priorityHead: Boolean,
+        module: SourceModule, track: TrackQuery, picks: Map<String, String>, speculative: Boolean, priorityHead: Boolean, download: Boolean,
     ): ResolveResult {
         if (speculative && (isForegroundResolving || !speculativePermits.tryAcquire())) {
             return ResolveResult.Unavailable("Playback has priority")
@@ -84,7 +85,17 @@ class SourceModules @Inject constructor(
                     currentCoroutineContext().ensureActive()
                     if (isForegroundResolving) ResolveResult.Unavailable("Playback has priority")
                     else module.resolve(track, picks)
-                } else (if (priorityHead) headPermits else resolvePermits).withPermit {
+                } else if (download) {
+                    downloadPermits.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        module.resolve(track, picks)
+                    }
+                } else if (priorityHead && headPermits.tryAcquire()) {
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        module.resolve(track, picks)
+                    } finally { headPermits.release() }
+                } else resolvePermits.withPermit {
                     currentCoroutineContext().ensureActive()
                     module.resolve(track, picks)
                 }
@@ -231,7 +242,16 @@ class SourceModules @Inject constructor(
         onUndecodable: (id: String, stream: SourceStream) -> Unit = { _, _ -> },
     ): Route {
         if (speculative && isForegroundResolving) return Route.Exhausted(temporaryFailure = true)
-        val candidates = if (speculative) order.take(1) else order
+        val candidates = when {
+            speculative -> order.take(1)
+            strictPriority -> order
+            else -> {
+                // Fast mode retains the v0.1.8 YouTube boundary. Providers after
+                // YouTube are reconsidered only when recovery excludes YouTube.
+                val boundary = order.indexOfFirst { it.id == YouTubeId }
+                if (boundary < 0) order else order.take(boundary + 1)
+            }
+        }
         if (candidates.isEmpty()) return Route.Exhausted(temporaryFailure = false)
         val youtubeIndex = candidates.indexOfFirst { it.id == YouTubeId }
         if (track == null) return if (youtubeIndex >= 0) Route.YouTube else Route.Exhausted(false)
@@ -351,7 +371,13 @@ class SourceModules @Inject constructor(
                     readyAt.keys.retainAll(ready.keys)
                     firstReadyAt = readyAt.values.minOrNull()
                     val now = SystemClock.elapsedRealtime()
-                    val first = ready.keys.minOrNull()
+                    // Once a fallback is ready, close admission at the strict
+                    // deadline (or the first playable answer if it arrived later).
+                    // A delayed consumer must not admit an answer that missed it.
+                    val strictCutoff = firstReadyAt?.let { maxOf(priorityDeadline, it) }
+                    val first = if (strictPriority && strictCutoff != null && now >= strictCutoff)
+                        ready.keys.filter { (readyAt[it] ?: Long.MAX_VALUE) <= strictCutoff }.minOrNull()
+                    else ready.keys.minOrNull()
                     var waitUntil = deadline
                     var best = first
 
@@ -361,7 +387,7 @@ class SourceModules @Inject constructor(
                             // It only shortens the time we allow an unanswered higher rank.
                             val earlier = pending.any { it < first }
                             if (!earlier) return choose(first)
-                            waitUntil = minOf(deadline, priorityDeadline)
+                            waitUntil = minOf(deadline, strictCutoff ?: priorityDeadline)
                         } else {
                             val target = requested[first]
                             val delivered = rankOf(checkNotNull(ready[first]))
@@ -415,10 +441,10 @@ class SourceModules @Inject constructor(
     }
 
     private fun qualityRank(option: String?): Int? {
-        val tier = option?.trim()?.lowercase() ?: return null
+        val tier = option?.trim()?.lowercase()?.replace('_', '-') ?: return null
         return when (tier) {
-            "hires", "hi-res", "hi_res", "hi-res lossless", "hi_res_lossless", "max" -> HiResRank
-            "lossless", "flac", "alac" -> LosslessRank
+            "hires", "hi-res", "hi-res-lossless", "hi-res lossless", "hires lossless", "24-bit", "24 bit", "max" -> HiResRank
+            "lossless", "flac", "alac", "cd", "cd quality", "16-bit", "16 bit", "hifi", "hi-fi" -> LosslessRank
             "high" -> HighRank
             "medium" -> MediumRank
             "low" -> LowRank
@@ -456,6 +482,7 @@ class SourceModules @Inject constructor(
         speculative: Boolean = false,
         priorityHead: Boolean = false,
         reuseSpeculative: Boolean = false,
+        download: Boolean = false,
         picksFor: () -> Map<String, String>,
     ): Pair<ResolveResult, String?>? = runCatching {
         val picks = picksFor()
@@ -463,18 +490,18 @@ class SourceModules @Inject constructor(
         val result = if (module.signIn == null) {
             val snapshot = picks.toMap()
             val servers = (module as? ServerListModule)?.servers?.map { it.url }.orEmpty()
-            val key = ModuleLookup(module, track, snapshot, servers, moduleSettings(module.info.id), speculative)
+            val key = ModuleLookup(module, track, snapshot, servers, moduleSettings(module.info.id), speculative, download)
             // Give identical read-ahead a short opportunity to finish, but never
             // make real playback wait the entire timeout on speculative work.
             // Download requests do not join playback-only speculation.
             val prepared = if (reuseSpeculative)
                 withTimeoutOrNull(SpeculativeJoinMs) { sharedLookups.awaitPending(key.copy(speculative = true)) }
                 else null
-            if (prepared is ResolveResult.Found || prepared is ResolveResult.NotFound) prepared
+            if (prepared is ResolveResult.Found) prepared
             else sharedLookups.get(key) {
-                resolveBounded(module, track, snapshot, speculative, priorityHead)
+                resolveBounded(module, track, snapshot, speculative, priorityHead, download)
             }
-        } else resolveBounded(module, track, picks, speculative, priorityHead)
+        } else resolveBounded(module, track, picks, speculative, priorityHead, download)
         result to streamQuality(module, picks)
     }.onFailure {
         if (it is CancellationException) {
@@ -539,7 +566,7 @@ class SourceModules @Inject constructor(
         val answers = if (track == null) emptyMap() else asked.mapNotNull { id ->
             val module = module(id) ?: return@mapNotNull null
             val response = resolveScope.async {
-                resolve(module, track) { picksFor(id, module) }
+                resolve(module, track, download = true) { picksFor(id, module) }
             }
             id to (module to response)
         }.toMap()
