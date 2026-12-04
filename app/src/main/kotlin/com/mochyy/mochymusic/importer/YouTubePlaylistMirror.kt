@@ -2,46 +2,98 @@
 
 package com.mochyy.mochymusic.importer
 
+import com.mochyy.mochymusic.App
 import com.mochyy.mochymusic.db.MusicDatabase
+import com.mochyy.mochymusic.utils.OfflineMode
+import com.mochyy.mochymusic.utils.PlaylistMutationGate
 import com.music.innertube.YouTube
 import com.music.innertube.utils.completed
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import timber.log.Timber
 
-/** creates a youtube copy of a local playlist and links the two, so later edits reach both */
+/** Creates a YouTube copy of a local playlist and links the two, so later edits reach both. */
 object YouTubePlaylistMirror {
 
-    /** true when the playlist exists on youtube with all its (youtube) songs added */
-    suspend fun mirror(database: MusicDatabase, playlistId: String, name: String): Boolean {
-        val newBrowseId = runCatching { YouTube.createPlaylist(name) }.getOrNull() ?: return false
-        val current = database.playlist(playlistId).first()?.playlist ?: return false
-        database.update(current.copy(browseId = newBrowseId))
+    /**
+     * True only after the new link and every eligible remote occurrence were acknowledged.
+     * A partially populated but linked playlist must be reconciled, not created again.
+     */
+    suspend fun mirror(
+        database: MusicDatabase,
+        playlistId: String,
+        name: String,
+        ownsBatch: () -> Boolean = { true },
+    ): Boolean {
+        val account = App.currentAccountRevision()
+        fun owned() = ownsBatch() && App.ownsAccountChange(account) && !OfflineMode.isOn
+        return withContext(Dispatchers.IO) {
+            try {
+                // Manual sync already owns its broader lock. Never block or reacquire it here.
+                PlaylistMutationGate.run(playlistId, wait = false) {
+                    if (!owned()) return@run false
+                    val original = database.acknowledgedTransaction {
+                        playlistEntity(playlistId)
+                    } ?: return@run false
+                    if (original.browseId != null || !original.isEditable || original.isLocal) return@run false
+                    currentCoroutineContext().ensureActive()
+                    if (!owned()) return@run false
+                    val browseId = YouTube.createPlaylist(name).takeIf { !it.isNullOrBlank() } ?: return@run false
+                    currentCoroutineContext().ensureActive()
+                    if (!owned()) return@run false
+                    val linked = database.acknowledgedTransaction {
+                        val current = playlistEntity(playlistId) ?: return@acknowledgedTransaction false
+                        if (!owned() || current.browseId != null || !current.isEditable || current.isLocal) {
+                            return@acknowledgedTransaction false
+                        }
+                        update(current.copy(browseId = browseId))
+                        true
+                    }
+                    if (!linked) return@run false
 
-        val ids = database.playlistSongs(playlistId).first()
-            .sortedBy { it.map.position }
-            // songs from files on this phone have no youtube video to add
-            .filterNot { it.song.song.isLocal }
-            .map { it.map.songId }
-        if (ids.isEmpty()) return true
-        if (YouTube.addVideosToPlaylist(newBrowseId, ids).isFailure) return false
-        attachSetVideoIds(database, playlistId, newBrowseId)
-        return true
-    }
-
-    /** removing a song from a youtube playlist needs its per-entry setVideoId, which only exists once youtube has the songs, fill them in without dropping any local entry */
-    private suspend fun attachSetVideoIds(database: MusicDatabase, playlistId: String, browseId: String) {
-        delay(1500)
-        val remote = YouTube.playlist(browseId).completed().getOrNull()?.songs ?: return
-        val queues = remote.filter { it.setVideoId != null }
-            .groupBy({ it.id }, { it.setVideoId!! })
-            .mapValues { ArrayDeque(it.value) }
-        if (queues.isEmpty()) return
-        val maps = database.playlistSongs(playlistId).first().map { it.map }.sortedBy { it.position }
-        database.withTransaction {
-            maps.forEach { map ->
-                if (map.setVideoId == null) {
-                    queues[map.songId]?.removeFirstOrNull()?.let { update(map.copy(setVideoId = it)) }
-                }
+                    val rows = database.playlistSongs(playlistId).first()
+                        .sortedWith(compareBy({ it.map.position }, { it.map.id }))
+                    val allMaps = rows.map { it.map }
+                    val eligible = rows.filterNot { it.song.song.isLocal }.map { it.map }
+                    val unchanged = database.acknowledgedTransaction {
+                        owned() && playlistEntity(playlistId)?.browseId == browseId &&
+                            playlistSongMaps(playlistId, Int.MIN_VALUE) == allMaps
+                    }
+                    if (!unchanged || !owned()) return@run false
+                    if (eligible.isEmpty()) return@run true
+                    currentCoroutineContext().ensureActive()
+                    YouTube.addVideosToPlaylist(browseId, eligible.map { it.songId }, owns = ::owned).getOrThrow()
+                    delay(1500)
+                    if (!owned()) return@run false
+                    val remote = YouTube.playlist(browseId).completed(requireComplete = true).getOrThrow().songs
+                    // Only use an exact ordered occurrence match. Duplicate song IDs are
+                    // allowed; duplicate or missing per-entry IDs are not.
+                    if (remote.map { it.id } != eligible.map { it.songId }) return@run false
+                    val ids = remote.map { it.setVideoId ?: return@run false }
+                    if (ids.any { it.isBlank() } || ids.distinct().size != ids.size) return@run false
+                    database.acknowledgedTransaction {
+                        if (!owned() || playlistEntity(playlistId)?.browseId != browseId ||
+                            playlistSongMaps(playlistId, Int.MIN_VALUE) != allMaps
+                        ) return@acknowledgedTransaction false
+                        if (eligible.zip(ids).any { (row, id) -> row.setVideoId != null && row.setVideoId != id }) {
+                            return@acknowledgedTransaction false
+                        }
+                        eligible.zip(ids).forEach { (row, id) ->
+                            if (row.setVideoId == null) update(row.copy(setVideoId = id))
+                        }
+                        true
+                    }
+                } ?: false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Timber.w(error, "Playlist mirror did not complete")
+                false
             }
         }
     }

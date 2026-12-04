@@ -32,12 +32,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -50,6 +52,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -102,6 +106,7 @@ fun AudioLabPage(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     art: (@Composable BoxScope.(hidden: State<Boolean>) -> Unit)? = null,
+    reservePlayerSpace: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -118,7 +123,8 @@ fun AudioLabPage(
         // on a tablet the title lines up with the sheet's content, not the screen's edge
         val inset = if (wide) (maxWidth - ContentMaxWidth) / 2 + SideMargin else SideMargin
         val titleScale = (maxWidth / 400.dp).coerceIn(1f, 1.6f)
-        val viewport = maxHeight
+        val reservedBottom = if (reservePlayerSpace) bottomInset else 0.dp
+        val viewport = (maxHeight - reservedBottom).coerceAtLeast(0.dp)
 
         SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
             val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
@@ -147,17 +153,31 @@ fun AudioLabPage(
             }.map { it.measure(constraints) }
 
             val body = subcompose("body") {
-                // its own layer: scrolling repaints the sheet, not the backdrop and title behind it
-                Box(Modifier.fillMaxSize().graphicsLayer()) {
-                    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                val reorderViewport = remember(scroll) { com.mochyy.mochymusic.ui.component.ReorderViewport(scroll) }
+                val bottom = with(LocalDensity.current) { bottomInset.toPx() }
+                val top = with(LocalDensity.current) { (statusTop + BackSize + 14.dp).toPx() }
+                Box(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInRoot()
+                    reorderViewport.top = bounds.top + top
+                    reorderViewport.bottom = (bounds.bottom - bottom).coerceAtLeast(reorderViewport.top)
+                }) {
+                    // Bound hit testing to the visible scroll area above the player chrome.
+                    val scrollBounds = if (reservePlayerSpace) {
+                        Modifier.padding(bottom = reservedBottom).clipToBounds()
+                    } else Modifier
+                    Column(Modifier.fillMaxSize().then(scrollBounds).verticalScroll(scroll)) {
                         Spacer(Modifier.height(headerDp))
+                        val sheetShape = RoundedCornerShape(topStart = SheetCorner, topEnd = SheetCorner)
+                        // Paint the corners without clipping the hit region of the entire tall sheet.
+                        val sheetBackground = if (reservePlayerSpace) {
+                            Modifier.background(SheetColor, sheetShape)
+                        } else Modifier.clip(sheetShape).background(SheetColor)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 // black to the bottom even when there's little on the page
                                 .heightIn(min = viewport - headerDp + SheetCorner)
-                                .clip(RoundedCornerShape(topStart = SheetCorner, topEnd = SheetCorner))
-                                .background(SheetColor),
+                                .then(sheetBackground),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Column(
@@ -165,9 +185,12 @@ fun AudioLabPage(
                                     .widthIn(max = ContentMaxWidth)
                                     .fillMaxWidth()
                                     .padding(horizontal = SideMargin)
-                                    .padding(top = 30.dp, bottom = bottomInset + 32.dp),
-                                content = content,
-                            )
+                                    .padding(top = 30.dp, bottom = bottomInset - reservedBottom + 32.dp),
+                            ) {
+                                CompositionLocalProvider(
+                                    com.mochyy.mochymusic.ui.component.LocalReorderViewport provides reorderViewport,
+                                ) { content() }
+                            }
                         }
                     }
                     TopScrim(scroll, headerHeight, statusTop)
@@ -199,11 +222,11 @@ private fun LabBackdrop(scroll: ScrollState, headerHeight: Int, content: @Compos
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = TransformOrigin(0.5f, 0f)
-                alpha = 1f - 0.4f * covered
+                alpha = if (scroll.value >= headerHeight + 64.dp.toPx()) 0f else 1f - 0.4f * covered
                 shape = RoundedCornerShape((30f * covered).dp)
                 clip = covered > 0f
                 // DECAL is android 12's, named outside this check it fails to load on older phones
-                renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                renderEffect = if (alpha > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     BlurEffectCache.element(18.dp.toPx() * covered, android.graphics.Shader.TileMode.DECAL)
                 } else {
                     null

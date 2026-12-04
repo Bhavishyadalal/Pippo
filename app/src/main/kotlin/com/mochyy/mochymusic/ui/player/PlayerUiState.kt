@@ -44,17 +44,11 @@ class PlayerUiState(connection: PlayerConnection) {
             artist = metadata?.artists?.joinToString { it.name }.orEmpty(),
             album = metadata?.album?.title.orEmpty(),
             thumbnailUrl = metadata?.thumbnailUrl,
-            liked = song?.song?.liked == true,
+            liked = song?.song?.id == metadata?.id && song?.song?.liked == true,
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Lazily, TrackInfo())
 
-    val queueState: StateFlow<QueueState> = combine(
-        connection.queueItems,
-        connection.currentWindowIndex,
-        connection.queueTitle,
-    ) { items, currentIndex, title ->
-        QueueState(items = items, currentIndex = currentIndex, title = title.orEmpty())
-    }.distinctUntilChanged().stateIn(scope, SharingStarted.Lazily, QueueState())
+    val queueState: StateFlow<QueueState> = connection.queueSnapshot
 
     val progressState = connection.progressState
 }

@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.menu
 
+import com.mochyy.mochymusic.playback.enqueueSongDownloads
 import com.mochyy.mochymusic.ui.component.SheetHeaderGap
 import com.mochyy.mochymusic.ui.component.SheetHeaderButton
 import com.mochyy.mochymusic.ui.component.SheetHeader
@@ -50,9 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import coil3.compose.AsyncImage
 import com.music.innertube.YouTube
@@ -215,19 +214,7 @@ fun YouTubePlaylistMenu(
     }
     LaunchedEffect(songs) {
         if (songs.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it.id]?.state == Download.STATE_COMPLETED })
-                    Download.STATE_COMPLETED
-                else if (songs.all {
-                        downloads[it.id]?.state == Download.STATE_QUEUED
-                                || downloads[it.id]?.state == Download.STATE_DOWNLOADING
-                                || downloads[it.id]?.state == Download.STATE_COMPLETED
-                    })
-                    Download.STATE_DOWNLOADING
-                else
-                    Download.STATE_STOPPED
-        }
+        downloadUtil.aggregateDownloadState(songs.map { it.id }).collect { downloadState = it }
     }
     var showRemoveDownloadDialog by remember {
         mutableStateOf(false)
@@ -562,7 +549,7 @@ fun YouTubePlaylistMenu(
                                             )
                                         },
                                         onClick = {
-                                            showRemoveDownloadDialog = true
+                                            downloadUtil.stopUnfinished(songs.map { it.id })
                                         }
                                     )
                                 }
@@ -577,19 +564,7 @@ fun YouTubePlaylistMenu(
                                             )
                                         },
                                         onClick = {
-                                            songs.forEach { song ->
-                                                val downloadRequest =
-                                                    DownloadRequest.Builder(song.id, song.id.toUri())
-                                                        .setCustomCacheKey(song.id)
-                                                        .setData(song.title.toByteArray())
-                                                        .build()
-                                                DownloadService.sendAddDownload(
-                                                    context,
-                                                    ExoDownloadService::class.java,
-                                                    downloadRequest,
-                                                    false
-                                                )
-                                            }
+                                            com.mochyy.mochymusic.playback.enqueueMetadataDownloads(context, songs.map { it.toMediaMetadata() })
                                         }
                                     )
                                 }

@@ -1,8 +1,9 @@
 <div align="center">
   <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Pippo Purple Neon Liquid Glass icon" width="88">
-  <h1>Pippo</h1>
-  <p>Music for your space. An Android player for local files and the sources you choose.</p>
+  <h1>Pippo — Open-Source Android Music Player</h1>
+  <p>Music for your space. An open-source Android music player for local files and the sources you choose, maintained by Bhavishya Dalal.</p>
   <p>
+    <a href="https://pippo-listening.vercel.app">Official website</a> ·
     <a href="https://github.com/Bhavishyadalal/Pippo/releases">APK releases</a> ·
     <a href="docs/OPTIMIZED-APK.md">Build an APK</a> ·
     <a href="modules/README.md">Modules</a> ·
@@ -13,6 +14,8 @@
 <p align="center">
   <img src="docs/home-artwork/pippo-late-night-record-shop.png" alt="Pippo's late-night record shop illustration" width="760">
 </p>
+
+Pippo is a customizable music and audio player for Android phones, tablets and Android TV. It brings together local music playback, offline listening, lossless audio where supported by the selected source, synced lyrics where available, and personalized player designs. Explore the source code and download published APKs from the [official Pippo GitHub repository](https://github.com/Bhavishyadalal/Pippo).
 
 ## Listen your way
 
@@ -27,21 +30,44 @@
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Published APKs** are listed in GitHub Releases. The latest published tag at the time of this update is [Pippo 0.1.2](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.2).
-- **0.1.4 source** is on [`stable-0.1.4`](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4). Builds from this branch display version `0.1.4`.
+- **Stable APK:** [Pippo v0.1.8](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.8/Pippo-arm64-gms-release.apk) (40.89 MB; asset updated December 3, 2026).
+- **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
+- **0.1.8 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.8](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.8). The development branch displays `0.1.8-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.8)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
-## What changed in 0.1.4
+### Installation and Play Protect
 
-- Direct-to-folder downloads avoid a second saved audio file. Older downloads stay in their original locations. Lossless availability depends on the provider and song.
-- Search follows the selected category, offers a retry after failure and stops at repeated page tokens.
-- Offline Mode can recover from a pending network retry using playable local audio. Queue pagination keeps its place when Offline Mode interrupts a request.
-- Playback shares eligible in-flight lookups, prioritizes foreground audio and warms upcoming tracks within its read-ahead budget.
+Android may request a Google Play Protect scan when installing an unfamiliar APK from outside Google Play. The maintainer reported that the current release passed a Play Protect scan. This is not a guarantee of safety or a Google Play endorsement. Keep Play Protect enabled, review its results, obtain the APK from the official release, and do not bypass harmful-app warnings. Back up important data before upgrading; the application ID and signing certificate must match for an in-place update.
 
-See the [0.1.4 source notes](docs/README.md#pippo-014) for the engineering details and verification status, or browse the [source archive index](source%20code/README.md).
+## December 3 maintenance checkpoint
+
+- Android source: focused safeguards for premature track transitions and interrupted playback, including transition timing, incoming-player readiness and recovery. See the [hotfix commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Existing saved transition preferences remain supported; choose Off for non-overlapping playback.
+- Release: the owner refreshed the v0.1.8 APK on December 3. GitHub asset metadata was verified; the new binary was not independently compiled, inspected or playback-tested by the documentation author.
+- Website: V4.1 is deployed on Vercel with updated release information and live checksum handling.
+- Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
+
+## What changed in 0.1.8
+
+- Native Home Autograph Atelier with ten compact rotating signatures, and nine animated first-name marks in Monument Credits.
+- Refinements across Home, library, settings, player layouts, storage, import and synchronization.
+- Branch-aware version metadata for release and beta builds.
+
+See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and [V20.8 Credits changes](docs/Pippo_V20_8_Monument_Signature_Implementation.md). Source changes do not imply that every audit item is closed or that runtime behavior has been independently verified. Published APK assets and source snapshots are distinct.
+
+## Earlier 0.1.7 changes
+
+- Large player covers prefer 1200 px and can fall back to 768 px on supported hosts. Artwork prefetch waits for five seconds of buffered audio and covers just the next song.
+- Playback cancels unused web-module requests and can start a ready fallback sooner when a higher-quality stream is unlikely.
+- Queue restoration uses a single snapshot. Dismissed queues retry failed saves, and playback checkpoints apply only to their matching snapshot.
+- Phone and TV pairing recover from temporary credential storage failures, and delayed sync responses are checked against the current pairing.
+- Downloads verify their target folder, and WebM export reads cache spans one at a time.
+
+Earlier releases are listed in the [source archive index](source%20code/README.md).
+
+[Download the offline About App preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.7/docs/previews/Pippo-About-App.html).
 
 ## Project
 
-Pippo is maintained by [Bhavishyadalal](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
+Pippo is maintained by [Bhavishya Dalal (Bhavishyadalal)](https://github.com/Bhavishyadalal). Reports and ideas are welcome. [Open an issue](https://github.com/Bhavishyadalal/Pippo/issues/new/choose) · [Contributing guide](.github/CONTRIBUTING.md) · [Roadmap](Roadmap.md)
 
 Pippo is distributed under the [GNU GPL v3 license](LICENSE). See [NOTICE.md](NOTICE.md) for upstream and third-party credits.

@@ -30,6 +30,9 @@ interface SpeedDialDao {
     @Query("SELECT EXISTS(SELECT * FROM speed_dial_item WHERE id = :id)")
     fun isPinned(id: String): Flow<Boolean>
 
+    @Query("SELECT EXISTS(SELECT * FROM speed_dial_item WHERE id = :id)")
+    suspend fun isPinnedNow(id: String): Boolean
+
     companion object {
         /**
          * Pinning is meant to surface a handful of things you reach for constantly, on a Library

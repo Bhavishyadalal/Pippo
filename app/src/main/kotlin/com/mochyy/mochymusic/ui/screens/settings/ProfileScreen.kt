@@ -287,6 +287,8 @@ fun ProfileScreen(navController: NavController) {
     var stage by remember { mutableStateOf(HeaderStage.Collapsed) }
     var expand by remember { mutableFloatStateOf(0f) }
     var expandJob by remember { mutableStateOf<Job?>(null) }
+    var cardJob by remember { mutableStateOf<Job?>(null) }
+    var cardRevision by remember { mutableStateOf(0L) }
     var pullPx by remember { mutableFloatStateOf(0f) }
     var downInHeader by remember { mutableStateOf(false) }
     val flip = remember { Animatable(0f) }
@@ -341,7 +343,15 @@ fun ProfileScreen(navController: NavController) {
     LaunchedEffect(recapKey) {
         if (recapKey == 0) return@LaunchedEffect
         recap = null
-        recap = RecapRepository.recapFor(database, LocalDate.now(), force = forceRecap)
+        try {
+            recap = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                RecapRepository.recapFor(database, LocalDate.now(), force = forceRecap)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            timber.log.Timber.w(error, "Could not prepare profile recap")
+        }
     }
     // the finger's tilt, eased so the card feels weighty rather than glued on
     LaunchedEffect(Unit) {
@@ -360,29 +370,38 @@ fun ProfileScreen(navController: NavController) {
     }
 
     fun collapse() {
+        cardJob?.cancel()
+        val revision = ++cardRevision
         stage = HeaderStage.Collapsed
         pullPx = 0f
         animateExpand(0f, 650)
-        scope.launch { flip.animateTo(0f, tween(650, easing = FastOutSlowInEasing)) }
-        scope.launch {
-            delay(650)
-            scratchKey++
-            scan.snapTo(0f)
-            verdict = null
+        cardJob = scope.launch {
+            flip.animateTo(0f, tween(650, easing = FastOutSlowInEasing))
+            if (revision == cardRevision) {
+                scratchKey++
+                scan.snapTo(0f)
+                verdict = null
+            }
         }
     }
 
     fun expandFully() {
+        cardJob?.cancel()
+        val revision = ++cardRevision
+        scratchKey++
+        verdict = null
         stage = HeaderStage.Expanding
         pullPx = 0f
         tiltTarget = Offset.Zero
+        recap = null
         recapKey++
         haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
         animateExpand(1f, 760)
-        scope.launch {
-            delay(140)
+        cardJob = scope.launch {
+            scan.snapTo(0f)
+            delay((140 * com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor).toLong().coerceAtLeast(0L))
             flip.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
-            stage = HeaderStage.Expanded
+            if (revision == cardRevision && stage == HeaderStage.Expanding) stage = HeaderStage.Expanded
         }
     }
 
@@ -390,9 +409,16 @@ fun ProfileScreen(navController: NavController) {
         if (stage != HeaderStage.Expanded) return
         stage = HeaderStage.Scanning
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-        scope.launch {
+        val revision = ++cardRevision
+        cardJob?.cancel()
+        cardJob = scope.launch {
             scratch.dissolve.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
-            val r = recap ?: snapshotFlow { recap }.filterNotNull().first()
+            val r = recap ?: kotlinx.coroutines.withTimeoutOrNull(15_000L) { snapshotFlow { recap }.filterNotNull().first() }
+            if (revision != cardRevision || stage != HeaderStage.Scanning) return@launch
+            if (r == null) {
+                collapse()
+                return@launch
+            }
             when (r) {
                 is RecapAvailability.Ready -> {
                     stage = HeaderStage.Story
@@ -421,13 +447,13 @@ fun ProfileScreen(navController: NavController) {
                     verdict = ScanVerdict.Invalid
                     scan.animateTo(1f, tween(1950, easing = LinearEasing))
                     haptics.performHapticFeedback(HapticFeedbackType.Reject)
-                    stage = HeaderStage.Invalid
+                    if (revision == cardRevision) stage = HeaderStage.Invalid
                 }
             }
         }
     }
 
-    BackHandler(enabled = stage == HeaderStage.Expanded || stage == HeaderStage.Invalid || stage == HeaderStage.Pulling) { collapse() }
+    BackHandler(enabled = stage != HeaderStage.Collapsed && stage != HeaderStage.Story) { collapse() }
 
     // on its side the card sits at the left and the cards at the right; the recap only plays upright
     val landscape = com.mochyy.mochymusic.ui.utils.isLandscapeLayout()
@@ -796,9 +822,10 @@ fun ProfileScreen(navController: NavController) {
                         ListeningTimeCard(totalListeningMs, onViewStats = { navController.navigate("stats") })
                         Spacer(Modifier.height(16.dp))
                         VersionCard(
-                            updateHeadline = null,
-                            onCardClick = { zoomOutState.showAboutSheet() },
-                            onPillClick = { zoomOutState.showAboutSheet() },
+                            updateHeadline = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)
+                                ?.let { "Update available: " + it.release.version },
+                            onCardClick = { zoomOutState.showUpdateSheet(updateState) },
+                            onPillClick = { zoomOutState.showUpdateSheet(updateState) },
                         )
                         Spacer(Modifier.height(28.dp))
                         Text(stringResource(R.string.profile_settings_title), style = PageTitle.copy(fontSize = 15.sp), modifier = Modifier.padding(start = 2.dp, bottom = 10.dp))

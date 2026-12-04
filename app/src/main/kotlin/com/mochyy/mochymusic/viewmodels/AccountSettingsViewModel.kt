@@ -15,6 +15,7 @@ import com.mochyy.mochymusic.constants.InnerTubeCookieKey
 import com.mochyy.mochymusic.constants.VisitorDataKey
 import com.mochyy.mochymusic.utils.SyncUtils
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.SecretStorageException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,22 +29,26 @@ class AccountSettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     fun logoutAndClearSyncedContent(context: Context, onCookieChange: (String) -> Unit) {
+        val revision = App.beginAccountChange()
         viewModelScope.launch(Dispatchers.IO) {
-
-            syncUtils.clearAllSyncedContent()
-
-            App.forgetAccount(context)
-
-            onCookieChange("")
+            try {
+                val applied = syncUtils.withAccountCleanup { clear ->
+                    App.forgetAccount(context, revision = revision, beforeClear = clear)
+                }
+                withContext(Dispatchers.Main) { if (applied && App.ownsAccountChange(revision)) onCookieChange("") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { com.mochyy.mochymusic.utils.reportException(error) }
         }
     }
 
     fun logoutKeepData(context: Context, onCookieChange: (String) -> Unit) {
+        val revision = App.beginAccountChange()
         viewModelScope.launch(Dispatchers.IO) {
-            App.forgetAccount(context)
-            withContext(Dispatchers.Main) {
-                onCookieChange("")
-            }
+            try {
+                val applied = syncUtils.withAccountCleanup { App.forgetAccount(context, revision = revision) }
+                withContext(Dispatchers.Main) { if (applied && App.ownsAccountChange(revision)) onCookieChange("") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { com.mochyy.mochymusic.utils.reportException(error) }
         }
     }
 
@@ -56,18 +61,27 @@ class AccountSettingsViewModel @Inject constructor(
         accountEmail: String,
         accountChannelHandle: String,
     ) {
+        val revision = App.beginAccountChange()
         viewModelScope.launch(Dispatchers.IO) {
-            context.dataStore.edit { settings ->
-                settings[InnerTubeCookieKey] = cookie
-                settings[VisitorDataKey] = visitorData
-                settings[DataSyncIdKey] = dataSyncId
-                settings[AccountNameKey] = accountName
-                settings[AccountEmailKey] = accountEmail
-                settings[AccountChannelHandleKey] = accountChannelHandle
+            try {
+                if (!App.commitAccountChange(revision) { context.dataStore.edit { settings ->
+                    settings[InnerTubeCookieKey] = cookie
+                    settings[VisitorDataKey] = visitorData
+                    settings[DataSyncIdKey] = dataSyncId
+                    settings[AccountNameKey] = accountName
+                    settings[AccountEmailKey] = accountEmail
+                    settings[AccountChannelHandleKey] = accountChannelHandle
+                } }) return@launch
+            } catch (_: SecretStorageException) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, "Couldn't securely save your login. Please try again.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                return@launch
             }
             withContext(Dispatchers.Main) {
-                val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                intent?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                if (!App.ownsAccountChange(revision)) return@withContext
+                val intent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return@withContext
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 context.startActivity(intent)
                 Runtime.getRuntime().exit(0)
             }

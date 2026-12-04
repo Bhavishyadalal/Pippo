@@ -25,6 +25,9 @@ import com.mochyy.mochymusic.db.entities.SongAlbumMap
 import com.mochyy.mochymusic.db.entities.SongArtistMap
 import com.mochyy.mochymusic.db.entities.SongEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -65,77 +68,75 @@ suspend fun importLocalAudio(
     val albumTitle = metadata.album?.trim()?.takeIf { it.isNotEmpty() }
     val albumArtist = metadata.albumArtist?.trim()?.takeIf { it.isNotEmpty() } ?: metadata.artist
 
-    withContext(Dispatchers.IO) {
-        database.transaction {
-            insert(
-                SongEntity(
-                    id = songId,
-                    title = metadata.title,
-                    duration = metadata.durationSeconds,
-                    thumbnailUrl = thumbnailUrl,
-                    albumName = metadata.album,
-                    isLocal = true,
-                    inLibrary = LocalDateTime.now(),
-                    localUri = uri.toString(),
-                ),
-            )
+    database.withTransaction {
+        insert(
+            SongEntity(
+                id = songId,
+                title = metadata.title,
+                duration = metadata.durationSeconds,
+                thumbnailUrl = thumbnailUrl,
+                albumName = metadata.album,
+                isLocal = true,
+                inLibrary = LocalDateTime.now(),
+                localUri = uri.toString(),
+            ),
+        )
 
-            val artistName = metadata.artist
-            val artistId = artistByName(artistName)?.id
-                ?: ArtistEntity.generateArtistId()
-            insert(
-                ArtistEntity(
-                    id = artistId,
-                    name = artistName,
-                    isLocal = true,
-                ),
-            )
-            insert(
-                SongArtistMap(
-                    songId = songId,
-                    artistId = artistId,
-                    position = 0,
-                ),
-            )
+        val artistName = metadata.artist
+        val artistId = artistByName(artistName)?.id
+            ?: ArtistEntity.generateArtistId()
+        insert(
+            ArtistEntity(
+                id = artistId,
+                name = artistName,
+                isLocal = true,
+            ),
+        )
+        insert(
+            SongArtistMap(
+                songId = songId,
+                artistId = artistId,
+                position = 0,
+            ),
+        )
 
-            if (albumTitle != null) {
-                linkLocalAlbum(songId, albumTitle, albumArtist, metadata.year, metadata.discNumber, metadata.trackNumber, thumbnailUrl)
-            }
+        if (albumTitle != null) {
+            linkLocalAlbum(songId, albumTitle, albumArtist, metadata.year, metadata.discNumber, metadata.trackNumber, thumbnailUrl)
+        }
 
-            embeddedLyrics?.let { lyrics ->
-                upsert(
-                    com.mochyy.mochymusic.db.entities.LyricsEntity(
-                        id = songId,
-                        lyrics = lyrics,
-                        provider = com.mochyy.mochymusic.lyrics.EmbeddedLyrics.Provider,
-                    ),
-                )
-            }
-
-            val mimeType = metadata.mimeType ?: "audio/mpeg"
-            val codecs = when {
-                mimeType.contains("flac") -> "flac"
-                isAlac -> "alac"
-                mimeType.contains("opus") || mimeType.contains("ogg") -> "opus"
-                isMp4(mimeType) || mimeType.contains("aac") -> "mp4a.40.2"
-                mimeType.contains("wav") -> "pcm"
-                else -> "mp3"
-            }
+        embeddedLyrics?.let { lyrics ->
             upsert(
-                FormatEntity(
+                com.mochyy.mochymusic.db.entities.LyricsEntity(
                     id = songId,
-                    itag = -1,
-                    mimeType = mimeType,
-                    codecs = codecs,
-                    bitrate = metadata.bitrate ?: 0,
-                    sampleRate = metadata.sampleRate,
-                    contentLength = 0L,
-                    loudnessDb = null,
-                    perceptualLoudnessDb = null,
-                    playbackUrl = null,
+                    lyrics = lyrics,
+                    provider = com.mochyy.mochymusic.lyrics.EmbeddedLyrics.Provider,
                 ),
             )
         }
+
+        val mimeType = metadata.mimeType ?: "audio/mpeg"
+        val codecs = when {
+            mimeType.contains("flac") -> "flac"
+            isAlac -> "alac"
+            mimeType.contains("opus") || mimeType.contains("ogg") -> "opus"
+            isMp4(mimeType) || mimeType.contains("aac") -> "mp4a.40.2"
+            mimeType.contains("wav") -> "pcm"
+            else -> "mp3"
+        }
+        upsert(
+            FormatEntity(
+                id = songId,
+                itag = -1,
+                mimeType = mimeType,
+                codecs = codecs,
+                bitrate = metadata.bitrate ?: 0,
+                sampleRate = metadata.sampleRate,
+                contentLength = 0L,
+                loudnessDb = null,
+                perceptualLoudnessDb = null,
+                playbackUrl = null,
+            ),
+        )
     }
     return songId
 }
@@ -197,6 +198,7 @@ suspend fun importSharedAudio(
     }
 
     val directory = File(context.filesDir, "shared_audio/${UUID.randomUUID()}")
+    var copiedUri: Uri? = null
     try {
         val copy = withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
@@ -208,12 +210,36 @@ suspend fun importSharedAudio(
             if (!directory.mkdirs()) throw IOException("Could not create the imported audio directory")
             File(directory, name).also { file ->
                 val input = resolver.openInputStream(shared) ?: throw IOException("Could not open the shared audio file")
-                input.use { source -> file.outputStream().use { source.copyTo(it) } }
+                input.use { source ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        val budget = (directory.usableSpace - 32L * 1024 * 1024).coerceAtLeast(0L)
+                        var copied = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            if (count.toLong() > budget - copied) throw IOException("Not enough storage to import audio")
+                            output.write(buffer, 0, count)
+                            copied += count
+                        }
+                        if (copied == 0L) throw IOException("The shared audio file is empty")
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
             }
         }
-        importLocalAudio(context, database, Uri.fromFile(copy))
+        val uri = Uri.fromFile(copy)
+        copiedUri = uri
+        importLocalAudio(context, database, uri)
     } catch (e: Exception) {
-        directory.deleteRecursively()
+        // Cancellation can arrive after Room commits. Keep the file if the library now owns it.
+        withContext(NonCancellable + Dispatchers.IO) {
+            val uri = copiedUri
+            if (uri == null || runCatching { uri.toString() !in database.localUris() }.getOrDefault(false)) {
+                directory.deleteRecursively()
+            }
+        }
         throw e
     }
 }

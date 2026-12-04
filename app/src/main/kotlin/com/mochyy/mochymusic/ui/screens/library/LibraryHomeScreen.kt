@@ -7,6 +7,14 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.runtime.produceState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import com.mochyy.mochymusic.viewmodels.LibraryRead
+import com.mochyy.mochymusic.viewmodels.groupShelfAlbums
+import com.mochyy.mochymusic.db.entities.Artist
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,19 +77,26 @@ fun LibraryHomeScreen(
     val playerConnection = LocalPlayerConnection.current
     val menuState = LocalMenuState.current
 
-    val pinnedItems by viewModel.pinnedItems.collectAsState()
-    val songs by viewModel.songs.collectAsState()
-    val artists by viewModel.artists.collectAsState()
-    val albums by viewModel.albums.collectAsState()
-    val playlists by viewModel.playlists.collectAsState()
-    val likedSongs by viewModel.likedSongs.collectAsState()
+    val pinnedItemsRead by viewModel.pinnedItemsRead.collectAsStateWithLifecycle()
+    val pinnedItems = pinnedItemsRead.value.orEmpty()
+    val songsRead by viewModel.songsRead.collectAsStateWithLifecycle()
+    val songs = songsRead.value.orEmpty()
+    val artistsRead by viewModel.artistsRead.collectAsStateWithLifecycle()
+    val artists = artistsRead.value.orEmpty()
+    val albumsRead by viewModel.albumsRead.collectAsStateWithLifecycle()
+    val albums = albumsRead.value.orEmpty()
+    val playlistsRead by viewModel.playlistsRead.collectAsStateWithLifecycle()
+    val playlists = playlistsRead.value.orEmpty()
+    val likedSongsRead by viewModel.likedSongsRead.collectAsStateWithLifecycle()
+    val likedSongs = likedSongsRead.value.orEmpty()
     val importProgress by viewModel.importProgress.collectAsState()
     val downloads by importViewModel.downloads.collectAsState()
     val localImports by importViewModel.localImports.collectAsState()
 
     var tab by rememberSaveable { mutableStateOf(LibraryTab.All) }
     // only the open tab's shelf is collected; null while it is first read
-    val shelfData = tab.shelf?.let { collectShelfTabData(viewModel, it) }
+    val shelfRead = tab.shelf?.let { collectShelfTabRead(viewModel, it) }
+    val shelfData = shelfRead?.data
     val localActions = rememberLocalImportActions(importViewModel)
 
     // read inside the Cached tab's rows only, so playback changes don't recompose this screen
@@ -91,19 +106,49 @@ fun LibraryHomeScreen(
     val profilePicStr by rememberPreference(ProfilePicUriKey, defaultValue = "")
     val (hideImportBanner, onHideImportBannerChange) = rememberPreference(HideLibraryImportBannerKey, defaultValue = false)
 
-    var query by remember { mutableStateOf(TextFieldValue()) }
-    val results = remember(query.text, songs, artists, albums, playlists, tab, shelfData) {
-        val q = query.text.trim()
-        when {
-            q.isBlank() -> emptyList()
-            tab.shelf != null -> shelfData?.let { searchShelf(q, it.songs, it.artists, it.albums, it.playlists) }.orEmpty()
-            else -> searchLibrary(q, songs, artists, albums, playlists)
-        }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val importedSourcesRead = if (tab == LibraryTab.Imported) viewModel.importedSourcesRead.collectAsStateWithLifecycle().value else null
+    val playlistSourcesRead = if (tab == LibraryTab.Imported) viewModel.playlistSourcesRead.collectAsStateWithLifecycle().value else null
+    val importedAlbumsRead = if (tab == LibraryTab.Imported) viewModel.importedAlbumsRead.collectAsStateWithLifecycle().value else null
+    val importedSearchRead = if (tab == LibraryTab.Imported && query.text.isNotBlank()) viewModel.importedSearchSongsRead.collectAsStateWithLifecycle().value else null
+    val importedSongs = importedSearchRead?.value.orEmpty()
+    val playlistSources = playlistSourcesRead?.value.orEmpty()
+    val requiredReads: List<LibraryRead<*>> = when (tab) {
+        LibraryTab.All -> listOf(pinnedItemsRead, songsRead, artistsRead, albumsRead, playlistsRead, likedSongsRead)
+        LibraryTab.Imported -> if (query.text.isNotBlank()) {
+            listOfNotNull(importedSearchRead, playlistSourcesRead, playlistsRead)
+        } else listOfNotNull(importedSourcesRead, playlistSourcesRead, importedAlbumsRead, playlistsRead)
+        else -> emptyList()
     }
-    val services = if (tab == LibraryTab.Imported && query.text.isBlank()) {
-        val importedSources by viewModel.importedSources.collectAsState()
-        val playlistSources by viewModel.playlistSources.collectAsState()
-        val importedAlbums by viewModel.importedAlbums.collectAsState()
+    val readFailed = requiredReads.any { it.failed } || shelfRead?.failed == true
+    val reading = requiredReads.any { it.value == null } || (tab.shelf != null && shelfData == null)
+    // Use an identity token so previous query results cannot be shown under a new query.
+    val searchRequest = remember(query.text, songs, artists, albums, playlists, tab, shelfData, importedSongs, playlistSources, reading, readFailed) { Any() }
+    val searchResponse by produceState<Pair<Any, List<YTItem>>?>(null, searchRequest) {
+        if (query.text.isBlank() || reading) return@produceState
+        val q = query.text.trim()
+        val activeTab = tab
+        delay(100)
+        val found = withContext(Dispatchers.Default) {
+            when {
+                activeTab.shelf != null -> shelfData?.let { searchShelf(q, it.songs, it.artists, it.albums, it.playlists) }.orEmpty()
+                activeTab == LibraryTab.Imported -> {
+                    val importedArtists = importedSongs.flatMap { it.artists }
+                        .filter { it.isYouTubeArtist || it.isLocal }
+                        .groupBy { it.id }
+                        .map { (_, entries) -> Artist(artist = entries.first(), songCount = entries.size) }
+                    searchShelf(q, importedSongs, importedArtists, groupShelfAlbums(importedSongs),
+                        playlists.filter { playlistSources[it.id]?.isListed == true })
+                }
+                else -> searchLibrary(q, songs, artists, albums, playlists)
+            }
+        }
+        value = searchRequest to found
+    }
+    val results = searchResponse?.takeIf { it.first === searchRequest }?.second
+    val services = if (tab == LibraryTab.Imported && query.text.isBlank() && !reading) {
+        val importedSources = importedSourcesRead?.value.orEmpty()
+        val importedAlbums = importedAlbumsRead?.value.orEmpty()
         remember(importedSources, playlists, playlistSources, importedAlbums) {
             importedServices(importedSources, playlists, playlistSources, importedAlbums)
         }
@@ -126,6 +171,7 @@ fun LibraryHomeScreen(
             searchPlaceholder = when (tab) {
                 LibraryTab.Local -> stringResource(R.string.library_local_search)
                 LibraryTab.Cached -> stringResource(R.string.library_cached_search)
+                LibraryTab.Imported -> stringResource(R.string.pippo_library_imported_search)
                 else -> stringResource(R.string.library_all_search)
             },
             query = query,
@@ -148,10 +194,26 @@ fun LibraryHomeScreen(
                     onSelect = { tab = it },
                     modifier = Modifier.padding(horizontal = SearchHorizontalPadding),
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
             }
 
+            if (reading) {
+                if (tab == LibraryTab.All || tab == LibraryTab.Local) {
+                    libraryProgressCards(downloads, localImports, openTransfer)
+                }
+                item(key = "library_loading") {
+                    if (readFailed) LibraryEmptyState(text = stringResource(R.string.pippo_library_read_failed))
+                    else LibraryLoadingState()
+                }
+                return@LibraryScaffold
+            }
+
+            if (readFailed) item(key = "library_stale_warning") { LibraryEmptyState(text = stringResource(R.string.pippo_library_read_failed)) }
             if (query.text.isNotBlank()) {
+                if (results == null) {
+                    item(key = "search_loading") { LibraryLoadingState() }
+                    return@LibraryScaffold
+                }
                 librarySearchResults(
                     results = results,
                     query = query.text,
@@ -159,7 +221,7 @@ fun LibraryHomeScreen(
                         if (shelfData != null) {
                             openShelfResult(item, shelfData, navController, playerConnection)
                         } else {
-                            openLibraryItem(item, navController, playerConnection, songs)
+                            openLibraryItem(item, navController, playerConnection, if (tab == LibraryTab.Imported) importedSongs else songs)
                         }
                     },
                 )
@@ -192,6 +254,7 @@ fun LibraryHomeScreen(
                         } else {
                             null
                         },
+                        onAddMusic = openImportSheet,
                         onOpen = { item -> openLibraryItem(item, navController, playerConnection, songs) },
                         onUnpin = viewModel::unpin,
                         navController = navController,
@@ -287,6 +350,7 @@ private fun LazyListScope.libraryAllTab(
     playlistCovers: List<String?>,
     likedSongs: List<Song>,
     importBanner: (@Composable () -> Unit)?,
+    onAddMusic: () -> Unit,
     onOpen: (YTItem) -> Unit,
     onUnpin: (String) -> Unit,
     navController: NavController,
@@ -301,8 +365,15 @@ private fun LazyListScope.libraryAllTab(
     }
 
     // A completely empty library gets one honest message instead of four zero-count cards.
-    if (songs.isEmpty() && albums == 0 && artists == 0 && playlists == 0 && pinnedItems.isEmpty()) {
-        item(key = "empty") { LibraryEmptyState(text = stringResource(R.string.library_empty_import)) }
+    if (songs.isEmpty() && albums == 0 && artists == 0 && playlists == 0 && pinnedItems.isEmpty() && likedSongs.isEmpty()) {
+        item(key = "empty") {
+            LibraryEmptyState(
+                title = stringResource(R.string.pippo_library_empty_title),
+                text = stringResource(R.string.pippo_library_empty_detail),
+                actionLabel = stringResource(R.string.lib_picker_add_music),
+                onAction = onAddMusic,
+            )
+        }
         return
     }
 
@@ -410,11 +481,13 @@ private fun playShelf(
     startIndex: Int,
     playerConnection: com.mochyy.mochymusic.playback.PlayerConnection?,
 ) {
+    if (startIndex !in shelf.songs.indices) return
     playerConnection?.playQueue(
         ListQueue(
             title = shelf.kind.label,
+            collectionId = "library_shelf:${shelf.kind.key}",
             items = shelf.songs.map { it.toMediaItem() },
-            startIndex = startIndex.coerceAtLeast(0),
+            startIndex = startIndex,
         ),
     )
 }

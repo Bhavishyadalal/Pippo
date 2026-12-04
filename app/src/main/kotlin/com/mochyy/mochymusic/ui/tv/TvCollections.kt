@@ -90,11 +90,14 @@ internal fun TvAlbumScreen(viewModel: AlbumViewModel = hiltViewModel(), transfor
 @Composable
 internal fun TvOnlinePlaylistScreen(viewModel: OnlinePlaylistViewModel = hiltViewModel(), transformKey: String? = null) {
     val playlist by viewModel.playlist.collectAsState()
-    val songs by viewModel.playlistSongs.collectAsState()
+    val occurrences by viewModel.visibleOccurrences.collectAsState()
     val loading by viewModel.isLoading.collectAsState()
     val actions = LocalTvActions.current
-    val tracks = remember(songs) {
-        songs.map { TvTrack(it.id, it.title, it.artists.joinToString { a -> a.name }, it.thumbnail, it.duration ?: 0, it.tvRef()) }
+    val tracks = remember(occurrences) {
+        occurrences.map { (key, song) ->
+            TvTrack(song.id, song.title, song.artists.joinToString { it.name }, song.thumbnail,
+                song.duration ?: 0, song.tvRef(), key, song.setVideoId?.takeIf(String::isNotBlank))
+        }
     }
     TvTrackListPage(
         title = playlist?.title.orEmpty(),
@@ -103,7 +106,17 @@ internal fun TvOnlinePlaylistScreen(viewModel: OnlinePlaylistViewModel = hiltVie
         tracks = tracks,
         loading = loading,
         transformKey = transformKey,
-        onPlay = { index, shuffled -> actions.playItems(songs, index, playlist?.title, shuffled) },
+        onPlay = { index, shuffled ->
+            val current = playlist
+            val selected = occurrences.getOrNull(index)
+            if (current != null && selected != null) {
+                val page = viewModel.playbackPage()
+                val start = page.occurrences.indexOfFirst { it.key == selected.key }
+                if (start >= 0) actions.playOnlinePlaylist(
+                    current, page.songs, page.continuation, page.consumed, page.hideVideos, start, shuffled,
+                )
+            }
+        },
     )
 }
 
@@ -113,7 +126,7 @@ internal fun TvLocalPlaylistScreen(viewModel: LocalPlaylistViewModel = hiltViewM
     val entries by viewModel.playlistSongs.collectAsState()
     val actions = LocalTvActions.current
     val songs = remember(entries) { entries.map { it.song } }
-    val tracks = remember(songs) { songs.map { it.tvTrack() } }
+    val tracks = remember(entries) { entries.map { it.song.tvTrack().copy(occurrenceKey = "local:${it.map.id}") } }
     TvTrackListPage(
         title = playlist?.playlist?.name.orEmpty(),
         subtitle = pluralStringResource(R.plurals.tv_song_count, songs.size, songs.size),

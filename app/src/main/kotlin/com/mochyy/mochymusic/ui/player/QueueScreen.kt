@@ -50,6 +50,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -81,7 +84,7 @@ private val RowArtTop = (60.dp - RowArtSize) / 2
 private val RowArtShape = RoundedCornerShape(8.dp)
 
 /** The handle's touch target. Centred on the button column below (34dp at [PlayerHorizontalPadding]). */
-private val HandleSize = 44.dp
+private val HandleSize = 48.dp
 private val RowEndPadding = PlayerHorizontalPadding + 17.dp - HandleSize / 2
 
 private val RowHighlightInset = 10.dp
@@ -144,6 +147,7 @@ fun QueueScreen(
     val haptic = LocalHapticFeedback.current
 
     val playerRows = remember(queueItems, currentIndex) { buildQueueRows(queueItems, currentIndex) }
+    val sectionSongs = remember(playerRows) { playerRows.filterIsInstance<QueueRow.Song>().groupBy { it.section } }
 
     // The list's own copy while a drag is reordering it. Moves land here straight away and reach
     // the player once, when the finger lifts - one timeline change per drag rather than one per
@@ -151,19 +155,31 @@ fun QueueScreen(
     var localRows by remember { mutableStateOf<List<QueueRow>?>(null) }
     var draggingSection by remember { mutableStateOf<QueueSection?>(null) }
     var awaitingCommit by remember { mutableStateOf(false) }
+    var dragCurrentUid by remember { mutableStateOf<Int?>(null) }
+    var dragOrder by remember { mutableStateOf(emptyList<Int>()) }
+    var pendingOrder by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val rows = localRows ?: playerRows
 
     // The committed order comes back from the player as a new playerRows: switch back to it then.
     LaunchedEffect(playerRows) {
         if (draggingSection == null) {
-            localRows = null
-            awaitingCommit = false
+            val pending = pendingOrder
+            val currentUid = queueItems.getOrNull(currentIndex)?.uid
+            val index = pending?.let { request -> playerRows.indexOfFirst { (it as? QueueRow.Song)?.item?.uid == request.first } } ?: -1
+            if (!awaitingCommit || pending == null || index < 0 ||
+                currentUid != dragCurrentUid || precedingUid(playerRows, index, currentUid) == pending.second
+            ) {
+                localRows = null
+                pendingOrder = null
+                awaitingCommit = false
+            }
         }
     }
     LaunchedEffect(awaitingCommit) {
         if (awaitingCommit) {
             delay(CommitWaitMs)
             localRows = null
+            pendingOrder = null
             awaitingCommit = false
         }
     }
@@ -199,12 +215,22 @@ fun QueueScreen(
         val playerIndex = moved?.let { song -> playerRows.indexOfFirst { it.key == song.key } } ?: -1
         val newAfter = moved?.let { precedingUid(local, index, currentUid) }
         val oldAfter = precedingUid(playerRows, playerIndex, currentUid)
-        if (section == null || moved == null || playerIndex < 0 || newAfter == null || newAfter == oldAfter) {
+        val live = playerConnection.queueSnapshot.value
+        val liveCurrentUid = live.items.getOrNull(live.currentIndex)?.uid
+        if (section == null || moved == null || playerIndex < 0 || newAfter == null || newAfter == oldAfter ||
+            currentUid != dragCurrentUid || liveCurrentUid != dragCurrentUid ||
+            live.items.map { it.uid } != dragOrder
+        ) {
             localRows = null
             return
         }
-        playerConnection.moveQueueItem(moved.item.uid, newAfter)
+        pendingOrder = moved.item.uid to newAfter
         awaitingCommit = true
+        if (!playerConnection.moveQueueItem(moved.item.uid, newAfter)) {
+            pendingOrder = null
+            awaitingCommit = false
+            localRows = null
+        }
     }
 
     // Like the lyrics: scroll down and the controls slide away so the list has the screen, scroll
@@ -394,11 +420,33 @@ fun QueueScreen(
                         modifier = enter,
                         // Only rows of the section being dragged in take part, so a song can't be
                         // dropped into another section (or into History) by dragging past a header.
-                        enabled = row.section.reorderable &&
+                        enabled = row.section.reorderable && !awaitingCommit &&
                             (draggingSection == null || draggingSection == row.section),
                     ) { isDragging ->
                         val uid = row.item.uid
                         val nowPlaying = row.section == QueueSection.NOW_PLAYING
+                        val removeLabel = stringResource(R.string.remove_from_queue)
+                        val nextLabel = stringResource(R.string.play_next)
+                        val earlierLabel = stringResource(R.string.pippo_queue_move_earlier)
+                        val laterLabel = stringResource(R.string.pippo_queue_move_later)
+                        val accessible = if (draggingSection != null || awaitingCommit || nowPlaying) emptyList() else buildList {
+                            add(CustomAccessibilityAction(removeLabel) { playerConnection.removeQueueItems(listOf(uid)); true })
+                            add(CustomAccessibilityAction(nextLabel) { playerConnection.playQueueItemNext(uid); true })
+                            if (row.section.reorderable) {
+                                val sameSection = sectionSongs[row.section].orEmpty()
+                                val index = sameSection.indexOfFirst { it.item.uid == uid }
+                                if (index > 0) {
+                                    val previous = sameSection[index - 1].item.uid
+                                    val before = playerRows.indexOfFirst { (it as? QueueRow.Song)?.item?.uid == previous }
+                                    val anchor = precedingUid(playerRows, before, queueItems.getOrNull(currentIndex)?.uid)
+                                    if (anchor != null) add(CustomAccessibilityAction(earlierLabel) { playerConnection.moveQueueItem(uid, anchor) })
+                                }
+                                if (index >= 0 && index < sameSection.lastIndex) {
+                                    val anchor = sameSection[index + 1].item.uid
+                                    add(CustomAccessibilityAction(laterLabel) { playerConnection.moveQueueItem(uid, anchor) })
+                                }
+                            }
+                        }
                         SwipeActionsBox(
                             // The song playing can't be removed or moved next.
                             enabled = draggingSection == null && !nowPlaying,
@@ -422,10 +470,11 @@ fun QueueScreen(
                                 dimmed = row.section == QueueSection.HISTORY,
                                 nowPlaying = nowPlaying,
                                 isDragging = isDragging,
+                                accessibleActions = accessible,
                                 onClick = {
                                     if (nowPlaying) playerConnection.togglePlayPause() else playerConnection.playQueueItem(uid)
                                 },
-                                handle = if (!row.section.reorderable) {
+                                handle = if (!row.section.reorderable || awaitingCommit) {
                                     null
                                 } else {
                                     {
@@ -436,6 +485,8 @@ fun QueueScreen(
                                                 .draggableHandle(
                                                     onDragStarted = {
                                                         localRows = rows
+                                                        dragCurrentUid = queueItems.getOrNull(currentIndex)?.uid
+                                                        dragOrder = queueItems.map { it.uid }
                                                         draggingSection = row.section
                                                         haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                                                     },
@@ -447,7 +498,7 @@ fun QueueScreen(
                                         ) {
                                             Icon(
                                                 painter = painterResource(R.drawable.queue_drag_handle),
-                                                contentDescription = null,
+                                                contentDescription = stringResource(R.string.pippo_queue_reorder),
                                                 tint = Color.White.copy(alpha = if (isDragging) 0.9f else 0.5f),
                                                 modifier = Modifier.size(22.dp),
                                             )
@@ -631,6 +682,7 @@ private fun QueueSongRow(
     /** The song playing: a light highlight and the playing bars over its cover. */
     nowPlaying: Boolean,
     isDragging: Boolean,
+    accessibleActions: List<CustomAccessibilityAction>,
     onClick: () -> Unit,
     handle: (@Composable () -> Unit)?,
 ) {
@@ -658,6 +710,7 @@ private fun QueueSongRow(
                     else -> Color.Transparent
                 }
             )
+            .semantics { customActions = accessibleActions }
             .clickable(
                 enabled = !isDragging,
                 interactionSource = interactionSource,

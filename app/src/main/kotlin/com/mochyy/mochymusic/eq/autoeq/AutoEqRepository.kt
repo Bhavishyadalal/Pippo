@@ -1,5 +1,15 @@
 package com.mochyy.mochymusic.eq.autoeq
 
+import android.util.AtomicFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import android.content.Context
 import android.net.Uri
 import com.mochyy.mochymusic.eq.data.ParametricEQ
@@ -65,49 +75,107 @@ class AutoEqRepository @Inject constructor(
 
     private val dir: File get() = File(context.filesDir, "autoeq").apply { mkdirs() }
     private val indexMutex = Mutex()
+    private val measurementMutex = Mutex()
 
     @Volatile private var models: List<AutoEqModel>? = null
 
-    /** the headphones, a to z; throws when there's neither a network nor a saved copy */
+    /** Use a valid saved index when offline; never publish a malformed or partial download. */
     suspend fun models(refresh: Boolean = false): List<AutoEqModel> = indexMutex.withLock {
         if (!refresh) models?.let { return it }
         withContext(Dispatchers.IO) {
             val file = File(dir, "INDEX.md")
             val stale = !file.exists() || System.currentTimeMillis() - file.lastModified() > IndexMaxAgeMs
-            val text = if (refresh || stale) {
-                runCatching { download("$ResultsBase/INDEX.md") }
-                    .onSuccess { file.writeText(it) }
-                    .onFailure { Timber.tag(Tag).w(it, "AutoEq index fetch failed") }
-                    .getOrNull() ?: file.takeIf { it.exists() }?.readText()
-                    ?: throw IOException("Couldn't reach the AutoEq database")
-            } else {
-                file.readText()
+            val existing = try {
+                readAtomic(file)?.let(::parseIndex)?.takeIf { it.isNotEmpty() }
+            } catch (error: Exception) {
+                Timber.tag(Tag).w(error, "AutoEq cached index is invalid")
+                null
             }
-            parseIndex(text).also { models = it }
+            val result = if (refresh || stale || existing == null) {
+                try {
+                    val text = download("$ResultsBase/INDEX.md")
+                    val parsed = parseIndex(text)
+                    if (parsed.isEmpty()) throw IOException("Empty AutoEq index")
+                    currentCoroutineContext().ensureActive()
+                    writeAtomic(file, text)
+                    parsed
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Timber.tag(Tag).w(error, "AutoEq index fetch failed")
+                    existing ?: models ?: throw error
+                }
+            } else existing
+            currentCoroutineContext().ensureActive()
+            result.also { models = it }
         }
     }
 
-    suspend fun measurement(entry: AutoEqEntry): AutoEqMeasurement = withContext(Dispatchers.IO) {
-        val folder = entry.path.substringAfterLast('/')
-        val base = "$ResultsBase/" + entry.path.split('/').joinToString("/") { Uri.encode(it) }
-        val cacheKey = entry.path.hashCode().toUInt().toString(16)
-        val csv = cached("$cacheKey.csv") { download("$base/${Uri.encode("$folder.csv")}") }
-        val txt = cached("$cacheKey.txt") { download("$base/${Uri.encode("$folder ParametricEQ.txt")}") }
-        parseMeasurement(entry, csv, txt)
+    suspend fun measurement(entry: AutoEqEntry): AutoEqMeasurement = measurementMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val folder = entry.path.substringAfterLast('/')
+            val base = "$ResultsBase/" + entry.path.split('/').joinToString("/") { Uri.encode(it) }
+            // Preserve existing cache filenames and offline compatibility.
+            val cacheKey = entry.path.hashCode().toUInt().toString(16)
+            val csvFile = File(dir, "$cacheKey.csv")
+            val txtFile = File(dir, "$cacheKey.txt")
+            try {
+                val csv = readAtomic(csvFile)
+                val txt = readAtomic(txtFile)
+                if (csv != null && txt != null) return@withContext parseMeasurement(entry, csv, txt)
+            } catch (error: Exception) {
+                Timber.tag(Tag).w(error, "AutoEq cached measurement is invalid")
+            }
+            val csv = download("$base/${Uri.encode("$folder.csv")}")
+            val txt = download("$base/${Uri.encode("$folder ParametricEQ.txt")}")
+            val parsed = parseMeasurement(entry, csv, txt)
+            currentCoroutineContext().ensureActive()
+            writeAtomic(csvFile, csv)
+            writeAtomic(txtFile, txt)
+            parsed
+        }
     }
 
-    private inline fun cached(name: String, fetch: () -> String): String {
-        val file = File(dir, name)
-        if (file.exists() && file.length() > 0) return file.readText()
-        return fetch().also { file.writeText(it) }
+    private fun readAtomic(file: File): String? =
+        try {
+            AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }.takeIf { it.isNotBlank() }
+        } catch (_: java.io.FileNotFoundException) {
+            null
+        }
+
+    private fun writeAtomic(file: File, text: String) {
+        val atomic = AtomicFile(file)
+        val output = atomic.startWrite()
+        try {
+            output.write(text.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (error: Throwable) {
+            atomic.failWrite(output)
+            throw error
+        }
     }
 
-    private fun download(url: String): String {
+    private suspend fun download(url: String): String = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder().url(url).header("User-Agent", "Pippo").build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("AutoEq ${response.code} for $url")
-            return response.body.string()
-        }
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val text = response.use {
+                        if (!it.isSuccessful) throw IOException("AutoEq ${it.code} for $url")
+                        it.body.string()
+                    }
+                    if (continuation.isActive) continuation.resume(text)
+                } catch (error: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+            }
+        })
     }
 
     companion object {
@@ -158,7 +226,7 @@ class AutoEqRepository @Inject constructor(
 
         internal fun parseMeasurement(entry: AutoEqEntry, csv: String, txt: String): AutoEqMeasurement {
             val lines = csv.lineSequence().filter { it.isNotBlank() }.toList()
-            val header = lines.first().split(',').map { it.trim().lowercase() }
+            val header = (lines.firstOrNull() ?: throw IOException("Empty AutoEq measurement")).split(',').map { it.trim().lowercase() }
             val fi = header.indexOf("frequency")
             val ri = header.indexOf("raw")
             val ti = header.indexOf("target")
@@ -168,8 +236,10 @@ class AutoEqRepository @Inject constructor(
                 val f = cells.getOrNull(fi)?.toDoubleOrNull() ?: return@mapNotNull null
                 val r = cells.getOrNull(ri)?.toDoubleOrNull() ?: return@mapNotNull null
                 val t = if (ti >= 0) cells.getOrNull(ti)?.toDoubleOrNull() ?: 0.0 else 0.0
+                if (!f.isFinite() || f <= 0 || !r.isFinite() || !t.isFinite()) return@mapNotNull null
                 Triple(f, r, t)
             }
+            if (rows.size < 2 || rows.zipWithNext().any { (a, b) -> a.first >= b.first }) throw IOException("Invalid AutoEq frequency data")
             return AutoEqMeasurement(
                 entry = entry,
                 frequencies = DoubleArray(rows.size) { rows[it].first },

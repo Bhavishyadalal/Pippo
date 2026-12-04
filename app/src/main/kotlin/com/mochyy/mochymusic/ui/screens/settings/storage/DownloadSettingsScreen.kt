@@ -24,8 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import com.mochyy.mochymusic.ui.screens.audiolab.qualityChoiceInput
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -63,7 +63,6 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.DownloadFolderKey
 import com.mochyy.mochymusic.constants.DownloadProviderKey
 import com.mochyy.mochymusic.constants.DownloadQuality
-import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.ModuleFeature
 import com.mochyy.mochymusic.modules.SourceModules
@@ -80,8 +79,8 @@ import com.mochyy.mochymusic.ui.screens.audiolab.downloadDetailRes
 import com.mochyy.mochymusic.ui.screens.audiolab.downloadTitleRes
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import com.mochyy.mochymusic.ui.theme.PippoColors
-import com.mochyy.mochymusic.utils.rememberEnumPreference
 import com.mochyy.mochymusic.utils.rememberPreference
+import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.viewmodels.ModulesViewModel
 import com.mochyy.mochymusic.viewmodels.StorageViewModel
 import kotlinx.coroutines.Dispatchers
@@ -99,9 +98,10 @@ fun DownloadSettingsScreen(
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val (quality, setQuality) = rememberEnumPreference(DownloadQualityKey, DownloadQuality.HIGH)
+    val quality by modules.downloadQuality.collectAsState()
+    val effectiveQuality = quality ?: DownloadQuality.HIGH
     val (provider, setProvider) = rememberPreference(DownloadProviderKey, "")
-    val (folder, setFolder) = rememberPreference(DownloadFolderKey, "")
+    val (folder) = rememberPreference(DownloadFolderKey, "")
     val entries by modules.entries.collectAsState()
     val saved by storage.downloads.collectAsState()
     val providerFailures by storage.downloadProviderFailures.collectAsState()
@@ -111,10 +111,10 @@ fun DownloadSettingsScreen(
 
     val eligible = buildList {
         add("")
-        if (SourceModules.supportsDownloadQuality(SourceModules.YouTubeId, quality)) add(SourceModules.YouTubeId)
+        if (SourceModules.supportsDownloadQuality(SourceModules.YouTubeId, effectiveQuality)) add(SourceModules.YouTubeId)
         entries.filter { entry ->
             entry.enabled && entry.downloadsAllowed && entry.adds(ModuleFeature.AudioSource) &&
-                SourceModules.supportsDownloadQuality(entry.id, quality) &&
+                SourceModules.supportsDownloadQuality(entry.id, effectiveQuality) &&
                 (entry.module.signIn == null || entry.account is AccountState.SignedIn)
         }.forEach { add(it.id) }
     }
@@ -127,7 +127,7 @@ fun DownloadSettingsScreen(
             else -> modules.nameOf(id)
         }
     }
-    val currentProviderFailed = provider.isNotEmpty() && (provider to quality) in providerFailures.values
+    val currentProviderFailed = provider.isNotEmpty() && (provider to effectiveQuality) in providerFailures.values
 
     val tree = remember(folder) { folder.takeIf(String::isNotBlank)?.toUri() }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -146,7 +146,8 @@ fun DownloadSettingsScreen(
         }
     }
     val copying = work.any { !it.state.isFinished }
-    val copyFailed = work.any { it.state == WorkInfo.State.FAILED }
+    val copyFailed = work.any { it.state == WorkInfo.State.FAILED } &&
+        saved?.any { !it.inChosenFolder } == true
     var pickerFailed by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
         if (result != null) {
@@ -154,7 +155,12 @@ fun DownloadSettingsScreen(
                 resolver.takePersistableUriPermission(
                     result, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
-                setFolder(result.toString())
+                com.mochyy.mochymusic.utils.PreferencesCache.set(
+                    context.applicationContext.dataStore, DownloadFolderKey, result.toString(), context,
+                    onCommitted = {
+                        (context.applicationContext as com.mochyy.mochymusic.App).downloadRequests.get().storageChanged()
+                    },
+                )
                 permissionRefresh++
             }.isFailure
         }
@@ -196,7 +202,7 @@ fun DownloadSettingsScreen(
         LabCard(padding = 16.dp) {
             DownloadCardHeader(R.drawable.equalizer, stringResource(R.string.download_settings_quality))
             Spacer(Modifier.height(14.dp))
-            DownloadQualityChoices(quality, setQuality)
+            DownloadQualityChoices(quality, modules::setDownloadQuality)
             Spacer(Modifier.height(10.dp))
             DownloadSettingNote(stringResource(R.string.download_settings_quality_note))
         }
@@ -247,7 +253,12 @@ fun DownloadSettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 DownloadAction(stringResource(R.string.download_settings_use_app_storage), R.drawable.close) {
                     pickerFailed = false
-                    setFolder("")
+                    com.mochyy.mochymusic.utils.PreferencesCache.set(
+                        context.applicationContext.dataStore, DownloadFolderKey, "", context,
+                        onCommitted = {
+                            (context.applicationContext as com.mochyy.mochymusic.App).downloadRequests.get().storageChanged()
+                        },
+                    )
                 }
             }
             if (copyFailed && !copying && selectedFolder?.writable == true) {
@@ -287,9 +298,13 @@ private fun DownloadCardHeader(icon: Int, title: String, detail: String? = null)
 }
 
 @Composable
-private fun DownloadQualityChoices(quality: DownloadQuality, onPick: (DownloadQuality) -> Unit) {
+internal fun DownloadQualityChoices(
+    quality: DownloadQuality?,
+    onPick: (DownloadQuality) -> Unit,
+    allowGrid: Boolean = true,
+) {
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-        val columns = if (maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.25f) 2 else 1
+        val columns = if (allowGrid && maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.25f) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DownloadQuality.entries.chunked(columns).forEach { row ->
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -304,12 +319,7 @@ private fun DownloadQualityChoices(quality: DownloadQuality, onPick: (DownloadQu
                                 .clip(shape)
                                 .background(fill)
                                 .border(1.dp, if (selected) Color.White.copy(alpha = 0.28f) else LabColors.StageLine, shape)
-                                .selectable(
-                                    selected = selected,
-                                    interactionSource = press,
-                                    indication = RemoteFocus,
-                                    role = Role.RadioButton,
-                                ) { onPick(option) }
+                                .qualityChoiceInput(selected, true, press) { onPick(option) }
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {

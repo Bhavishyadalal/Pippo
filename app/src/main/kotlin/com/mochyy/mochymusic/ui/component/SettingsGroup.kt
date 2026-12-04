@@ -44,6 +44,15 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +104,6 @@ private fun ClassicItems(items: List<SettingsItem>) {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        val visibleItems = items.filter { it.isVisible }
         items.forEach { item ->
             AnimatedVisibility(
                 visible = item.isVisible,
@@ -181,7 +189,7 @@ private fun ClusterRows(cluster: ItemCluster) {
     )
 
     // Expanded sub-menu background slightly brighter than accent surface
-    val pillColor = Color(0xFF282830).copy(alpha = pillAlpha)
+    val pillColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pillAlpha)
 
     Box(
         modifier = Modifier
@@ -222,23 +230,30 @@ private fun SettingsItemRow(
     val settingsScroll = LocalSettingsScroll.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val placement = remember { SettingsPlacement() }
-    androidx.compose.runtime.LaunchedEffect(key) {
-        if (key == null) return@LaunchedEffect
-        // watched, not keyed on: clearing the request restarted the effect, so the row never scrolled and stayed lit
-        androidx.compose.runtime.snapshotFlow { SettingsHighlight.pending }.collect { pending ->
-            if (pending != key) return@collect
-            SettingsHighlight.pending = null
-            SettingsHighlight.active = key
-            // let the page finish opening first, or it scrolls while still sliding in
-            kotlinx.coroutines.delay(320)
-            val target = placement.coords
-            if (settingsScroll != null && target != null) settingsScroll.reveal(target, density) else requester.bringIntoView()
-            kotlinx.coroutines.delay(2400)
-            if (SettingsHighlight.active == key) SettingsHighlight.active = null
+    val entry = LocalSettingsEntry.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var isFlashing by androidx.compose.runtime.remember(key) { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(entry, key, item.isVisible, lifecycle) {
+        if (key == null || !item.isVisible) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            androidx.compose.runtime.snapshotFlow { SettingsHighlight.pending }
+                .filterNotNull()
+                .filter { SettingsHighlight.matches(it, entry, listOf(key)) }
+                .collectLatest { request ->
+                    if (!SettingsHighlight.claim(request)) return@collectLatest
+                    try {
+                        isFlashing = true
+                        androidx.compose.runtime.withFrameNanos { }
+                        val target = placement.coords
+                        if (settingsScroll != null && target?.isAttached == true) settingsScroll.reveal(target, density)
+                        else if (target?.isAttached == true) requester.bringIntoView()
+                        kotlinx.coroutines.delay(2400)
+                    } finally {
+                        isFlashing = false
+                    }
+                }
         }
     }
-
-    val isFlashing = key != null && SettingsHighlight.active == key
     val highlightAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (isFlashing) 1f else 0f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 450),
@@ -256,8 +271,12 @@ private fun SettingsItemRow(
                     drawRect(color = highlightColor.copy(alpha = 0.22f * highlightAlpha))
                 }
             }
+            .then(if (item.toggleState != null) Modifier.semantics {
+                toggleableState = ToggleableState(item.toggleState)
+            } else Modifier)
             .combinedClickable(
-                enabled = item.enabled && (item.onClick != null || item.descriptionText != null),
+                role = if (item.toggleState != null) Role.Switch else null,
+                enabled = item.isVisible && item.enabled && (item.onClick != null || item.descriptionText != null || item.detail != null),
                 onClick = { item.onClick?.invoke() },
                 // holding a row shows its whole description, since the line under it is cut to one
                 onLongClick = (item.detail ?: item.descriptionText)?.let { full ->
@@ -272,7 +291,7 @@ private fun SettingsItemRow(
             Box(
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clip(item.iconShape ?: androidx.compose.foundation.shape.CircleShape)
                     .background(Color(0xFFE5E5EA)),
                 contentAlignment = Alignment.Center
             ) {
@@ -292,7 +311,7 @@ private fun SettingsItemRow(
                                     Color(0xFF1C1C1E).copy(alpha = 0.38f)
                                 else
                                     Color(0xFF1C1C1E),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         } else {
                             Image(
@@ -312,7 +331,7 @@ private fun SettingsItemRow(
                                 Color(0xFF1C1C1E).copy(alpha = 0.38f)
                             else
                                 Color(0xFF1C1C1E),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     } else {
                         Image(
@@ -352,13 +371,13 @@ private fun SettingsItemRow(
                 MaterialTheme.colorScheme.onSurfaceVariant
             }
 
-            if (item.descriptionText != null && !hideDescriptions) {
+            if (item.descriptionText != null && (!hideDescriptions || item.alwaysShowDescription)) {
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = item.descriptionText,
                     style = MaterialTheme.typography.bodySmall,
                     color = descColor,
-                    maxLines = 2,
+                    maxLines = if (density.fontScale >= 1.3f || item.alwaysShowDescription) 4 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             } else if (item.descriptionText == null) {
@@ -401,5 +420,8 @@ data class SettingsItem(
     val highlightKey: String? = null,
     // the title as shown in the app's language, so a page's own search finds it in any language
     val searchText: String? = null,
-    val onClick: (() -> Unit)? = null
+    val onClick: (() -> Unit)? = null,
+    /** Operational status and the selected value are not optional explanatory copy. */
+    val alwaysShowDescription: Boolean = false,
+    val toggleState: Boolean? = null,
 )

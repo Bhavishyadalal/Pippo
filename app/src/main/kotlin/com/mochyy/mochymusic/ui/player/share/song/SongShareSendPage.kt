@@ -118,13 +118,14 @@ private class SendState(val session: SongShareSession) {
         val scope = scope ?: return
         val request = ShareRequest(
             context = context ?: return,
-            session = session,
+            session = session.exportSnapshot(),
             theme = theme ?: return,
             quality = quality ?: ShareQuality.FullHd,
             songSource = songSource ?: return,
             job = ShareExportJob(),
         )
         job = request.job
+        progress = 0f
         note = null
         // the song stops while the export reads it, so the two don't fight over the phone, and stays stopped once it's handed to another app
         val wasPlaying = session.previewWanted

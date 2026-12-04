@@ -92,6 +92,8 @@ constructor(
             }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    internal suspend fun syncNow(browseId: String) = syncUtils.executeSyncPlaylist(browseId, playlistId)
+
     init {
         viewModelScope.launch {
 
@@ -112,18 +114,6 @@ constructor(
                 .collect { (entity, topSongId, artworkUrl) ->
                     PlaylistCovers.refreshIfStale(context, database, entity, topSongId, artworkUrl)
                 }
-        }
-
-        viewModelScope.launch {
-            val sortedSongs =
-                playlistSongs.first().sortedWith(compareBy({ it.map.position }, { it.map.id }))
-            database.transaction {
-                sortedSongs.forEachIndexed { index, playlistSong ->
-                    if (playlistSong.map.position != index) {
-                        update(playlistSong.map.copy(position = index))
-                    }
-                }
-            }
         }
     }
 }

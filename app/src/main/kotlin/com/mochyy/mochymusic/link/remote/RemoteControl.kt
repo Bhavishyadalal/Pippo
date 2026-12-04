@@ -20,6 +20,8 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -60,13 +62,22 @@ class RemoteControl @Inject constructor(
 
     // how many remotes are open; while one is, the device is asked every second instead of now and then
     private val watchers = MutableStateFlow(0)
+    private var playJob: Job? = null
+    private var refreshRevision = 0L
+    @Volatile private var playRevision = 0L
+    private fun owns(target: RemoteTarget): Boolean = _target.value === target
+    private fun invalidatePlay() {
+        playRevision++
+        playJob?.cancel()
+        playJob = null
+    }
 
     init {
         if (!context.isTelevision()) {
-            scope.launch { poll() }
-            scope.launch { host.arrivals.collect(::onArrival) }
+            scope.launch(Dispatchers.Main.immediate) { poll() }
+            scope.launch(Dispatchers.Main.immediate) { host.arrivals.collect(::onArrival) }
             // a device unlinked, or with remote control switched off, can't be steered any more
-            scope.launch {
+            scope.launch(Dispatchers.Main.immediate) {
                 host.devices.collect { list ->
                     val steered = _target.value ?: return@collect
                     if (list.none { it.id == steered.id && it.remoteControl }) stop()
@@ -79,6 +90,8 @@ class RemoteControl @Inject constructor(
 
     // steer a device from here on, and when asked, what this phone is playing moves there first
     fun start(device: PairedDevice, handOver: Boolean) {
+        invalidatePlay()
+        _target.value = null
         _target.value = RemoteTarget(device.id, device.name, device.kind)
         _now.value = null
         _reachable.value = host.liveDevice(device.id) != null
@@ -86,8 +99,10 @@ class RemoteControl @Inject constructor(
     }
 
     fun stop() {
+        invalidatePlay()
         _target.value = null
         _now.value = null
+        _reachable.value = false
     }
 
     fun isSteering(id: String) = _target.value?.id == id
@@ -119,32 +134,40 @@ class RemoteControl @Inject constructor(
     // a tv pulls the phone's library now, so a playlist change made here shows there straight away
     fun syncLibrary() = command("sync")
 
-    fun jump(index: Int) = send("/jump", JSONObject().put("index", index))
+    fun jump(item: RemoteQueueItem) = send("/jump", queueRequest(item))
 
-    fun remove(index: Int) {
-        _now.update { now -> now?.copy(upNext = now.upNext.filterNot { it.index == index }) }
-        send("/remove", JSONObject().put("index", index))
-    }
+    fun remove(item: RemoteQueueItem) = send("/remove", queueRequest(item))
+
+    private fun queueRequest(item: RemoteQueueItem) = JSONObject().put("index", item.index).put("mediaId", item.song.id)
+        .apply { item.occurrence?.let { put("occurrence", it) } }
 
     // the steered device's settings, in its own words; null when it couldn't be reached
-    suspend fun settings(): List<RemoteSetting>? = ask("/settings", null)?.let(RemoteSetting::listFromJson)
+    suspend fun settings(target: RemoteTarget): List<RemoteSetting>? {
+        if (!owns(target)) return null
+        return ask(target, "/settings", null)?.takeIf { owns(target) }?.let(RemoteSetting::listFromJson)
+    }
 
-    suspend fun changeSetting(key: String, value: Any): List<RemoteSetting>? =
-        ask("/settings", JSONObject().put("key", key).put("value", value))?.let(RemoteSetting::listFromJson)
+    suspend fun changeSetting(target: RemoteTarget, key: String, value: Any): List<RemoteSetting>? {
+        if (!owns(target)) return null
+        return ask(target, "/settings", JSONObject().put("key", key).put("value", value))?.takeIf { owns(target) }?.let(RemoteSetting::listFromJson)
+    }
 
     // a queue picked anywhere in the app plays on the steered device instead; false when nothing is steered
     fun takeQueue(queue: Queue): Boolean {
         val target = _target.value ?: return false
-        scope.launch {
-            val status = runCatching { withContext(Dispatchers.IO) { queue.getInitialStatus() } }.getOrNull()
-            val picked = status?.items?.getOrNull(status.mediaItemIndex)?.mediaId
-            val songs = status?.items?.mapNotNull { it.metadata }.orEmpty()
-            if (status == null || songs.isEmpty()) {
+        invalidatePlay()
+        val revision = playRevision
+        playJob = scope.launch(Dispatchers.Main.immediate) {
+            val status = try { withContext(Dispatchers.IO) { queue.getInitialStatus() } } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            if (!owns(target) || revision != playRevision) return@launch
+            val indexed = status?.items?.mapIndexedNotNull { index, item -> item.metadata?.let { index to it } }.orEmpty()
+            val songs = indexed.map { it.second }
+            val start = indexed.indexOfFirst { it.first == status?.mediaItemIndex }
+            if (status == null || start < 0 || songs.isEmpty()) {
                 TopToaster.error(context.getString(R.string.tv_menu_unreachable, target.name))
                 return@launch
             }
             // a long playlist goes over as a window around the song picked
-            val start = songs.indexOfFirst { it.id == picked }.coerceAtLeast(0)
             val from = (start - MaxBefore).coerceAtLeast(0)
             val window = songs.subList(from, minOf(songs.size, from + MaxSent))
             val body = JSONObject()
@@ -152,7 +175,8 @@ class RemoteControl @Inject constructor(
                 .put("index", start - from)
                 .put("position", status.position)
                 .apply { status.title?.let { put("title", it) } }
-            announce(target, ask("/play", body), R.string.tv_menu_sent, window.getOrNull(start - from))
+            val answer = ask(target, "/play", body)
+            if (revision == playRevision) announce(target, answer, R.string.tv_menu_sent, window.getOrNull(start - from))
         }
         return true
     }
@@ -170,10 +194,19 @@ class RemoteControl @Inject constructor(
         val songs = (from until minOf(player.mediaItemCount, from + MaxSent)).mapNotNull { player.getMediaItemAt(it).metadata }
         if (songs.isEmpty()) return
         val body = JSONObject().put("songs", LinkSongs.listToJson(songs)).put("index", 0).put("position", player.currentPosition)
-        scope.launch {
-            val sent = ask("/play", body)
-            if (sent != null) withContext(Dispatchers.Main) { connection.pause() }
-            announce(target, sent, R.string.tv_menu_sent, songs.first())
+        val generation = connection.progressState.value.playbackGeneration
+        val pauseGeneration = connection.service.transport.pauseGeneration
+        val originalIntent = player.playWhenReady
+        invalidatePlay()
+        val revision = playRevision
+        playJob = scope.launch(Dispatchers.Main.immediate) {
+            val sent = ask(target, "/play", body)
+            if (sent != null) withContext(Dispatchers.Main) {
+                if (owns(target) && revision == playRevision && LinkPlayer.connection === connection &&
+                    connection.player === player && connection.progressState.value.playbackGeneration == generation &&
+                    connection.service.transport.pauseGeneration == pauseGeneration && player.playWhenReady == originalIntent) connection.pause()
+            }
+            if (revision == playRevision) announce(target, sent, R.string.tv_menu_sent, songs.first())
         }
     }
 
@@ -181,43 +214,46 @@ class RemoteControl @Inject constructor(
         val target = _target.value ?: return false
         val songs = items.mapNotNull { it.metadata }
         if (songs.isEmpty()) return true
-        scope.launch { announce(target, ask(path, JSONObject().put("songs", LinkSongs.listToJson(songs))), done, songs.first()) }
+        scope.launch(Dispatchers.Main.immediate) { announce(target, ask(target, path, JSONObject().put("songs", LinkSongs.listToJson(songs))), done, songs.first()) }
         return true
     }
 
     private fun announce(target: RemoteTarget, answer: JSONObject?, done: Int, song: MediaMetadata?) {
+        if (!owns(target)) return
         if (answer == null) {
             TopToaster.error(context.getString(R.string.tv_menu_unreachable, target.name))
             return
         }
         TopToaster.show(context.getString(done, target.name), thumbnail = song?.thumbnailUrl, iconRes = R.drawable.cast_connected)
-        scope.launch { refresh(target) }
+        scope.launch(Dispatchers.Main.immediate) { refresh(target) }
     }
 
     private fun command(action: String, extra: JSONObject = JSONObject()) = send("/control", extra.put("action", action))
 
     private fun send(path: String, body: JSONObject) {
         val target = _target.value ?: return
-        scope.launch {
-            if (ask(path, body) == null) TopToaster.error(context.getString(R.string.tv_menu_unreachable, target.name))
+        scope.launch(Dispatchers.Main.immediate) {
+            if (ask(target, path, body) == null && owns(target)) TopToaster.error(context.getString(R.string.tv_menu_unreachable, target.name))
             refresh(target)
         }
     }
 
     // one call to the steered device: a get without a body, a post with one
-    private suspend fun ask(path: String, body: JSONObject?): JSONObject? {
-        val target = _target.value ?: return null
+    private suspend fun ask(target: RemoteTarget, path: String, body: JSONObject?): JSONObject? {
+        if (!owns(target)) return null
         val live = host.liveDevice(target.id)
         if (live == null) {
-            _reachable.value = false
+            if (owns(target)) _reachable.value = false
             return null
         }
-        return host.tell(live, path, body)
+        return host.tell(live, path, body).takeIf { owns(target) }
     }
 
     private suspend fun refresh(target: RemoteTarget) {
-        val answer = ask("/now", null)
-        if (_target.value?.id != target.id) return
+        if (!owns(target)) return
+        val revision = ++refreshRevision
+        val answer = ask(target, "/now", null)
+        if (!owns(target) || revision != refreshRevision) return
         _reachable.value = answer != null
         if (answer != null) _now.value = RemoteNow.fromJson(answer, System.currentTimeMillis())
     }

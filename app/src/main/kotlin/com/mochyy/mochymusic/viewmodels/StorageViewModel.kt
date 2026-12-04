@@ -30,18 +30,21 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.io.File
 import javax.inject.Inject
 
@@ -80,6 +83,7 @@ data class DownloadedSong(
     /** when the download finished, ms since 1970 */
     val downloadedAt: Long,
     val inChosenFolder: Boolean,
+    val availability: DownloadUtil.Availability = DownloadUtil.Availability.Verifying,
 )
 
 /** the drives one kind of folder could go to, where it is now, and how much a move would copy */
@@ -113,10 +117,12 @@ class StorageViewModel @Inject constructor(
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     /** Every finished download, newest first; the sheet sorts it however it likes. */
-    val downloads: StateFlow<List<DownloadedSong>?> = downloadUtil.downloads
-        .map { all -> all.values.filter { it.state == Download.STATE_COMPLETED } }
-        .distinctUntilChanged { old, new -> old.map { it.request.id } == new.map { it.request.id } }
-        .mapLatest { done ->
+    val downloads: StateFlow<List<DownloadedSong>?> = combine(
+        downloadUtil.downloads.map { all -> all.values.filter { it.state == Download.STATE_COMPLETED } }
+            .distinctUntilChanged(),
+        downloadUtil.completedAvailability,
+    ) { done, availability -> done to availability }
+        .mapLatest { (done, availability) ->
             val byId = done.associateBy { it.request.id }
             val songs = byId.keys.chunked(900).flatMap { ids -> database.getSongsByIds(ids) }
             songs.mapNotNull { song ->
@@ -124,12 +130,15 @@ class StorageViewModel @Inject constructor(
                 DownloadedSong(
                     song, download.bytesDownloaded.coerceAtLeast(0L), download.updateTimeMs,
                     inChosenFolder = downloadUtil.isFolderDownload(song.id),
+                    availability = availability[download] ?: DownloadUtil.Availability.Verifying,
                 )
             }.sortedByDescending { it.downloadedAt }
         }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    private val _measurementFailed = MutableStateFlow(false)
+    val measurementFailed = _measurementFailed.asStateFlow()
     private val usageRefreshes = Channel<Unit>(Channel.CONFLATED)
 
     init {
@@ -137,7 +146,11 @@ class StorageViewModel @Inject constructor(
             for (request in usageRefreshes) {
                 try {
                     _usage.value = readUsage()
-                } catch (error: RuntimeException) {
+                    _measurementFailed.value = false
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    _measurementFailed.value = true
                     timber.log.Timber.w(error, "Unable to measure storage usage")
                 }
             }
@@ -151,7 +164,7 @@ class StorageViewModel @Inject constructor(
 
     /** Songs kept from streaming and every cover picture. Downloads and the library stay. */
     fun clearCaches() = runBusy {
-        cachedSongs.clear().join()
+        if (!cachedSongs.clearAndAwait()) throw IOException("Some cached resources could not be removed")
         SingletonImageLoader.get(context).let { loader ->
             loader.memoryCache?.clear()
             withContext(Dispatchers.IO) { loader.diskCache?.clear() }
@@ -159,14 +172,26 @@ class StorageViewModel @Inject constructor(
     }
 
     fun removeAllDownloads() = runBusy {
+        val ids = downloadUtil.downloads.value.keys.toSet()
+        if (ids.isEmpty()) return@runBusy
         DownloadService.sendRemoveAllDownloads(context, ExoDownloadService::class.java, false)
-        // the service deletes in the background; give it a moment before measuring again
-        delay(1_200)
+        awaitRemoval(ids)
     }
 
     fun removeDownloads(songIds: Collection<String>) = runBusy {
-        songIds.forEach { DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, it, false) }
-        delay(800)
+        val ids = songIds.toSet().intersect(downloadUtil.downloads.value.keys)
+        if (ids.isEmpty()) return@runBusy
+        ids.forEach { DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, it, false) }
+        awaitRemoval(ids)
+    }
+
+    private suspend fun awaitRemoval(ids: Set<String>) {
+        val acknowledged = withTimeoutOrNull(30_000L) {
+            downloadUtil.downloads.first { downloads -> ids.none(downloads::containsKey) }
+        }
+        if (acknowledged == null || ids.any(downloadUtil::isFolderDownload)) {
+            throw IOException("Download removal could not be confirmed")
+        }
     }
 
     /** the drives on offer for [kind], read off the main thread since it measures the folder */
@@ -199,14 +224,17 @@ class StorageViewModel @Inject constructor(
     }
 
     private fun runBusy(block: suspend () -> Unit) {
-        if (_busy.value) return
-        _busy.value = true
+        if (!_busy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 block()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (error !is IOException && error !is IllegalStateException && error !is SecurityException) throw error
+                timber.log.Timber.w(error, "Storage operation failed")
+                android.widget.Toast.makeText(context, R.string.pippo_storage_operation_failed, android.widget.Toast.LENGTH_LONG).show()
             } finally {
-                measure()
-                _busy.value = false
+                try { measure() } finally { _busy.value = false }
             }
         }
     }

@@ -2,6 +2,13 @@
 
 package com.mochyy.mochymusic.viewmodels
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.retryWhen
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -66,19 +73,28 @@ constructor(
     private val cachedSongs: CachedSongs,
 ) : ViewModel() {
 
-    val pinnedItems = database.speedDialDao.getAll()
+    val pinnedItemsRead = database.speedDialDao.getAll()
         .map { pinned -> pinned.map { it.toYTItem() } }
+        .libraryRead(viewModelScope)
+
+    val pinnedItems = pinnedItemsRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val songs = database.songs(SongSortType.CREATE_DATE, true)
+    val songsRead = database.songs(SongSortType.CREATE_DATE, true)
+        .libraryRead(viewModelScope)
+
+    val songs = songsRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val artists = database.artists(ArtistSortType.CREATE_DATE, true)
+    val artistsRead = database.artists(ArtistSortType.CREATE_DATE, true)
+        .libraryRead(viewModelScope)
+
+    val artists = artistsRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // saved albums first, newest on top, then the ones your added songs come from, liked ones too when the old way is on
     @OptIn(ExperimentalCoroutinesApi::class)
-    val albums = context.dataStore.data
+    val albumsRead = context.dataStore.data
         .map { it[AlbumsFromLikedSongsKey] ?: false }
         .distinctUntilChanged()
         .flatMapLatest { withLiked ->
@@ -89,12 +105,21 @@ constructor(
                 (saved.sortedByDescending { it.album.bookmarkedAt } + library).distinctBy { it.id }
             }
         }
+        .libraryRead(viewModelScope)
+
+    val albums = albumsRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val playlists = database.playlists(PlaylistSortType.CREATE_DATE, true)
+    val playlistsRead = database.playlists(PlaylistSortType.CREATE_DATE, true)
+        .libraryRead(viewModelScope)
+
+    val playlists = playlistsRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val likedSongs = database.likedSongs(SongSortType.CREATE_DATE, true)
+    val likedSongsRead = database.likedSongs(SongSortType.CREATE_DATE, true)
+        .libraryRead(viewModelScope)
+
+    val likedSongs = likedSongsRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** The import under way, if any - the banner at the top of the Library turns into its progress bar. */
@@ -107,7 +132,7 @@ constructor(
      * that is all there is to say about them.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val importedSources: StateFlow<List<ImportedSourceCard>> = database.importedSourceCounts()
+    val importedSourcesRead = database.importedSourceCounts()
         .flatMapLatest { counts ->
             val listed = counts
                 .mapNotNull { row ->
@@ -124,10 +149,13 @@ constructor(
                 ) { cards -> cards.toList() }
             }
         }
+        .libraryRead(viewModelScope)
+
+    val importedSources = importedSourcesRead.map { it.value ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // how many albums each service's songs come from, with the newest few covers, for the imported tab
-    val importedAlbums: StateFlow<Map<ImportSource, ImportedAlbums>> = database.importedAlbumRows()
+    val importedAlbumsRead = database.importedAlbumRows()
         .map { rows ->
             rows.groupBy { it.source }
                 .mapNotNull { (key, albums) ->
@@ -136,12 +164,22 @@ constructor(
                 .toMap()
         }
         .flowOn(Dispatchers.Default)
+        .libraryRead(viewModelScope)
+
+    val importedAlbums = importedAlbumsRead.map { it.value ?: emptyMap() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     /** The service each imported playlist came from, by playlist id, for the Imported tab's Playlists. */
-    val playlistSources: StateFlow<Map<String, ImportSource>> = database.importedPlaylists()
+    val playlistSourcesRead = database.importedPlaylists()
         .map { rows -> rows.mapNotNull { row -> ImportSource.fromKey(row.source)?.let { row.playlistId to it } }.toMap() }
+        .libraryRead(viewModelScope)
+
+    val playlistSources = playlistSourcesRead.map { it.value ?: emptyMap() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    // Match the sources represented by the Imported tab; OTHER remains in All.
+    val importedSearchSongsRead = database.importedLibrarySongs(ImportSource.entries.filter { it.isListed }.map { it.key })
+        .libraryRead(viewModelScope)
 
     /**
      * Everything that plays from this device: songs downloaded for offline and audio files
@@ -150,7 +188,7 @@ constructor(
      */
     val local = LibraryShelf(
         source = database.onDeviceSongs(SongSortType.CREATE_DATE, true),
-        libraryPlaylists = playlists,
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
     )
@@ -162,7 +200,7 @@ constructor(
      */
     val cached = LibraryShelf(
         source = cachedSongs.songs,
-        libraryPlaylists = playlists,
+        libraryPlaylists = playlistsRead,
         database = database,
         scope = viewModelScope,
         refreshArtists = ::refreshArtistImages,
@@ -253,13 +291,23 @@ constructor(
 
     fun unpin(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.speedDialDao.delete(id)
+            try { database.acknowledgedTransaction { speedDialDao.delete(id) } }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Unpin failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { com.mochyy.mochymusic.ui.component.TopToaster.error(context.getString(com.mochyy.mochymusic.R.string.lib_action_failed)) }
+            }
         }
     }
 
     fun pin(item: YTItem) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.pinToSpeedDial(SpeedDialItem.fromYTItem(item))
+            try { database.pinToSpeedDial(SpeedDialItem.fromYTItem(item)) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                timber.log.Timber.w(error, "Pin failed")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { com.mochyy.mochymusic.ui.component.TopToaster.error(context.getString(com.mochyy.mochymusic.R.string.lib_action_failed)) }
+            }
         }
     }
 }
@@ -313,3 +361,22 @@ internal fun List<Song>.sortedForSongSort(
     }
     return if (descending) sorted.asReversed() else sorted
 }
+
+/** Distinguish a first read, a real empty result, and a retryable read failure. */
+data class LibraryRead<T>(val value: T? = null, val failed: Boolean = false)
+
+internal fun <T : Any> Flow<T>.libraryRead(scope: CoroutineScope): StateFlow<LibraryRead<T>> =
+    flow {
+        var lastValue: T? = null
+        emitAll(this@libraryRead.map { value ->
+            lastValue = value
+            LibraryRead(value = value)
+        }.retryWhen { error, _ ->
+            if (error is CancellationException) throw error
+            if (error !is Exception) throw error
+            timber.log.Timber.w(error, "Library read failed")
+            emit(LibraryRead(value = lastValue, failed = true))
+            delay(2_000)
+            true
+        })
+    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), LibraryRead<T>())

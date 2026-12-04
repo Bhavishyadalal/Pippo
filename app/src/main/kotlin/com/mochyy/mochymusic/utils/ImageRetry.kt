@@ -1,10 +1,14 @@
 package com.mochyy.mochymusic.utils
 
+import coil3.Extras
 import coil3.intercept.Interceptor
 import coil3.network.HttpException
 import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import timber.log.Timber
 import java.io.IOException
 
@@ -13,14 +17,20 @@ private val RetryWaitsMs = longArrayOf(1_000L, 3_000L)
 
 // a cover from the web that fails on a dropped connection, a timeout or a busy server is asked for again, instead of leaving its tile blank until the row scrolls away
 object ImageRetry : Interceptor {
+    internal val Skip = Extras.Key(false)
+
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        if (chain.request.extras[Skip] == true) return chain.proceed()
         var result = chain.proceed()
-        if (!chain.request.networkCachePolicy.readEnabled || !isFromWeb(chain.request.data)) return result
+        if (!chain.request.networkCachePolicy.readEnabled || !isFromWeb(chain.request.data) || OfflineMode.isOn) return result
         var tries = 0
         for (wait in RetryWaitsMs) {
             val error = result as? ErrorResult ?: return result
+            (error.throwable as? CancellationException)?.let { throw it }
             if (!worthAnotherTry(error.throwable)) return result
             delay(wait)
+            currentCoroutineContext().ensureActive()
+            if (OfflineMode.isOn) return result
             tries++
             result = chain.proceed()
         }

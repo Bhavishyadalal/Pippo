@@ -62,19 +62,24 @@ const val BottomBarHighlightKey = "Bottom Bar on player"
 // settings > now playing: what the open player shows around the song, its badge, lyrics, videos and canvas
 @Composable
 fun NowPlayingSettingsScreen(navController: NavController) {
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
     SubSettingsScaffold(
         title = stringResource(R.string.settings_now_playing),
         onBack = { navController.navigateUp() },
         searchBar = { SubSettingsSearchBar(query = query, onQueryChange = { query = it }) },
     ) {
-        SettingsSection(stringResource(R.string.settings_on_the_player), badgeItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_section_lyrics), lyricsItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_section_videos), videoItems().matching(query))
-        SettingsSection(stringResource(R.string.settings_section_canvas), canvasItems(navController).matching(query))
-        SettingsSection(stringResource(R.string.settings_related), relatedItems(navController).matching(query))
-        Spacer(Modifier.height(140.dp))
+        val sections = listOf(
+            stringResource(R.string.settings_on_the_player) to badgeItems().matching(query),
+            stringResource(R.string.settings_section_lyrics) to lyricsItems().matching(query),
+            stringResource(R.string.settings_section_videos) to videoItems().matching(query),
+            stringResource(R.string.settings_section_canvas) to canvasItems(navController).matching(query),
+            stringResource(R.string.settings_related) to relatedItems(navController).matching(query),
+        )
+        if (query.isNotBlank() && sections.none { (_, items) -> items.any { it.isVisible } }) {
+            Text(stringResource(R.string.settings_nothing_matches, query))
+        }
+        sections.forEach { (title, items) -> SettingsSection(title, items) }
     }
 }
 
@@ -224,6 +229,7 @@ private fun videoQualityItem(): SettingsItem {
         title = { Text(title) },
         highlightKey = "Video quality",
         descriptionText = videoQualityName(quality),
+        alwaysShowDescription = true,
         detail = stringResource(R.string.video_quality_settings_desc),
         searchText = title,
         icon = rememberVectorPainter(Icons.Rounded.HighQuality),
@@ -295,7 +301,7 @@ private fun canvasItems(navController: NavController): List<SettingsItem> {
 @Composable
 private fun relatedItems(navController: NavController): List<SettingsItem> {
     val openCustomise = { key: String ->
-        SettingsHighlight.pending = key
+        SettingsHighlight.request("customisation_settings", key)
         navController.navigate("customisation_settings")
     }
     return listOf(

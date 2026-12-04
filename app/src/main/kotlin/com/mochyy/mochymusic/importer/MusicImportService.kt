@@ -3,6 +3,9 @@
 package com.mochyy.mochymusic.importer
 
 import android.content.Context
+import android.util.AtomicFile
+import java.io.File
+import java.io.FileNotFoundException
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.db.entities.ImportSession
 import com.mochyy.mochymusic.extensions.isUserLoggedIn
@@ -37,9 +40,39 @@ class MusicImportService @Inject constructor(
     }
     private val importJob = SupervisorJob()
     private val importScope = CoroutineScope(Dispatchers.IO + importJob + exceptionHandler)
-    private var runningJob: Job? = null
+    @Volatile private var runningJob: Job? = null
+    private val workerLock = kotlinx.coroutines.sync.Mutex()
 
-    private val _progress = MutableStateFlow(ImportProgress())
+    // Persist only the existence of an unfinished operation, never its credentials,
+    // source URL or in-memory matching request. Already committed Room data stays intact.
+    private val interruptionMarker = AtomicFile(File(context.noBackupFilesDir, "music_import_active_v1"))
+    private fun interruptedImport(): Boolean = try {
+        interruptionMarker.readFully()
+        true
+    } catch (_: FileNotFoundException) {
+        false
+    } catch (error: Exception) {
+        Timber.w(error, "Could not read import recovery marker")
+        true
+    }
+
+    private fun markImportActive() {
+        val output = interruptionMarker.startWrite()
+        try {
+            output.write(byteArrayOf(1))
+            interruptionMarker.finishWrite(output)
+        } catch (error: Exception) {
+            interruptionMarker.failWrite(output)
+            throw error
+        }
+    }
+
+    private val _progress = MutableStateFlow(
+        if (interruptedImport()) ImportProgress(
+            isDone = true,
+            error = "The previous import may have been interrupted. Check your library and retry or re-sync if needed.",
+        ) else ImportProgress(),
+    )
     val progress: StateFlow<ImportProgress> = _progress.asStateFlow()
 
     /** the work itself; one import or re-sync runs at a time, so they share it */
@@ -49,14 +82,47 @@ class MusicImportService @Inject constructor(
     private val resyncQueue = ArrayDeque<ResyncRequest>()
     private var resyncing = false
 
-    val isRunning: Boolean get() = runningJob?.isActive == true
+    val isRunning: Boolean get() = runningJob?.isCompleted == false || workerLock.isLocked
+
+    // LAZY admission ensures completion (including cancellation before entry) owns the registered job.
+    private fun launchOwned(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+        val job = importScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            markImportActive()
+            try {
+                block()
+                interruptionMarker.delete()
+            } catch (cancelled: CancellationException) {
+                // Both import paths finish their non-cancellable cleanup before cancellation
+                // reaches here. A process death cannot execute this handler.
+                interruptionMarker.delete()
+                throw cancelled
+            }
+        }
+        runningJob = job
+        job.invokeOnCompletion { error ->
+            synchronized(this) {
+                if (runningJob !== job) return@synchronized
+                synchronized(resyncQueue) { resyncQueue.clear(); resyncing = false }
+                steps.ownsRemoteBatch = { false }
+                if (error != null || _progress.value.isRunning) {
+                    _progress.update { it.copy(isRunning = false, isDone = true,
+                        cancelled = error is CancellationException, currentLabel = "",
+                        error = if (error != null && error !is CancellationException) "Import cleanup failed" else it.error) }
+                }
+            }
+        }
+        job.start()
+    }
 
     /** starts an import in the background; false if one is already running */
+    @Synchronized
     fun startImport(parsed: ParsedImport, options: ImportOptions = ImportOptions()): Boolean {
         if (isRunning) return false
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        steps.ownsRemoteBatch = { com.mochyy.mochymusic.App.ownsAccountChange(account) }
         steps.source = parsed.provider ?: ImportSource.OTHER
         _progress.value = ImportProgress(isRunning = true, totalTracks = parsed.totalSongs, source = parsed.provider)
-        runningJob = importScope.launch {
+        launchOwned {
             try {
                 steps.sessionId = database.insert(ImportSession(source = steps.source.key, startedAt = LocalDateTime.now()))
                 steps.runImport(parsed, options)
@@ -72,18 +138,21 @@ class MusicImportService @Inject constructor(
                     it.copy(isRunning = false, isDone = true, currentLabel = "", error = e.message ?: "Import failed")
                 }
             } finally {
-                steps.sessionId?.let { database.deleteImportSessionIfEmpty(it) }
-                steps.sessionId = null
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { steps.sessionId?.let { database.deleteImportSessionIfEmpty(it) } }
+                } finally { steps.sessionId = null }
             }
         }
         return true
     }
 
     /** re-reads imported playlists and adds songs new on the service to their end, ones the user removed here stay out, requests during a run join it, false while an import runs */
+    @Synchronized
     fun startResync(requests: List<ResyncRequest>): Boolean {
         val first = requests.firstOrNull() ?: return true
         synchronized(resyncQueue) {
             if (resyncing) {
+                if (runningJob?.isCancelled == true) return false
                 resyncQueue.addAll(requests)
                 _progress.update { it.copy(resync = it.resync?.copy(playlists = it.resync.playlists + requests.size)) }
                 return true
@@ -92,8 +161,10 @@ class MusicImportService @Inject constructor(
             resyncQueue.addAll(requests)
             resyncing = true
         }
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        steps.ownsRemoteBatch = { com.mochyy.mochymusic.App.ownsAccountChange(account) }
         _progress.value = ImportProgress(isRunning = true, source = first.source, resync = ResyncSummary(first.playlistName, playlists = requests.size))
-        runningJob = importScope.launch {
+        launchOwned {
             try {
                 while (true) {
                     val next = synchronized(resyncQueue) {
@@ -110,6 +181,11 @@ class MusicImportService @Inject constructor(
                 }
                 _progress.update { it.copy(isRunning = false, isDone = true, cancelled = true, currentLabel = "") }
                 throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Resync failed")
+                _progress.update { it.copy(isRunning = false, isDone = true, currentLabel = "", error = e.message ?: "Import failed") }
+            } finally {
+                synchronized(resyncQueue) { resyncQueue.clear(); resyncing = false }
             }
         }
         return true
@@ -138,8 +214,10 @@ class MusicImportService @Inject constructor(
             }
             val fresh = steps.record.newTracks(playlist.id, read.tracks)
             _progress.update { it.copy(totalTracks = it.totalTracks + fresh.size) }
-            val added = steps.topUp(steps.newMatcher(), playlist, fresh, context.isUserLoggedIn(), intoLibrary = owner != null)
-            steps.record.remember(steps.source, playlist.id, read.tracks, read.origin)
+            val added = steps.topUp(
+                steps.newMatcher(), playlist, fresh, context.isUserLoggedIn(),
+                intoLibrary = owner != null, sourceTracks = read.tracks, origin = read.origin,
+            )
             _progress.update { progress ->
                 progress.copy(resync = progress.resync?.let {
                     it.copy(
@@ -165,24 +243,34 @@ class MusicImportService @Inject constructor(
                 )
             }
         } finally {
-            ownSession?.let { database.deleteImportSessionIfEmpty(it) }
-            steps.sessionId = null
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { ownSession?.let { database.deleteImportSessionIfEmpty(it) } }
+            } finally { steps.sessionId = null }
         }
     }
 
     /** stops after the current song; everything imported so far stays */
+    @Synchronized
     fun cancel() {
         runningJob?.cancel()
     }
 
     /** forgets a finished import's summary so the next one starts clean */
+    @Synchronized
     fun clearFinished() {
-        if (!isRunning) _progress.value = ImportProgress()
+        if (!isRunning) {
+            // Explicit dismissal acknowledges an interruption notice. No library rows are removed.
+            interruptionMarker.delete()
+            _progress.value = ImportProgress()
+        }
     }
 
     /** early imports made a playlist named after the service and never filled the library, file their songs into the library once and keep the playlist since it may have been edited */
     suspend fun repairEarlierImports() {
-        if (isRunning) return
+        synchronized(this) {
+            if (isRunning || !workerLock.tryLock()) return
+        }
+        try {
         val legacy = database.playlistsByNameAsc().first()
             .filter { it.playlist.isEditable && it.playlist.browseId == null && it.playlist.name in LegacyLibraryPlaylists }
         for (playlist in legacy) {
@@ -196,7 +284,10 @@ class MusicImportService @Inject constructor(
             steps.source = LegacyLibraryPlaylists.getValue(playlist.playlist.name)
             steps.fileIntoLibrary(missing)
         }
-        steps.source = ImportSource.OTHER
+        } finally {
+            steps.source = ImportSource.OTHER
+            workerLock.unlock()
+        }
     }
 
     private companion object {

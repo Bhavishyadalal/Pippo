@@ -98,18 +98,11 @@ fun FlagshipTransportRow(
     val transportState by playerConnection.uiState.transportState.collectAsState()
     val shapes = rememberTransportShapes(small = layout != FlagshipTransportLayout.THREE)
 
-    val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.player) }
+    val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.service) }
     // a hold that outlives the row (the player closed under the finger) still lets go
     DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
 
-    val onPlayPause: () -> Unit = {
-        if (transportState.playbackState == Player.STATE_ENDED) {
-            playerConnection.player.seekTo(0, 0)
-            playerConnection.player.playWhenReady = true
-        } else {
-            playerConnection.togglePlayPause()
-        }
-    }
+    val onPlayPause: () -> Unit = playerConnection::togglePlayPause
     val ended = transportState.playbackState == Player.STATE_ENDED
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {

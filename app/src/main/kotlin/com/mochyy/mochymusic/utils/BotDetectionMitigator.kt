@@ -69,8 +69,12 @@ object BotDetectionMitigator {
             YouTube.refreshVisitorData().onSuccess { newData ->
                 Timber.tag(TAG).i("New visitorData obtained successfully for region ${currentLocale.gl}.")
 
-                CipherDeobfuscator.appContext.dataStore.edit { settings ->
-                    settings[VisitorDataKey] = newData
+                try {
+                    CipherDeobfuscator.appContext.dataStore.edit { settings ->
+                        settings[VisitorDataKey] = newData
+                    }
+                } catch (_: SecretStorageException) {
+                    Timber.tag(TAG).w("Could not securely save refreshed visitor data")
                 }
             }.onFailure { e ->
                 Timber.tag(TAG).e(e, "Failed to refresh visitorData during rotation")

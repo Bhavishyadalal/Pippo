@@ -47,7 +47,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -56,13 +55,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.BlurQuality
 import com.mochyy.mochymusic.ui.component.BlurEffectCache
 import com.mochyy.mochymusic.ui.component.DownscaledBlur
 import com.mochyy.mochymusic.ui.component.LocalBlurQuality
+import com.mochyy.mochymusic.ui.player.AdaptiveArtwork
 import com.mochyy.mochymusic.ui.player.customize.dimPlayerArtworkBackground
 import com.mochyy.mochymusic.ui.player.CarouselCrossfade
 import com.mochyy.mochymusic.ui.player.CarouselPictures
@@ -76,11 +75,11 @@ import com.mochyy.mochymusic.ui.player.PlayerProgressSlider
 import com.mochyy.mochymusic.ui.player.PressScaleActionButton
 import com.mochyy.mochymusic.ui.player.QueueScreen
 import com.mochyy.mochymusic.ui.player.carouselText
+import com.mochyy.mochymusic.ui.player.letTouchesThroughWhenHidden
 import com.mochyy.mochymusic.ui.player.likeButtonTarget
 import com.mochyy.mochymusic.ui.player.rememberTextSlots
 import com.mochyy.mochymusic.ui.player.styles.styleSongSwipe
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
-import com.mochyy.mochymusic.ui.utils.resize
 import com.mochyy.mochymusic.ui.utils.songTitleSilver
 
 // the cover takes this much of the width beside the controls, and is at most this much wider than it is tall, like the concept
@@ -365,6 +364,7 @@ internal fun FlagshipLandscape(
                                 val p = lyricsProgress()
                                 alpha = p
                                 translationY = (1f - p) * 40.dp.toPx()
+                                letTouchesThroughWhenHidden()
                             },
                     )
                 }
@@ -382,6 +382,7 @@ internal fun FlagshipLandscape(
                                 val p = queueProgress()
                                 alpha = p
                                 translationY = (1f - p) * 40.dp.toPx()
+                                letTouchesThroughWhenHidden()
                             },
                     )
                 }
@@ -415,10 +416,8 @@ private fun BoxScope.PhoneSquareCover(side: Dp, start: Dp, thumbnailUrl: String?
             .styleSongSwipe(interactive, carousel) { connection?.player },
     ) {
         CarouselPictures(carousel = carousel, fallbackUrl = thumbnailUrl, modifier = Modifier.fillMaxSize()) { url, pictureModifier ->
-            AsyncImage(
-                model = url?.resize(900, 900),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            AdaptiveArtwork(
+                url = url,
                 modifier = pictureModifier,
             )
         }
@@ -529,10 +528,8 @@ private fun BoxScope.LandscapeCover(
             },
     ) {
         CarouselPictures(carousel = carousel, fallbackUrl = thumbnailUrl, modifier = Modifier.fillMaxSize()) { url, pictureModifier ->
-            AsyncImage(
-                model = url?.resize(1200, 1200),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            AdaptiveArtwork(
+                url = url,
                 modifier = pictureModifier,
             )
         }
@@ -675,10 +672,8 @@ private fun BoxScope.SquareCover(coverWidth: Dp, thumbnailUrl: String?, interact
                 .styleSongSwipe(interactive, carousel) { connection?.player },
         ) {
             CarouselPictures(carousel = carousel, fallbackUrl = thumbnailUrl, modifier = Modifier.fillMaxSize()) { url, pictureModifier ->
-                AsyncImage(
-                    model = url?.resize(900, 900),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                AdaptiveArtwork(
+                    url = url,
                     modifier = pictureModifier,
                 )
             }

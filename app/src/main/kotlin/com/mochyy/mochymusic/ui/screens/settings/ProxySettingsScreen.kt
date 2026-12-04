@@ -90,7 +90,17 @@ fun ProxySettingsScreen(navController: NavController) {
     val scope = rememberCoroutineScope()
 
     // a changed setting makes the last check's answer stale
-    LaunchedEffect(config) { check = ProxyCheck.Idle }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val latestConfig = androidx.compose.runtime.rememberUpdatedState(config)
+    var checkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var checkRevision by remember { mutableStateOf(0L) }
+    fun invalidateCheck() {
+        checkRevision++
+        checkJob?.cancel()
+        checkJob = null
+        check = ProxyCheck.Idle
+    }
+    LaunchedEffect(config) { invalidateCheck() }
 
     SubSettingsScaffold(
         title = stringResource(R.string.proxy),
@@ -120,6 +130,7 @@ fun ProxySettingsScreen(navController: NavController) {
                 SettingsItem(
                     title = { Text(stringResource(R.string.proxy_address)) },
                     descriptionText = config?.let { AppProxy.addressLabel(it.address) } ?: stringResource(R.string.proxy_address_not_set),
+                    alwaysShowDescription = true,
                     icon = painterResource(R.drawable.link),
                     iconShape = CircleShape,
                     onClick = { dialog = ProxyDialog.Address },
@@ -127,6 +138,7 @@ fun ProxySettingsScreen(navController: NavController) {
                 SettingsItem(
                     title = { Text(stringResource(R.string.proxy_type)) },
                     descriptionText = stringResource(type.labelRes()),
+                    alwaysShowDescription = true,
                     icon = painterResource(R.drawable.network_node),
                     iconShape = CircleShape,
                     onClick = { dialog = ProxyDialog.Type },
@@ -134,6 +146,7 @@ fun ProxySettingsScreen(navController: NavController) {
                 SettingsItem(
                     title = { Text(stringResource(R.string.proxy_login)) },
                     descriptionText = if (username.isEmpty()) stringResource(R.string.proxy_login_none) else stringResource(R.string.proxy_login_set, username),
+                    alwaysShowDescription = true,
                     icon = painterResource(R.drawable.key),
                     iconShape = CircleShape,
                     onClick = { dialog = ProxyDialog.Login },
@@ -148,6 +161,7 @@ fun ProxySettingsScreen(navController: NavController) {
             items = listOf(
                 SettingsItem(
                     title = { Text(stringResource(if (check == ProxyCheck.Running) R.string.proxy_checking else R.string.proxy_check)) },
+                    alwaysShowDescription = true,
                     descriptionText = when (val result = check) {
                         is ProxyCheck.Passed -> stringResource(R.string.proxy_check_ok, result.millis.toInt())
                         is ProxyCheck.Failed -> stringResource(result.reason)
@@ -159,12 +173,28 @@ fun ProxySettingsScreen(navController: NavController) {
                     onClick = {
                         val target = config
                         if (target != null) {
+                            invalidateCheck()
+                            val revision = checkRevision
                             check = ProxyCheck.Running
-                            scope.launch {
-                                check = AppProxy.check(target).fold(
-                                    onSuccess = { ProxyCheck.Passed(it) },
-                                    onFailure = { ProxyCheck.Failed(it.checkReason()) },
-                                )
+                            checkJob = scope.launch {
+                                try {
+                                    val result = AppProxy.check(target)
+                                    if (revision == checkRevision && latestConfig.value == target) {
+                                        check = result.fold(
+                                            onSuccess = { ProxyCheck.Passed(it) },
+                                            onFailure = {
+                                                if (it is kotlinx.coroutines.CancellationException) throw it
+                                                ProxyCheck.Failed(it.checkReason())
+                                            },
+                                        )
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    if (revision == checkRevision && latestConfig.value == target) check = ProxyCheck.Failed(error.checkReason())
+                                } finally {
+                                    if (revision == checkRevision && check == ProxyCheck.Running) check = ProxyCheck.Idle
+                                }
                             }
                         }
                     },
@@ -179,19 +209,23 @@ fun ProxySettingsScreen(navController: NavController) {
         ProxyDialog.Address -> AddressDialog(
             current = config?.let { AppProxy.addressLabel(it.address) }.orEmpty(),
             onDone = { text ->
-                address = AppProxy.parseAddress(text)?.let(AppProxy::addressLabel).orEmpty()
-                // a pasted link names its own type
-                when {
-                    text.trim().startsWith("socks", ignoreCase = true) -> typeName = Proxy.Type.SOCKS.name
-                    text.trim().startsWith("http", ignoreCase = true) -> typeName = Proxy.Type.HTTP.name
+                invalidateCheck()
+                val next = AppProxy.parseAddress(text)?.let(AppProxy::addressLabel).orEmpty()
+                com.mochyy.mochymusic.utils.PreferencesCache.editTogether(context) { settings ->
+                    settings[ProxyUrlKey] = next
+                    when {
+                        text.trim().startsWith("socks", ignoreCase = true) -> settings[ProxyTypeKey] = Proxy.Type.SOCKS.name
+                        text.trim().startsWith("http", ignoreCase = true) -> settings[ProxyTypeKey] = Proxy.Type.HTTP.name
+                    }
+                    if (next.isEmpty()) settings[ProxyEnabledKey] = false
                 }
-                if (address.isEmpty()) enabled = false
             },
             onDismiss = { dialog = null },
         )
         ProxyDialog.Type -> TypeDialog(
             selected = type,
             onSelect = {
+                invalidateCheck()
                 typeName = it.name
                 dialog = null
             },
@@ -201,8 +235,11 @@ fun ProxySettingsScreen(navController: NavController) {
             username = username,
             password = password,
             onDone = { newUsername, newPassword ->
-                username = newUsername.trim()
-                password = newPassword
+                invalidateCheck()
+                com.mochyy.mochymusic.utils.PreferencesCache.editTogether(context) { settings ->
+                    settings[ProxyUsernameKey] = newUsername.trim()
+                    settings[ProxyPasswordKey] = newPassword
+                }
                 dialog = null
             },
             onDismiss = { dialog = null },

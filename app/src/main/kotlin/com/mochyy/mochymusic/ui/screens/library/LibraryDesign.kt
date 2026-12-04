@@ -10,6 +10,17 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import com.mochyy.mochymusic.ui.theme.PippoFilterColors
+import com.mochyy.mochymusic.ui.theme.PippoSize
+
 import androidx.compose.ui.res.stringResource
 import com.mochyy.mochymusic.ui.component.containerTransformSource
 import androidx.compose.foundation.shape.CircleShape
@@ -75,6 +86,7 @@ import com.mochyy.mochymusic.ui.screens.search.SearchTitleBlockHeight
 import com.mochyy.mochymusic.ui.utils.resize
 import kotlinx.coroutines.launch
 import com.mochyy.mochymusic.ui.component.RemoteFocus
+import com.mochyy.mochymusic.ui.component.RoundedHighlight
 
 /** Title + subtitle block height, for the collapsing header on Library screens. */
 val LibraryTitleBlockHeight: Dp = SearchTitleBlockHeight + 16.dp
@@ -90,7 +102,7 @@ fun LibraryRule(modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .padding(horizontal = SearchHorizontalPadding)
             .height(1.dp)
-            .background(SearchColors.Divider),
+            .background(PippoFilterColors.border),
     )
 }
 
@@ -98,9 +110,8 @@ fun LibraryRule(modifier: Modifier = Modifier) {
 fun LibrarySectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        color = SearchColors.Primary,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Bold,
+        color = PippoFilterColors.primary,
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
         modifier = modifier.padding(horizontal = SearchHorizontalPadding),
     )
 }
@@ -271,10 +282,9 @@ private val LibraryCountStyle get() = TextStyle(
 private fun LibraryCardLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        color = SearchColors.Primary,
-        fontSize = 15.sp,
-        fontWeight = FontWeight.Bold,
-        maxLines = 1,
+        color = PippoFilterColors.primary,
+        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 20.sp),
+        maxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )
@@ -284,25 +294,60 @@ private fun LibraryCardLabel(text: String, modifier: Modifier = Modifier) {
 private fun LibraryCount(count: Int) {
     Text(
         text = count.toString(),
-        color = SearchColors.Secondary,
+        color = PippoFilterColors.secondary,
         style = LibraryCountStyle,
         maxLines = 1,
     )
 }
 
-/** Centred placeholder for a screen or section with nothing in it. */
+/** Generic and actionable empty states share the same calm Library treatment. */
 @Composable
-fun LibraryEmptyState(modifier: Modifier = Modifier, text: String = stringResource(R.string.lib_nothing_to_show)) {
-    Box(
-        modifier = modifier.fillMaxWidth().padding(vertical = 56.dp, horizontal = SearchHorizontalPadding),
-        contentAlignment = Alignment.Center,
+fun LibraryEmptyState(
+    modifier: Modifier = Modifier,
+    text: String = stringResource(R.string.lib_nothing_to_show),
+    title: String? = null,
+    @DrawableRes icon: Int = R.drawable.library_music_outlined,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(vertical = 30.dp, horizontal = SearchHorizontalPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = text,
-            color = SearchColors.Secondary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Box(
+            Modifier.size(56.dp).clip(CircleShape)
+                .background(PippoFilterColors.track)
+                .border(1.dp, PippoFilterColors.border, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(icon), contentDescription = null, tint = PippoFilterColors.secondary, modifier = Modifier.size(26.dp))
+        }
+        if (title != null) Text(title, color = PippoFilterColors.primary,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.Center)
+        Text(text, color = PippoFilterColors.secondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(2.dp))
+            val shape = RoundedCornerShape(percent = 50)
+            Box(
+                Modifier.clip(shape).background(PippoFilterColors.track)
+                    .border(1.dp, PippoFilterColors.border, shape)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(24.dp), role = Role.Button, onClick = onAction)
+                    .heightIn(min = PippoSize.TouchTarget).padding(horizontal = 20.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(actionLabel, color = PippoFilterColors.primary, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryLoadingState() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = SearchHorizontalPadding, vertical = 28.dp), contentAlignment = Alignment.Center) {
+        Text(stringResource(R.string.pippo_library_loading), color = PippoFilterColors.secondary,
+            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -324,10 +369,10 @@ fun LibraryCategoryCard(
 ) {
     Box(
         modifier = modifier
-            .height(78.dp)
+            .heightIn(min = 78.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(SearchColors.Tile)
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(16.dp), onClick = onClick),
     ) {
         // The covers sit flush in the corner and are allowed to run past the card's edge — the
         // clip above crops them, which is what gives the "tucked in" look rather than a floating
@@ -343,7 +388,7 @@ fun LibraryCategoryCard(
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 14.dp, top = 11.dp, end = 12.dp),
+                .padding(start = 14.dp, top = 11.dp, end = if (LocalDensity.current.fontScale > 1.3f && covers.any { it != null }) 88.dp else 12.dp, bottom = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) {
@@ -373,7 +418,7 @@ fun LibraryWideCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(104.dp)
+            .heightIn(min = 104.dp)
             .containerTransformSource(
                 key = sharedElementKey,
                 cornerRadius = 18.dp,
@@ -381,7 +426,7 @@ fun LibraryWideCard(
             )
             .clip(RoundedCornerShape(18.dp))
             .background(SearchColors.Tile)
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(16.dp), onClick = onClick),
     ) {
         LibraryCoverStack(
             covers = covers,

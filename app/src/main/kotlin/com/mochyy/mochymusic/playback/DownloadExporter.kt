@@ -32,9 +32,8 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
-import java.io.SequenceInputStream
-import java.util.Collections
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -91,8 +90,13 @@ class DownloadExporter @Inject constructor(
     }
 
     internal suspend fun copyCompletedDownload(tree: Uri, mediaId: String) {
-        if (downloadUtil.downloads.value[mediaId]?.state != Download.STATE_COMPLETED) return
-        if (downloadUtil.isFolderDownload(mediaId)) return
+        if (downloadUtil.downloads.value[mediaId]?.state != Download.STATE_COMPLETED) throw IOException("The download is not complete")
+        if (downloadUtil.isFolderDownload(mediaId)) {
+            // Already saved directly to a folder; do not silently report a copy of missing bytes.
+            val file = downloadUtil.folderDownload(mediaId) ?: throw IOException("The downloaded file is unavailable")
+            if (file.tree != tree) throw IOException("The download is already saved in a different folder")
+            return
+        }
         val song = database.song(mediaId).first() ?: throw IOException("Downloaded song metadata is unavailable")
         val audio = audioOf(mediaId) ?: throw IOException("The download is incomplete")
         val documents = DocumentTree(context.contentResolver, tree)
@@ -273,7 +277,39 @@ class DownloadExporter @Inject constructor(
     private class CachedAudio(val spans: List<File>, val extension: String) {
         fun copyTo(out: OutputStream) = spans.forEach { span -> span.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
-        fun open() = SequenceInputStream(Collections.enumeration(spans.map { it.inputStream() })).buffered(256 * 1024)
+        fun open() = object : InputStream() {
+            private val remaining = spans.iterator()
+            private var current: InputStream? = null
+            private var closed = false
+
+            override fun read(): Int = readFromSpans { it.read() }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                require(offset >= 0 && length >= 0 && offset <= buffer.size - length)
+                if (length == 0) return 0
+                return readFromSpans { it.read(buffer, offset, length) }
+            }
+
+            private inline fun readFromSpans(read: (InputStream) -> Int): Int {
+                if (closed) throw IOException("Download stream is closed")
+                while (true) {
+                    val stream = current ?: if (remaining.hasNext()) {
+                        remaining.next().inputStream().also { current = it }
+                    } else return -1
+                    val count = read(stream)
+                    if (count >= 0) return count
+                    current = null
+                    stream.close()
+                }
+            }
+
+            override fun close() {
+                closed = true
+                val stream = current
+                current = null
+                stream?.close()
+            }
+        }.buffered(256 * 1024)
     }
 
     // what goes into the file's own tags; ttml lyrics go in as lrc so other players can read them too
@@ -291,8 +327,13 @@ class DownloadExporter @Inject constructor(
     // null when the download isn't whole, so a broken song is skipped rather than written out short
     private fun audioOf(mediaId: String): CachedAudio? {
         val cache = downloadUtil.downloadCache
-        val length = ContentMetadata.getContentLength(cache.getContentMetadata(mediaId))
-        val spans = cache.getCachedSpans(mediaId).filter { it.isCached }.sortedBy { it.position }
+        val download = downloadUtil.downloads.value[mediaId]?.takeIf { it.state == Download.STATE_COMPLETED } ?: return null
+        val key = download.request.customCacheKey ?: download.request.uri.toString()
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key)).takeIf { it > 0 }
+            ?: download.contentLength.takeIf { it > 0 }
+            ?: download.bytesDownloaded
+        if (length <= 0) return null
+        val spans = cache.getCachedSpans(key).filter { it.isCached }.sortedBy { it.position }
         var expected = 0L
         for (span in spans) {
             if (span.position != expected) return null
@@ -304,13 +345,29 @@ class DownloadExporter @Inject constructor(
             if (file.length() != span.length) return null
             file
         }
-        return CachedAudio(files, extensionOf(files.first()))
+        val extension = try {
+            extensionOf(files)
+        } catch (_: IOException) {
+            // A cache file can disappear while scanning; skip this track, not the whole export.
+            null
+        } ?: return null
+        return CachedAudio(files, extension)
     }
 
     // read off the file's first bytes rather than the saved format, since a module download can carry any container
-    private fun extensionOf(first: File): String {
+    private fun extensionOf(files: List<File>): String? {
         val head = ByteArray(64)
-        val read = runCatching { first.inputStream().use { it.read(head) } }.getOrDefault(0)
+        var read = 0
+        for (file in files) {
+            if (read == head.size) break
+            file.inputStream().use { input ->
+                while (read < head.size) {
+                    val count = input.read(head, read, head.size - read)
+                    if (count <= 0) break
+                    read += count
+                }
+            }
+        }
         return downloadAudioExtension(head, read)
     }
 

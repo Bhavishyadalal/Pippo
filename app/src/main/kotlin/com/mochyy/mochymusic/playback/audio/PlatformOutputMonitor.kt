@@ -10,36 +10,52 @@ import java.lang.ref.WeakReference
 internal class PlatformOutputMonitor(onRouteChanged: (PlatformOutputMonitor) -> Unit) {
     @Volatile private var current = WeakReference<AudioTrack>(null)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var registered = WeakReference<AudioTrack>(null)
+    private var retryAt = 0L
     private var released = false
     private val routeListener = AudioRouting.OnRoutingChangedListener { output ->
         if (output === current.get()) onRouteChanged(this)
     }
 
-    data class Sample(val track: AudioTrack, val frames: Int, val deviceId: Int?, val playState: Int)
+    data class Sample(val track: AudioTrack, val frames: Int, val deviceId: Int?, val playState: Int, val deviceType: Int?)
 
     @Synchronized
     fun attach(track: AudioTrack) {
         if (released) return
-        val old = current.get()
-        if (old === track) return
-        runCatching { old?.removeOnRoutingChangedListener(routeListener) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (current.get() !== track) retryAt = 0L
+        if (registered.get() === track || now < retryAt) return
+        detach()
         current = WeakReference(track)
         runCatching { track.addOnRoutingChangedListener(routeListener, mainHandler) }
+            .onSuccess { registered = WeakReference(track) }
+            .onFailure {
+                retryAt = now + 2_000L
+                timber.log.Timber.w(it, "Could not register audio route listener")
+            }
     }
 
     @Synchronized
     fun release() {
         released = true
-        val old = current.get()
         current = WeakReference<AudioTrack>(null)
+        detach()
+    }
+
+    private fun detach() {
+        val old = registered.get()
+        registered.clear()
         runCatching { old?.removeOnRoutingChangedListener(routeListener) }
+            .onFailure { timber.log.Timber.w(it, "Could not remove audio route listener") }
     }
 
     fun sample(): Sample? {
         val track = current.get() ?: return null
+        attach(track)
         return runCatching {
             if (track.state == AudioTrack.STATE_INITIALIZED) {
-                Sample(track, track.playbackHeadPosition, track.routedDevice?.id, track.playState)
+                val device = track.routedDevice
+                Sample(track, track.playbackHeadPosition, device?.id, track.playState, device?.type)
             } else null
         }.getOrNull()
     }

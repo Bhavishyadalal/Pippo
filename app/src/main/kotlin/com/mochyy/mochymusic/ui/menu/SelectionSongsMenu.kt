@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.menu
 
+import com.mochyy.mochymusic.playback.enqueueSongDownloads
 import android.annotation.SuppressLint
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,9 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import com.music.innertube.YouTube
 import com.mochyy.mochymusic.LocalDatabase
@@ -56,6 +56,8 @@ import com.mochyy.mochymusic.ui.component.NewAction
 import com.mochyy.mochymusic.ui.component.NewActionGrid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import java.time.LocalDateTime
 
 @SuppressLint("MutableCollectionMutableState")
@@ -73,21 +75,18 @@ fun SelectionSongMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val syncUtils = LocalSyncUtils.current
 
-    val allInLibrary by remember {
-        mutableStateOf(
-            songSelection.all {
-                it.song.inLibrary != null
-            },
-        )
-    }
-
-    val allLiked by remember(songSelection) {
-        mutableStateOf(
-            songSelection.isNotEmpty() && songSelection.all {
-                it.song.liked
-            },
-        )
-    }
+    val membershipIds = remember(songSelection) { songSelection.map { it.id }.distinct() }
+    val membership by remember(database, membershipIds) {
+        val chunks = membershipIds.chunked(400).map { database.songsByIds(it) }
+        if (chunks.isEmpty()) flowOf(emptyList<com.mochyy.mochymusic.db.entities.Song>())
+        else combine(chunks) { groups -> groups.flatMap { it } }
+    }.collectAsState(initial = null)
+    val allLiked = membershipIds.isNotEmpty() && membership?.let { records ->
+        records.size == membershipIds.size && records.all { it.song.liked }
+    } == true
+    val allInLibrary = membershipIds.isNotEmpty() && membership?.let { records ->
+        records.size == membershipIds.size && records.all { it.song.inLibrary != null }
+    } == true
 
     var downloadState by remember {
         mutableIntStateOf(Download.STATE_STOPPED)
@@ -95,21 +94,7 @@ fun SelectionSongMenu(
 
     LaunchedEffect(songSelection) {
         if (songSelection.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songSelection.all { downloads[it.id]?.state == Download.STATE_COMPLETED }) {
-                    Download.STATE_COMPLETED
-                } else if (songSelection.all {
-                        downloads[it.id]?.state == Download.STATE_QUEUED ||
-                                downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it.id]?.state == Download.STATE_COMPLETED
-                    }
-                ) {
-                    Download.STATE_DOWNLOADING
-                } else {
-                    Download.STATE_STOPPED
-                }
-        }
+        downloadUtil.aggregateDownloadState(songSelection.map { it.id }).collect { downloadState = it }
     }
 
     var showChoosePlaylistDialog by rememberSaveable {
@@ -311,34 +296,10 @@ fun SelectionSongMenu(
                                 )
                             },
                             onClick = {
-                                if (allInLibrary) {
-                                    database.query {
-                                        songSelection.forEach { song ->
-                                            inLibrary(song.id, null)
-                                        }
-                                    }
-                                    coroutineScope.launch {
-
-                                        songSelection.forEach { song ->
-                                            YouTube.toggleSongLibrary(song.id, false)
-                                        }
-                                    }
-                                } else {
-                                    database.transaction {
-                                        songSelection.forEach { song ->
-                                            insert(song.toMediaMetadata())
-                                            inLibrary(song.id, LocalDateTime.now())
-                                        }
-                                    }
-                                    coroutineScope.launch {
-
-                                        songSelection.filter { it.song.inLibrary == null }
-                                            .forEach { song ->
-                                                YouTube.toggleSongLibrary(song.id, true)
-                                            }
-                                    }
+                                if (membership != null) {
+                                    syncUtils.setBulkMembership(songSelection.map { it.toMediaMetadata() }, liked = false, enabled = !allInLibrary)
                                 }
-                            }
+                    }
                         )
                     )
                 }
@@ -380,7 +341,7 @@ fun SelectionSongMenu(
                                         )
                                     },
                                     onClick = {
-                                        showRemoveDownloadDialog = true
+                                        downloadUtil.stopUnfinished(songSelection.map { it.id })
                                     }
                                 )
                             }
@@ -394,20 +355,7 @@ fun SelectionSongMenu(
                                         )
                                     },
                                     onClick = {
-                                        songSelection.forEach { song ->
-                                            val downloadRequest =
-                                                DownloadRequest
-                                                    .Builder(song.id, song.id.toUri())
-                                                    .setCustomCacheKey(song.id)
-                                                    .setData(song.song.title.toByteArray())
-                                                    .build()
-                                            DownloadService.sendAddDownload(
-                                                context,
-                                                ExoDownloadService::class.java,
-                                                downloadRequest,
-                                                false,
-                                            )
-                                        }
+                                        enqueueSongDownloads(context, songSelection.map { song -> song.id to song.song.title })
                                     }
                                 )
                             }
@@ -431,18 +379,12 @@ fun SelectionSongMenu(
                                 )
                             },
                             onClick = {
-                                val allLiked = songSelection.all { it.song.liked }
-                                onDismiss()
-                                database.query {
-                                    songSelection.forEach { song ->
-                                        if ((!allLiked && !song.song.liked) || allLiked) {
-                                            val s = song.song.toggleLike()
-                                            update(s)
-                                            syncUtils.likeSong(s)
-                                        }
-                                    }
+                                if (membership != null) {
+                                    syncUtils.setBulkMembership(songSelection.map { it.toMediaMetadata() }, liked = true, enabled = !allLiked)
+                                    // Close after accepting the local operation.
+                                    onDismiss()
                                 }
-                            }
+                    }
                         )
                     )
                     if (songPosition?.isNotEmpty() == true) {

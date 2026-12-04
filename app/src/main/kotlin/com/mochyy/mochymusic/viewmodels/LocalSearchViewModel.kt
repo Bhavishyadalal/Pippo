@@ -16,6 +16,9 @@ import com.mochyy.mochymusic.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -47,8 +50,11 @@ constructor(
         }.flatMapLatest { (query, filter, hideVideoSongs) ->
             if (query.isEmpty()) {
                 flowOf(LocalSearchResult("", filter, emptyMap()))
-            } else {
-                when (filter) {
+            } else flow {
+                // Cancel the previous Room observation immediately; wait briefly before
+                // starting another set of queries while the user is still typing.
+                delay(120L)
+                emitAll(when (filter) {
                     LocalFilter.ALL ->
                         combine(
                             database.searchSongs(query, PREVIEW_SIZE),
@@ -80,11 +86,11 @@ constructor(
                             }
                         },
                     )
-                }
+                })
             }
         }.stateIn(
             viewModelScope,
-            SharingStarted.Lazily,
+            SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
             LocalSearchResult("", filter.value, emptyMap())
         )
 

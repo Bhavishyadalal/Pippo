@@ -40,7 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private fun coverKey(browseId: String, params: String?): String = "$browseId|${params.orEmpty()}"
+private fun coverKey(browseId: String, params: String?): String = "${YouTube.locale.gl}|${YouTube.locale.hl}|$browseId|${params.orEmpty()}"
 
 private const val SectionCacheAgeMs = 7L * 24 * 60 * 60 * 1_000
 
@@ -129,9 +129,13 @@ class SearchBrowseArtwork @Inject constructor(@ApplicationContext private val co
                 }
             }
             if (urls.isNotEmpty()) {
-                covers.update { it + (key to urls) }
+                covers.update { (it - key + (key to urls)).entries.toList().takeLast(256).associate { entry -> entry.key to entry.value } }
                 if (cacheEnabled && saved == null) {
-                    disk.edit().putString("cover:$key", Json.encodeToString(urls)).apply()
+                    val expired = disk.all.keys.filter { it.startsWith("cover:") && it != "cover:$key" }
+                    disk.edit().apply {
+                        expired.take((expired.size - 255).coerceAtLeast(0)).forEach { remove(it) }
+                        putString("cover:$key", Json.encodeToString(urls))
+                    }.apply()
                 }
             }
             urls
@@ -142,7 +146,8 @@ class SearchBrowseArtwork @Inject constructor(@ApplicationContext private val co
     @OptIn(coil3.annotation.ExperimentalCoilApi::class)
     suspend fun warmDiskCache() {
         val prefs = context.dataStore.data.first()
-        if (prefs[OfflineModeKey] == true || prefs[MaxImageCacheSizeKey] == 0) return
+        if (prefs[OfflineModeKey] == true || prefs[MaxImageCacheSizeKey] == 0 ||
+            com.mochyy.mochymusic.utils.DataSaver.isActive(context)) return
         loadSections()
         val items = sections.value.orEmpty().flatMap { it.items }
             .distinctBy { coverKey(it.endpoint.browseId, it.endpoint.params) }
@@ -150,7 +155,7 @@ class SearchBrowseArtwork @Inject constructor(@ApplicationContext private val co
         val loader = SingletonImageLoader.get(context)
         if (loader.diskCache == null) return
         val warmed = mutableSetOf<String>()
-        for (item in items) {
+        for (item in items.take(8)) {
             val current = context.dataStore.data.first()
             if (current[OfflineModeKey] == true || current[MaxImageCacheSizeKey] == 0) return
             for (cover in loadCovers(item.endpoint.browseId, item.endpoint.params)) {
@@ -197,8 +202,8 @@ class MoodAndGenresViewModel @Inject constructor(
         sectionRetry = viewModelScope.launch(Dispatchers.IO) { artwork.loadSections(force = true) }
     }
 
-    fun requestCovers(browseId: String, params: String?) {
-        if (coverKey(browseId, params) in artwork.tileCovers.value) return
-        viewModelScope.launch(Dispatchers.IO) { artwork.loadCovers(browseId, params) }
+    suspend fun requestCovers(browseId: String, params: String?) {
+        // The tile's LaunchedEffect owns the request and cancels it on disposal.
+        kotlinx.coroutines.withContext(Dispatchers.IO) { artwork.loadCovers(browseId, params) }
     }
 }

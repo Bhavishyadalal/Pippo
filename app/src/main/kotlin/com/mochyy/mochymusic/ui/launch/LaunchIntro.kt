@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.mochyy.mochymusic.utils.AppIcon
+import com.mochyy.mochymusic.utils.BrandBadgeCornerPercent
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -68,7 +69,7 @@ import kotlin.math.pow
  *     The portrait stays visible throughout the gentle zoom and flight into Home.
  *  2. The mark holds still while the essentials come up underneath it: the player service, the
  *     theme, and Home (its logo and bones). Anything slow here is invisible, nothing moves.
- *  3. The same portrait flies into Home’s circular icon while its skeleton rises in ([launchRise]).
+ *  3. The same portrait flies into Home’s rounded-square icon while its skeleton rises in ([launchRise]).
  *  4. Only then does the heavy work get the main thread: Home swaps its bones for content, the
  *     PoToken WebView boots, auto-sync runs ([LaunchGate.awaitIntro]).
  */
@@ -152,7 +153,7 @@ private const val SplashViewport = 235f
 // the splash viewport's centre: the point the flight scales around
 private val Pivot = Offset(SplashViewport / 2f, SplashViewport / 2f)
 
-// Tight drawing bounds around the circular portrait.
+// Tight drawing bounds around the brand portrait.
 private val LayerBounds = RectF(28f, 28f, 207f, 207f)
 
 @Stable
@@ -390,7 +391,7 @@ private fun Density.placementAt(state: LaunchIntroState, size: IntSize): MarkPla
     val endUnit: Float
     val endOrigin: Offset
     if (target != null) {
-        // Match Home's circular badge, including the adaptive foreground inset.
+        // Match Home's badge, including the in-app artwork framing.
         endUnit = min(target.width, target.height) / (2f * IconCircleRadius)
         endOrigin = target.center - Pivot * endUnit
     } else {
@@ -405,11 +406,18 @@ private fun Density.placementAt(state: LaunchIntroState, size: IntSize): MarkPla
 }
 
 private class LaunchIconArt(context: Context, icon: AppIcon) {
-    private val artSize = 2f * IconCircleRadius * icon.foregroundScale
-    private val fill = icon.background?.let { color -> Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = context.getColor(color) } }
+    private val artSize = 2f * IconCircleRadius * icon.brandForegroundScale
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = icon.background?.let { context.getColor(it) } ?: android.graphics.Color.BLACK
+    }
     // Resolve once per intro, then reuse the same drawable for every frame.
     private val art = ContextCompat.getDrawable(context, icon.foreground)?.mutate()?.apply { setBounds(0, 0, ArtBox, ArtBox) }
-    private val circle = Path().apply { addCircle(Pivot.x, Pivot.y, IconCircleRadius, Path.Direction.CW) }
+    private val badge = Path().apply {
+        val bounds = RectF(Pivot.x - IconCircleRadius, Pivot.y - IconCircleRadius,
+            Pivot.x + IconCircleRadius, Pivot.y + IconCircleRadius)
+        val radius = bounds.width() * BrandBadgeCornerPercent / 100f
+        addRoundRect(bounds, radius, radius, Path.Direction.CW)
+    }
 
     fun draw(canvas: android.graphics.Canvas, alpha: Float, scale: Float) {
         if (alpha <= 0.002f) return
@@ -417,8 +425,8 @@ private class LaunchIconArt(context: Context, icon: AppIcon) {
         if (alpha >= .999f) canvas.save()
         else canvas.saveLayerAlpha(LayerBounds, (alpha * 255f).toInt())
         canvas.scale(scale, scale, Pivot.x, Pivot.y)
-        canvas.clipPath(circle)
-        fill?.let { canvas.drawPath(circle, it) }
+        canvas.clipPath(badge)
+        canvas.drawPath(badge, fill)
         art?.let {
             canvas.translate(Pivot.x - artSize / 2f, Pivot.y - artSize / 2f)
             canvas.scale(artSize / ArtBox, artSize / ArtBox)

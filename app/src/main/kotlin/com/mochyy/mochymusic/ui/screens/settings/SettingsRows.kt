@@ -34,7 +34,7 @@ import com.mochyy.mochymusic.ui.theme.InterFontFamily
 // a section's title (if it has one) and its grouped rows, left out whole when the search hides every row
 @Composable
 internal fun SettingsSection(title: String?, items: List<SettingsItem>) {
-    if (items.isEmpty()) return
+    if (items.none { it.isVisible }) return
     if (title != null) {
         Text(
             text = title,
@@ -49,12 +49,26 @@ internal fun SettingsSection(title: String?, items: List<SettingsItem>) {
 
 internal fun List<SettingsItem>.matching(query: String): List<SettingsItem> {
     if (query.isBlank()) return this
-    return filter {
-        it.highlightKey?.contains(query, ignoreCase = true) == true ||
-            it.searchText?.contains(query, ignoreCase = true) == true ||
-            it.descriptionText?.contains(query, ignoreCase = true) == true ||
-            it.detail?.contains(query, ignoreCase = true) == true
+    val needle = query.trim()
+    fun matches(item: SettingsItem) = listOfNotNull(
+        item.highlightKey, item.searchText, item.descriptionText, item.detail,
+    ).any { it.contains(needle, ignoreCase = true) }
+    // Keep parent/child identity even when only a child matches. Hidden matches
+    // reveal their parent instead of silently presenting an empty group.
+    val result = mutableListOf<SettingsItem>()
+    var index = 0
+    while (index < size) {
+        val parent = this[index++]
+        val children = mutableListOf<SettingsItem>()
+        while (index < size && this[index].isSubOption) children.add(this[index++])
+        val parentMatches = matches(parent)
+        val matchingChildren = children.filter(::matches)
+        if (parent.isVisible && (parentMatches || matchingChildren.isNotEmpty())) {
+            result.add(parent)
+            result.addAll(if (parentMatches) children else matchingChildren)
+        }
     }
+    return result
 }
 
 // a row title with its value on the right, for the rows with a slider under them
@@ -65,7 +79,7 @@ internal fun ValueTitle(title: String, value: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(title)
+        Text(title, modifier = Modifier.weight(1f).padding(end = 8.dp))
         Text(
             text = value,
             fontFamily = InterFontFamily,
@@ -97,9 +111,10 @@ internal fun switchItem(
     iconShape = CircleShape,
     isVisible = visible && subOptionOf != false,
     isSubOption = subOptionOf != null,
+    toggleState = checked,
     onClick = { onCheckedChange(!checked) },
     trailingContent = {
-        AppSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = subOptionOf != false)
+        AppSwitch(checked = checked, onCheckedChange = null, enabled = subOptionOf != false)
     },
 )
 

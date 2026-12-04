@@ -137,6 +137,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.mochyy.mochymusic.ui.utils.stableStatusBarsPadding
 
+private val lyricsAccentCache = android.util.LruCache<Pair<String, Int>, Color>(64)
 private const val ActiveLineViewportFraction = 0.055f
 
 /**
@@ -242,7 +243,8 @@ fun LyricsScreen(
     val density = LocalDensity.current
 
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val lyricsEntity by playerConnection.currentLyrics.collectAsState(initial = null)
+    val receivedLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
+    val lyricsEntity = receivedLyrics?.takeIf { it.id == mediaMetadata?.id }
     val progress by playerConnection.progressState.collectAsState()
     val lyricsOffsetMs by playerConnection.lyricsOffsetMs.collectAsState()
 
@@ -258,34 +260,35 @@ fun LyricsScreen(
 
     val context = LocalContext.current
     val fallbackColorInt = MaterialTheme.colorScheme.primary.toArgb()
-    var accentColor by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(mediaMetadata?.thumbnailUrl, immersivePresentation) {
-        val thumbnailUrl = mediaMetadata?.thumbnailUrl
-        accentColor = null
-        if (immersivePresentation || thumbnailUrl == null) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
+    val artworkUrl = mediaMetadata?.thumbnailUrl
+    val accentKey = artworkUrl?.let { it to fallbackColorInt }
+    var accentColor by remember(accentKey) {
+        mutableStateOf(accentKey?.let { lyricsAccentCache.get(it) })
+    }
+    LaunchedEffect(accentKey, immersivePresentation) {
+        if (immersivePresentation || artworkUrl == null || accentKey == null || accentColor != null) return@LaunchedEffect
+        val color = withContext(Dispatchers.IO) {
             try {
                 val request = ImageRequest.Builder(context)
-                    .data(thumbnailUrl)
+                    .data(com.mochyy.mochymusic.utils.ArtworkResolution.atSize(artworkUrl, 128))
                     .size(100, 100)
                     .allowHardware(false)
                     .build()
-                val bitmap = context.imageLoader.execute(request).image?.toBitmap()
-                if (bitmap != null) {
-                    val palette = withContext(Dispatchers.Default) {
-                        Palette.from(bitmap)
-                            .maximumColorCount(8)
-                            .resizeBitmapArea(100 * 100)
-                            .generate()
-                    }
-                    val colors = PlayerColorExtractor.extractGradientColors(
-                        palette = palette,
-                        fallbackColor = fallbackColorInt,
-                    )
-                    accentColor = colors.firstOrNull()?.let { PlayerColorExtractor.darkenIfTooLight(it) }
+                val bitmap = context.imageLoader.execute(request).image?.toBitmap() ?: return@withContext null
+                val palette = withContext(Dispatchers.Default) {
+                    Palette.from(bitmap).maximumColorCount(8).resizeBitmapArea(100 * 100).generate()
                 }
+                PlayerColorExtractor.extractGradientColors(palette = palette, fallbackColor = fallbackColorInt)
+                    .firstOrNull()?.let { PlayerColorExtractor.darkenIfTooLight(it) }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (_: Exception) {
+                null
             }
+        }
+        if (color != null) {
+            lyricsAccentCache.put(accentKey, color)
+            accentColor = color
         }
     }
 
@@ -794,10 +797,11 @@ fun LyricsScreen(
                                     highBloom = lyricsHighBloom,
                                     onClick = {
                                         // Untimed lines have nowhere to seek to.
-                                        if (!unsynced) {
-                                            if (immersivePresentation) {
-                                                playerConnection.seekTo((entry.time - lyricsOffsetMs).coerceAtLeast(0L))
-                                            } else playerConnection.player.seekTo(entry.time)
+                                        if (!unsynced && mediaMetadata?.id != null &&
+                                            playerConnection.mediaMetadata.value?.id == mediaMetadata?.id &&
+                                            playerConnection.progressState.value.playbackGeneration == progress.playbackGeneration
+                                        ) {
+                                            playerConnection.seekTo((entry.time - lyricsOffsetMs).coerceAtLeast(0L))
                                             followPlayback = true
                                         }
                                     },

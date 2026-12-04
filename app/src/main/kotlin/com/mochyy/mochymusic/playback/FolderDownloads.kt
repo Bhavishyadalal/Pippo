@@ -12,6 +12,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.Downloader
 import com.mochyy.mochymusic.utils.DocumentTree
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -23,7 +24,7 @@ internal class FolderDownloads(private val context: Context) {
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences("folder_download_documents", Context.MODE_PRIVATE)
 
-    data class Saved(val uri: Uri, val length: Long, val extension: String)
+    data class Saved(val uri: Uri, val length: Long, val extension: String, val tree: Uri)
 
     // A storage failure needs user action. Media3 only automatically retries IOExceptions.
     class StorageFailure(cause: Exception) : Exception(cause.message, cause)
@@ -36,31 +37,50 @@ internal class FolderDownloads(private val context: Context) {
         val name: String,
         val extension: String,
         val length: Long = 0,
+        val attempt: String? = null,
     )
 
-    private fun document(id: String): Document? = prefs.getString(id, null)?.let { raw ->
-        val record = JSONObject(raw)
-        Document(
-            record.getString("tree").toUri(), record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
-            record.getString("name"),
-            record.getString("extension"), record.getLong("length"),
-        )
+    private fun document(id: String): Document? {
+        val raw = try {
+            prefs.getString(id, null)
+        } catch (error: ClassCastException) {
+            Log.w(Tag, "Invalid download record", error)
+            null
+        } ?: return null
+        return try {
+            val record = JSONObject(raw)
+            Document(
+                record.getString("tree").toUri(),
+                record.optString("uri").takeIf(String::isNotEmpty)?.toUri(),
+                record.getString("name"),
+                record.getString("extension"),
+                record.getLong("length"),
+                record.optString("attempt").takeIf(String::isNotEmpty),
+            )
+        } catch (error: JSONException) {
+            Log.w(Tag, "Invalid download record", error)
+            null
+        }
     }
 
     private fun save(id: String, doc: Document) {
         val record = JSONObject()
             .put("tree", doc.tree.toString()).put("uri", doc.uri?.toString().orEmpty()).put("name", doc.name)
-            .put("extension", doc.extension).put("length", doc.length)
+            .put("extension", doc.extension).put("length", doc.length).put("attempt", doc.attempt.orEmpty())
         if (!prefs.edit().putString(id, record.toString()).commit()) throw IOException("Couldn't record the download file")
     }
 
-    fun saved(id: String): Saved? {
+    fun saved(id: String, verifyUnknownLength: Boolean = false): Saved? {
         val doc = document(id)?.takeIf { it.length > 0 } ?: return null
         val uri = doc.uri ?: return null
-        val size = runCatching {
-            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-        }.getOrNull() ?: return null
-        return Saved(uri, doc.length, doc.extension).takeIf { size < 0 || size == doc.length }
+        val readable = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                val length = descriptor.length
+                if (length >= 0) length == doc.length
+                else !verifyUnknownLength || descriptor.createInputStream().use { it.read() != -1 }
+            } ?: false
+        }.getOrDefault(false)
+        return Saved(uri, doc.length, doc.extension, doc.tree).takeIf { readable }
     }
 
     fun hasDocument(id: String): Boolean = prefs.contains(id)
@@ -90,8 +110,34 @@ internal class FolderDownloads(private val context: Context) {
         return tree
     }
 
-    private fun delete(id: String) {
-        val doc = document(id) ?: return
+    // A provider error or an incomplete directory listing is not proof of deletion.
+    // Only retire an old record when both its URI and its exact owned names are absent.
+    private fun definitelyMissing(doc: Document): Boolean {
+        if (!hasFolderAccess(doc.tree)) return false
+        val uri = doc.uri ?: return false
+        val absent = resolver.query(
+            uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null,
+        )?.use { cursor ->
+            !cursor.moveToFirst() && !cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+        } ?: false
+        if (!absent) return false
+        val tree = DocumentTree(resolver, doc.tree)
+        return tree.findDocument(doc.name) == null && tree.findDocument("${doc.name}.partial") == null
+    }
+
+    private val songLocks = Array(32) { java.util.concurrent.locks.ReentrantLock() }
+    private fun lockFor(id: String) = songLocks[(id.hashCode() and Int.MAX_VALUE) % songLocks.size]
+
+    private fun delete(id: String, attempt: String?, replaceIncomplete: Boolean = false) {
+        val doc = document(id)
+        if (doc == null) {
+            if (prefs.contains(id) && !prefs.edit().remove(id).commit()) {
+                throw IOException("Couldn't clear the invalid download record")
+            }
+            return
+        }
+        if (doc.attempt != null && doc.attempt != attempt && !(replaceIncomplete && doc.length == 0L)) return
+        if (!hasFolderAccess(doc.tree)) throw IOException("Pippo no longer has access to the chosen download folder")
         // Querying explicitly distinguishes a deleted document from a folder we can no longer access.
         val tree = DocumentTree(resolver, doc.tree)
         val uri = doc.uri
@@ -117,16 +163,42 @@ internal class FolderDownloads(private val context: Context) {
         destination: () -> Uri?,
         clearStream: () -> Unit,
     ): Downloader = object : Downloader {
+        private val attempt = request.data.downloadPolicy()?.attemptId
         @Volatile private var cancelled = false
         private var furthestByte = 0L
         private var attempts = 0
 
         override fun download(progressListener: Downloader.ProgressListener?) {
+            val lock = lockFor(request.id)
+            lock.lockInterruptibly()
+            try {
+                downloadOwned(progressListener)
+            } finally {
+                lock.unlock()
+            }
+        }
+
+        private fun downloadOwned(progressListener: Downloader.ProgressListener?) {
             checkActive()
             // A completed document can survive a process stop before Media3 committed its state.
-            val previous = document(request.id)
+            var previous = document(request.id)
+            val older = previous
+            if (older != null && older.attempt != null && older.attempt != attempt && older.length > 0) {
+                storage {
+                    if (!definitelyMissing(older)) throw IOException("Another download attempt owns this file")
+                    // No audio deletion here. The per-song lock protects the stale metadata,
+                    // and a new destination can now follow the current request's policy.
+                    if (!prefs.edit().remove(request.id).remove("destination:${request.id}").commit()) {
+                        throw IOException("Couldn't retire missing download metadata")
+                    }
+                }
+                previous = null
+            }
             val tree = previous?.tree ?: storage { destinationFor(request.id, destination) }
             if (tree == null) {
+                if (hasDocument(request.id)) {
+                    throw StorageFailure(IOException("Choose a download folder to repair this file"))
+                }
                 cached.download(progressListener)
                 return
             }
@@ -138,12 +210,12 @@ internal class FolderDownloads(private val context: Context) {
                     progressListener?.onProgress(it.length, it.length, 100f)
                     return
                 }
-                storage { delete(request.id) }
+                storage { delete(request.id, attempt, replaceIncomplete = true) }
                 attempts++
                 val progress = Downloader.ProgressListener { length, bytes, percent ->
                     // Media3 resets retries when bytes advance. A retry starts at zero, so report
                     // only new progress until it passes the point the previous attempt reached.
-                    if (bytes >= furthestByte || percent == 100f) {
+                    if (bytes > furthestByte || percent == 100f) {
                         furthestByte = bytes
                         progressListener?.onProgress(length, bytes, percent)
                     }
@@ -151,8 +223,8 @@ internal class FolderDownloads(private val context: Context) {
                 write(request, tree, sourceFactory, progress, ::checkActive)
             } catch (error: Exception) {
                 if (document(request.id)?.length == 0L) {
-                    runCatching { delete(request.id) }
-                        .onFailure { Log.w("FolderDownloads", "Couldn't clean up an incomplete file", it) }
+                    runCatching { delete(request.id, attempt) }
+                        .onFailure { Log.w(Tag, "Couldn't clean up an incomplete file", it) }
                 }
                 checkActive()
                 if (error is IOException) {
@@ -174,11 +246,16 @@ internal class FolderDownloads(private val context: Context) {
         }
 
         override fun remove() {
+            val lock = lockFor(request.id)
+            lock.lock()
             try {
-                delete(request.id)
-            } finally {
+                val existing = document(request.id)
+                if (existing?.attempt != null && existing.attempt != attempt) return
+                delete(request.id, attempt)
                 clearDestination(request.id)
                 cached.remove()
+            } finally {
+                lock.unlock()
             }
         }
     }
@@ -231,9 +308,10 @@ internal class FolderDownloads(private val context: Context) {
             input.reset()
             if (read == 0) throw IOException("The provider sent an empty audio file")
             val extension = downloadAudioExtension(header, read)
-            val title = DocumentTree.safeName(request.data.decodeToString(), "Song")
+                ?: throw IOException("The provider returned an unrecognized audio container")
+            val title = DocumentTree.safeName(request.data.downloadTitle(), "Song")
             val name = "$title [${UUID.randomUUID().toString().take(12)}].$extension"
-            val planned = Document(tree, null, name, extension)
+            val planned = Document(tree, null, name, extension, attempt = request.data.downloadPolicy()?.attemptId)
             val staged = storage {
                 // Record the name before creation so an interrupted write can always be cleaned up.
                 save(request.id, planned)
@@ -268,6 +346,7 @@ internal class FolderDownloads(private val context: Context) {
                 if (transferFailure == null) storage { stream.close() }
                 else runCatching { stream.close() }
             }
+            if (written == 0L) throw IOException("The provider sent an empty audio file")
             if (length >= 0 && written != length) throw IOException("The download ended before the entire file arrived")
             checkActive()
             storage {
@@ -282,21 +361,30 @@ internal class FolderDownloads(private val context: Context) {
     }
 
     private companion object {
+        const val Tag = "FolderDownloads"
         const val MaxAttempts = 4
     }
 }
 
-internal fun downloadAudioExtension(head: ByteArray, read: Int): String {
-    if (read < 4) return "m4a"
-    fun at(offset: Int, text: String) = text.indices.all { head[offset + it] == text[it].code.toByte() }
+internal fun downloadAudioExtension(head: ByteArray, read: Int): String? {
+    val size = read.coerceIn(0, head.size)
+    if (size < 4) return null
+    fun at(offset: Int, text: String) =
+        offset >= 0 && offset <= size - text.length &&
+            text.indices.all { head[offset + it] == text[it].code.toByte() }
     return when {
         at(0, "fLaC") -> "flac"
-        at(0, "OggS") -> if (read >= 36 && (28..read - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
+        at(0, "OggS") -> if (size >= 36 && (28..size - 8).any { at(it, "OpusHead") }) "opus" else "ogg"
         at(0, "ADIF") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xF6) == 0xF0) -> "aac"
         at(0, "ID3") || (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3"
-        at(0, "RIFF") -> "wav"
+        (at(0, "RIFF") || at(0, "RF64")) && at(8, "WAVE") -> "wav"
+        at(0, "FORM") && (at(8, "AIFF") || at(8, "AIFC")) -> "aiff"
+        at(0, "caff") -> "caf"
+        at(0, "MAC ") -> "ape"
+        at(0, "wvpk") -> "wv"
+        at(4, "ftyp") || at(4, "moov") || at(4, "mdat") || at(4, "wide") -> "m4a"
         head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> "webm"
-        else -> "m4a"
+        else -> null
     }
 }
 

@@ -238,8 +238,13 @@ class TransferImporter @Inject constructor(
             if (uri.scheme != "content") continue
             val name = song.optString("name")
             val size = song.optLong("size", -1L)
-            // Older exports didn't describe tracks already indexed by MediaStore.
-            if (uri.authority == MediaStore.AUTHORITY && name.isBlank()) continue
+            // Older exports may lack enough metadata to establish the old MediaStore
+            // ID's identity on this device. Do not silently bind it to an unrelated file.
+            if (name.isBlank() || size <= 0L) {
+                db.execSQL("UPDATE song SET localUri = ? WHERE id = ?", arrayOf(null, id))
+                missing++
+                continue
+            }
             val previous = if (uri.authority == MediaStore.AUTHORITY) uri
                 else Uri.parse(song.optString("mediaUri"))
             val found = previous.takeIf { matchesMediaFile(it, name, size) }?.toString()
@@ -263,13 +268,10 @@ class TransferImporter @Inject constructor(
 
     // looks the file up by name and size, null without audio permission or when it isn't on this phone
     private fun findInMediaStore(name: String, size: Long): String? {
-        if (name.isBlank()) return null
+        if (name.isBlank() || size <= 0L) return null
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val (selection, args) = if (size > 0) {
-            "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.SIZE} = ?" to arrayOf(name, size.toString())
-        } else {
-            "${MediaStore.Audio.Media.DISPLAY_NAME} = ?" to arrayOf(name)
-        }
+        val selection = "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.SIZE} = ?"
+        val args = arrayOf(name, size.toString())
         return runCatching {
             context.contentResolver.query(collection, arrayOf(MediaStore.Audio.Media._ID), selection, args, null)?.use { cursor ->
                 if (!cursor.moveToFirst()) return@use null

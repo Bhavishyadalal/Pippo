@@ -182,7 +182,7 @@ import com.mochyy.mochymusic.ui.component.scrollPlayerFraction
 import com.mochyy.mochymusic.ui.component.applyNavigationMotion
 import com.mochyy.mochymusic.constants.StopMusicOnTaskClearKey
 
-import com.mochyy.mochymusic.core.updater.getAutoUpdateCheckSetting
+import com.mochyy.mochymusic.ui.screens.update.showAboutSheet
 import com.mochyy.mochymusic.core.updater.isNewerVersion
 import com.mochyy.mochymusic.core.updater.saveUpdateAvailableState
 import com.mochyy.mochymusic.core.updater.getUpdateNotificationsSetting
@@ -323,9 +323,13 @@ class MainActivity : ComponentActivity() {
     private var systemScaleObserver: android.database.ContentObserver? = null
     private var introPlays = false
 
+    private var serviceBound = false
+    private var bindingRevision = 0L
+    private var notificationPrompted = false
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            if (service is MusicBinder) {
+            if (serviceBound && service is MusicBinder) {
+                val revision = ++bindingRevision
                 try {
                     connectTo(service)
                     Timber.tag("MainActivity").d("PlayerConnection created successfully")
@@ -334,6 +338,7 @@ class MainActivity : ComponentActivity() {
 
                     lifecycleScope.launch {
                         delay(500)
+                        if (!serviceBound || revision != bindingRevision) return@launch
                         try {
                             connectTo(service)
                         } catch (e2: Exception) {
@@ -345,6 +350,7 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            bindingRevision++
             com.mochyy.mochymusic.link.LinkPlayer.release(playerConnection)
             playerConnection?.dispose()
             playerConnection = null
@@ -366,28 +372,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        lifecycleScope.launch {
+            val result = com.mochyy.mochymusic.core.updater.refreshAppUpdate(applicationContext, force = true)
+            val release = (result as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
+            if (release != null && getUpdateNotificationsSetting(applicationContext)) {
+                com.mochyy.mochymusic.ui.screens.update.maybeNotifyUpdate(applicationContext, release)
+            }
+        }
         playerConnection?.isUiVisible?.value = true
         // paired phones are checked on, and a steered device asked what it plays, only while mochy is on screen
         if (!isTelevision()) phoneLink.get().appShown()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            if (!notificationPrompted && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPrompted = true
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1000)
             }
         }
 
-        bindService(
-            Intent(this, MusicService::class.java),
-            serviceConnection,
-            BIND_AUTO_CREATE
-        )
+        if (!serviceBound) {
+            bindingRevision++
+            serviceBound = bindService(Intent(this, MusicService::class.java), serviceConnection, BIND_AUTO_CREATE)
+        }
     }
 
     override fun onStop() {
         playerConnection?.isUiVisible?.value = false
         if (!isTelevision()) phoneLink.get().appHidden()
-        unbindService(serviceConnection)
+        releaseBinding()
         super.onStop()
+    }
+
+    private fun releaseBinding() {
+        bindingRevision++
+        if (!serviceBound) return
+        serviceBound = false
+        unbindService(serviceConnection)
     }
 
     override fun onDestroy() {
@@ -399,8 +419,8 @@ class MainActivity : ComponentActivity() {
             isFinishing
         ) {
             stopService(Intent(this, MusicService::class.java))
-            unbindService(serviceConnection)
         }
+        releaseBinding()
         // the service outlives us, so take our listener off its player or a recreate leaves the old one firing
         com.mochyy.mochymusic.link.LinkPlayer.release(playerConnection)
         playerConnection?.dispose()
@@ -506,26 +526,6 @@ class MainActivity : ComponentActivity() {
         val enableDynamicTheme by rememberPreference(DynamicThemeKey, defaultValue = true)
         val context = LocalContext.current
 
-        LaunchedEffect(Unit) {
-            if (getAutoUpdateCheckSetting(context)) {
-
-                delay(2000L)
-                // Same cached lookup the version sheet and home prompt use (this app's own
-                // releases - the old checker here queried another project's repo). Launch-time
-                // only: nothing about updates runs in the background.
-                val channel = com.mochyy.mochymusic.core.updater.updateChannel(context)
-                val release = com.mochyy.mochymusic.core.updater.getLatestRelease(channel).getOrNull()
-                val isAvailable = release != null &&
-                    com.mochyy.mochymusic.core.updater.isNewerThanInstalled(release.version)
-                saveUpdateAvailableState(context, isAvailable)
-
-                if (release != null && isAvailable && getUpdateNotificationsSetting(context)) {
-                    // At most three reminders per release (now, +2 weeks, +3 months).
-                    com.mochyy.mochymusic.ui.screens.update.maybeNotifyUpdate(context, release)
-                }
-            }
-        }
-
         // "Keep screen on" (the player's menu, or a chevron button): the phone doesn't sleep while
         // Mochy is on screen. A window flag only holds while the app is in front, which is the point.
         val keepScreenOn by rememberPreference(com.mochyy.mochymusic.constants.KeepScreenOn, defaultValue = false)
@@ -617,7 +617,6 @@ class MainActivity : ComponentActivity() {
             ) {
                 val glassState = remember { GlassState() }
                 val hideAppChrome = remember { mutableStateOf(false) }
-                val homeArtworkChrome = remember { mutableStateOf<(() -> Float)?>(null) }
                 val detailAccentColor = remember { mutableStateOf<Color?>(null) }
                 val focusManager = LocalFocusManager.current
                 val density = LocalDensity.current
@@ -960,7 +959,6 @@ class MainActivity : ComponentActivity() {
                     LocalPlayerConnection provides playerConnection,
                     LocalGlassState provides glassState,
                     LocalHideAppChrome provides hideAppChrome,
-                    com.mochyy.mochymusic.ui.screens.LocalHomeArtworkChrome provides homeArtworkChrome,
                     LocalDetailAccentColor provides detailAccentColor,
                     LocalArtworkColor provides themeColor,
                     LocalPlayerAwareWindowInsets provides playerAwareWindowInsets,
@@ -1112,17 +1110,13 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxWidth()
                                                 .height(bottomInset + navPadding + 40.dp)
                                                 .drawWithCache {
-                                                    val artworkCoverage = if (currentRoute == Screens.Home.route) {
-                                                        homeArtworkChrome.value?.invoke() ?: 0f
-                                                    } else 0f
-                                                    val strength = 1f - .67f * artworkCoverage
                                                     val tint = navScrimTint
                                                     val gradient = androidx.compose.ui.graphics.Brush.verticalGradient(
                                                         colors = listOf(
                                                             Color.Transparent,
-                                                            tint.copy(alpha = 0.5f * strength),
-                                                            tint.copy(alpha = 0.9f * strength),
-                                                            tint.copy(alpha = strength),
+                                                            tint.copy(alpha = 0.5f),
+                                                            tint.copy(alpha = 0.9f),
+                                                            tint.copy(alpha = 1f),
                                                         ),
                                                     )
                                                     onDrawBehind { drawRect(gradient) }
@@ -1586,6 +1580,8 @@ class MainActivity : ComponentActivity() {
                 try {
                     com.mochyy.mochymusic.importer.importSharedAudio(applicationContext, database, uri)
                     done++
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     reportException(e)
                 }
@@ -1748,31 +1744,42 @@ private const val UpdateSnoozeWindowMillis = 24L * 60L * 60L * 1000L
 
 @Composable
 private fun HomeUpdatePrompt(currentRoute: String?) {
-    if (currentRoute != Screens.Home.route) return
     val (noticeHidden) = rememberPreference(com.mochyy.mochymusic.constants.HideUpdateNoticeKey, defaultValue = false)
-    if (noticeHidden) return
-
     val updateState by com.mochyy.mochymusic.ui.screens.update.rememberUpdateState()
+    val context = LocalContext.current
+    val popup = com.mochyy.mochymusic.ui.component.LocalZoomOutOverlayState.current
+    var introReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        LaunchGate.awaitIntro()
+        introReady = true
+    }
     val (snoozedAt, setSnoozedAt) = rememberPreference(
         com.mochyy.mochymusic.constants.UpdatePromptSnoozedAtKey,
         defaultValue = 0L,
     )
     val (userName) = rememberPreference(com.mochyy.mochymusic.constants.UsernameKey, "")
 
-    var dismissed by rememberSaveable { mutableStateOf(false) }
-
     val release = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
-    val snoozeExpired = System.currentTimeMillis() - snoozedAt > UpdateSnoozeWindowMillis
+    var dismissed by rememberSaveable(release?.tag) { mutableStateOf(false) }
+    val snoozePrefs = remember(context) { context.getSharedPreferences("pippo_update_prompt", android.content.Context.MODE_PRIVATE) }
+    val snoozeTag = snoozePrefs.getString("tag", null)
+    val snoozeExpired = snoozeTag != release?.tag ||
+        System.currentTimeMillis() - snoozedAt !in 0L..UpdateSnoozeWindowMillis
 
-    if (release != null && snoozeExpired && !dismissed) {
+    if (currentRoute == Screens.Home.route && !noticeHidden && introReady && release != null && snoozeExpired && !dismissed) {
         com.mochyy.mochymusic.ui.screens.update.UpdatePromptSheet(
             release = release,
             userName = userName,
             onSnooze = {
+                snoozePrefs.edit().putString("tag", release.tag).apply()
                 setSnoozedAt(System.currentTimeMillis())
                 dismissed = true
             },
             onDismiss = { dismissed = true },
+            onCredits = {
+                dismissed = true
+                popup.showAboutSheet()
+            },
         )
     }
 }

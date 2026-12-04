@@ -132,13 +132,30 @@ fun StatsScreen(navController: NavController) {
         firstDay = RecapRepository.firstPlayDate(database) ?: today
     }
 
-    var stats by remember { mutableStateOf<ListeningStats?>(null) }
-    LaunchedEffect(range) { stats = RecapRepository.load(database, range) }
-    var genres by remember { mutableStateOf<GenreState>(GenreState.Loading) }
+    var stats by remember(range) { mutableStateOf<ListeningStats?>(null) }
+    var failed by remember(range) { mutableStateOf(false) }
+    var retryRevision by remember(range) { mutableStateOf(0) }
+    LaunchedEffect(range, retryRevision) {
+        failed = false
+        try {
+            stats = RecapRepository.load(database, range)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failed = true
+        }
+    }
+    var genres by remember(range) { mutableStateOf<GenreState>(GenreState.Loading) }
     LaunchedEffect(stats) {
         val s = stats ?: return@LaunchedEffect
         genres = GenreState.Loading
-        genres = RecapGenres.shares(context, s.topArtists)?.let { GenreState.Ready(it) } ?: GenreState.Unavailable
+        genres = try {
+            RecapGenres.shares(context, s.topArtists)?.takeIf { it.isNotEmpty() }?.let { GenreState.Ready(it) } ?: GenreState.Unavailable
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            GenreState.Unavailable
+        }
     }
 
     val start = firstDay ?: today
@@ -268,7 +285,15 @@ fun StatsScreen(navController: NavController) {
 
                 val s = stats
                 if (s == null) {
-                    item(key = "loading") { Spacer(Modifier.height(400.dp)) }
+                    item(key = "loading") {
+                        if (failed) {
+                            androidx.compose.material3.TextButton(onClick = { retryRevision++ }) { Text(stringResource(R.string.try_again)) }
+                        } else {
+                            Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                                androidx.compose.material3.CircularProgressIndicator()
+                            }
+                        }
+                    }
                 } else if (s.isEmpty) {
                     item(key = "empty") {
                         StatsCardBox {

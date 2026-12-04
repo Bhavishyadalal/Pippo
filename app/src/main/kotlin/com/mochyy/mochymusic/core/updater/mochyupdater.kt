@@ -32,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Observer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +56,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.mochyy.mochymusic.BuildConfig
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.ui.screens.update.showUpdateSheet
 import coil3.compose.AsyncImage
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -117,423 +120,21 @@ sealed class MochyUpdateStatus {
     data class Error(val message: String) : MochyUpdateStatus()
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun UpdateScreen(navController: NavHostController) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf<MochyUpdateStatus>(MochyUpdateStatus.NoUpdate(BuildConfig.VERSION_NAME)) }
-    var isDownloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableStateOf(0f) }
-    var isDownloadComplete by remember { mutableStateOf(false) }
-    var downloadedFile by remember { mutableStateOf<File?>(null) }
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    val currentVersion = BuildConfig.VERSION_NAME
-    val autoUpdateCheckEnabled = getAutoUpdateCheckSetting(context)
-
-    LaunchedEffect(Unit) {
-        DownloadNotificationManager.initialize(context)
-    }
-
-    LaunchedEffect(Unit) {
-        WorkManager.getInstance(context)
-            .getWorkInfosForUniqueWorkLiveData("update_download")
-            .observeForever { workInfos ->
-                val workInfo = workInfos?.firstOrNull() ?: return@observeForever
-
-                when (workInfo.state) {
-                    WorkInfo.State.RUNNING -> {
-                        isDownloading = true
-                        downloadProgress = workInfo.progress.getFloat("progress", 0f)
-                    }
-                    WorkInfo.State.SUCCEEDED -> {
-                        isDownloading = false
-                        isDownloadComplete = true
-                        val filePath = workInfo.outputData.getString("file_path")
-                        if (filePath != null) {
-                            downloadedFile = File(filePath)
-                        }
-                    }
-                    WorkInfo.State.FAILED -> {
-                        isDownloading = false
-                        scope.launch {
-                            snackbarHostState.showSnackbar(context.getString(R.string.download_failed))
-                        }
-                    }
-                    WorkInfo.State.CANCELLED -> {
-                        isDownloading = false
-                        downloadProgress = 0f
-                    }
-                    else -> {}
-                }
-            }
-    }
-
-    LaunchedEffect(isDownloadComplete, downloadedFile) {
-        if (isDownloadComplete && downloadedFile != null) {
-            if (!downloadedFile!!.exists()) {
-                isDownloadComplete = false
-                downloadedFile = null
-                downloadProgress = 0f
-            }
+    val popup = com.mochyy.mochymusic.ui.component.LocalZoomOutOverlayState.current
+    val state by com.mochyy.mochymusic.ui.screens.update.rememberUpdateState()
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Pippo", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        Text(BuildConfig.VERSION_NAME, fontSize = 18.sp)
+        androidx.compose.material3.Button(onClick = { popup.showUpdateSheet(state) }) {
+            Text("App updates")
         }
-    }
-
-    fun triggerUpdateCheck() {
-        status = MochyUpdateStatus.Checking
-        scope.launch {
-
-            delay(1000L)
-            checkForUpdate(
-                context = context,
-                onSuccess = { tag, isAvailable, changelog, size, date, description, imageUrl, apkUrl ->
-                    saveLastCheckedTime(context, LocalDateTime.now().format(DateTimeFormatter.ofPattern("d MMMM yyyy, h:mm a")))
-                    saveUpdateAvailableState(context, isAvailable)
-                    status = if (isAvailable) {
-                        MochyUpdateStatus.Available(
-                            version = tag,
-                            changelog = changelog,
-                            size = size,
-                            releaseDate = date,
-                            description = description,
-                            imageUrl = imageUrl,
-                            apkUrl = apkUrl
-                        )
-                    } else {
-                        MochyUpdateStatus.NoUpdate(tag)
-                    }
-                },
-                onError = {
-                    status = MochyUpdateStatus.Error(context.getString(R.string.cant_check_updates))
-                }
-            )
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (autoUpdateCheckEnabled) {
-            triggerUpdateCheck()
-        }
-    }
-
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-
-    Scaffold(
-        topBar = {
-            LargeTopAppBar(
-                title = {
-                    val titleText = if (status is MochyUpdateStatus.Available) {
-                        buildAnnotatedString {
-                            append(stringResource(R.string.new_update) + " ")
-                            withStyle(
-                                SpanStyle(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            ) {
-                                append((status as MochyUpdateStatus.Available).version)
-                            }
-                        }
-                    } else {
-                        AnnotatedString(stringResource(R.string.settings_check_updates_title))
-                    }
-                    Text(text = titleText, maxLines = 1)
-                },
-                navigationIcon = {
-                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp)) {
-                        ExpressiveIconButton(
-                            onClick = { navController.navigateUp() },
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = stringResource(R.string.cancel),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                )
-            )
-        },
-        bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(WindowInsets.navigationBars.asPaddingValues())
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    when (val currentStatus = status) {
-                        is MochyUpdateStatus.Idle, is MochyUpdateStatus.Checking, is MochyUpdateStatus.NoUpdate, is MochyUpdateStatus.Error -> {
-                            AnimatedActionButton(
-                                text = stringResource(R.string.check_for_update),
-                                onClick = { triggerUpdateCheck() },
-                                enabled = currentStatus !is MochyUpdateStatus.Checking && !isDownloading,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        is MochyUpdateStatus.Available -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                AnimatedActionButton(
-                                    text = stringResource(R.string.later),
-                                    onClick = { navController.navigateUp() },
-                                    modifier = Modifier.weight(1f),
-                                    isOutlined = true,
-                                    enabled = !isDownloading
-                                )
-                                AnimatedActionButton(
-                                    text = if (isDownloading) "${(downloadProgress * 100).toInt()}%" else if (isDownloadComplete) stringResource(R.string.install) else stringResource(R.string.update_available),
-                                    onClick = {
-                                        if (isDownloadComplete) {
-                                            val file = downloadedFile
-                                            if (file == null || !file.exists()) {
-                                                isDownloadComplete = false
-                                                downloadedFile = null
-                                                downloadProgress = 0f
-                                                return@AnimatedActionButton
-                                            }
-                                            file.let { f ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                                    if (!context.packageManager.canRequestPackageInstalls()) {
-                                                        val intent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                                                            data = Uri.parse("package:${context.packageName}")
-                                                        }
-                                                        context.startActivity(intent)
-                                                        return@let
-                                                    }
-                                                }
-                                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", file)
-                                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(uri, "application/vnd.android.package-archive")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                                context.startActivity(installIntent)
-                                            }
-                                        } else {
-                                            val urlToDownload = currentStatus.apkUrl ?: ""
-                                            val downloadRequest = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
-                                                .setInputData(workDataOf("apk_url" to urlToDownload, "version" to currentStatus.version, "file_size" to currentStatus.size))
-                                                .addTag("update_download")
-                                                .build()
-                                            WorkManager.getInstance(context).enqueueUniqueWork("update_download", ExistingWorkPolicy.REPLACE, downloadRequest)
-                                            isDownloading = true
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    enabled = !isDownloading || isDownloadComplete
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        snackbarHost = { ErrorSnackbar(hostState = snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background,
-        modifier = Modifier
-            .widthIn(max = 700.dp)
-            .fillMaxSize()
-            .nestedScroll(scrollBehavior.nestedScrollConnection)
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                item {
-                    val contentModifier = if (status is MochyUpdateStatus.Available) {
-                        Modifier.fillMaxWidth()
-                    } else {
-                        Modifier.fillParentMaxSize()
-                    }
-
-                    Box(
-                        modifier = contentModifier,
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when (val currentStatus = status) {
-                            is MochyUpdateStatus.Checking -> {
-                                androidx.compose.material3.ContainedLoadingIndicator(
-                                    modifier = Modifier.size(64.dp)
-                                )
-                            }
-
-                            is MochyUpdateStatus.NoUpdate -> {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.deployed_app_update),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(120.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(modifier = Modifier.height(24.dp))
-                                    Text(
-                                        text = stringResource(R.string.on_latest_version),
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        textAlign = TextAlign.Center,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.current_version_v, currentStatus.version),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-
-                            is MochyUpdateStatus.Error -> {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.error),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(120.dp),
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                    Spacer(modifier = Modifier.height(24.dp))
-                                    Text(
-                                        text = currentStatus.message,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = MaterialTheme.colorScheme.error,
-                                        textAlign = TextAlign.Center,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            is MochyUpdateStatus.Available -> {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.Start
-                                ) {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Text(
-                                        text = stringResource(R.string.release_date_v, currentStatus.releaseDate),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.update_size_v, currentStatus.size),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(24.dp))
-                                    if (!currentStatus.imageUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = currentStatus.imageUrl,
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(200.dp)
-                                                .clip(RoundedCornerShape(24.dp)),
-                                            contentScale = ContentScale.Crop
-                                        )
-                                        Spacer(modifier = Modifier.height(24.dp))
-                                    }
-                                    if (!currentStatus.description.isNullOrBlank()) {
-                                        val urls = currentStatus.description.trim().extractUrls()
-                                        val annotatedText = buildAnnotatedString {
-                                            append(currentStatus.description.trim())
-                                            urls.forEach { (range, url) ->
-                                                addLink(LinkAnnotation.Url(url), range.first, range.last + 1)
-                                                addStyle(
-                                                    SpanStyle(
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        textDecoration = TextDecoration.Underline
-                                                    ),
-                                                    range.first,
-                                                    range.last + 1
-                                                )
-                                            }
-                                        }
-
-                                        Text(
-                                            text = annotatedText,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                lineHeight = 20.sp
-                                            ),
-                                            modifier = Modifier.padding(bottom = 24.dp)
-                                        )
-                                    }
-                                    if (isDownloading) {
-                                        if (downloadProgress > 0f) {
-                                            androidx.compose.material3.LinearProgressIndicator(
-                                                progress = { downloadProgress },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(8.dp)
-                                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                            )
-                                        } else {
-                                            androidx.compose.material3.LinearProgressIndicator(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(8.dp)
-                                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(24.dp))
-                                    }
-                                    currentStatus.changelog.forEach { section ->
-                                        if (section.title.isNotBlank()) {
-                                            Text(
-                                                text = section.title,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp)
-                                            )
-                                        }
-                                        section.items.forEachIndexed { index, item ->
-                                            val shape = when {
-                                                section.items.size == 1 -> com.mochyy.mochymusic.ui.component.detachedItemShape()
-                                                index == 0 -> com.mochyy.mochymusic.ui.component.leadingItemShape()
-                                                index == section.items.size - 1 -> com.mochyy.mochymusic.ui.component.endItemShape()
-                                                else -> com.mochyy.mochymusic.ui.component.middleItemShape()
-                                            }
-                                            com.mochyy.mochymusic.ui.component.ChangelogItem(
-                                                text = item,
-                                                shape = shape,
-                                                modifier = Modifier.padding(vertical = 1.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(16.dp))
-                                    }
-                                }
-                            }
-                            else -> {}
-                        }
-                    }
-                }
-            }
+        androidx.compose.material3.TextButton(onClick = { navController.navigateUp() }) {
+            Text("Back")
         }
     }
 }
@@ -544,18 +145,15 @@ const val KEY_LAST_CHECKED_TIME = "last_checked_time"
 const val KEY_BETA_UPDATES = "beta_updates"
 const val KEY_UPDATE_AVAILABLE = "update_available"
 
-fun getUpdateAvailableState(context: Context): Boolean {
-    return false
-}
+fun getUpdateAvailableState(context: Context): Boolean =
+    appUpdateState.value is UpdateState.Available
 
 fun saveUpdateAvailableState(context: Context, available: Boolean) {
     val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     sharedPrefs.edit().putBoolean(KEY_UPDATE_AVAILABLE, available).apply()
 }
 
-fun getAutoUpdateCheckSetting(context: Context): Boolean {
-    return false
-}
+fun getAutoUpdateCheckSetting(context: Context): Boolean = true
 
 fun saveAutoUpdateCheckSetting(context: Context, enabled: Boolean) {
     val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -564,9 +162,8 @@ fun saveAutoUpdateCheckSetting(context: Context, enabled: Boolean) {
 
 const val KEY_UPDATE_NOTIFICATIONS = "update_notifications"
 
-fun getUpdateNotificationsSetting(context: Context): Boolean {
-    return false
-}
+fun getUpdateNotificationsSetting(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_UPDATE_NOTIFICATIONS, false)
 
 fun saveUpdateNotificationsSetting(context: Context, enabled: Boolean) {
     val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -602,38 +199,22 @@ private fun formatGitHubDate(githubDate: String): String = try {
     githubDate
 }
 
-fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
-    val latestVersionClean = latestVersion.removePrefix("b").removePrefix("v")
-    val currentVersionClean = currentVersion.removePrefix("b").removePrefix("v")
-
-    val latestParts = latestVersionClean.split(".").map { it.toIntOrNull() ?: 0 }
-    val currentParts = currentVersionClean.split(".").map { it.toIntOrNull() ?: 0 }
-
-    for (i in 0 until maxOf(latestParts.size, currentParts.size)) {
-        val latest = latestParts.getOrElse(i) { 0 }
-        val current = currentParts.getOrElse(i) { 0 }
-        when {
-            latest > current -> return true
-            latest < current -> return false
-        }
-    }
-
-    if (latestVersionClean == currentVersionClean) {
-        val latestIsBeta = latestVersion.startsWith("b")
-        val currentIsBeta = currentVersion.startsWith("b")
-
-        if (currentIsBeta && !latestIsBeta) return true
-    }
-
-    return false
-}
+fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean =
+    isNewerVersionName(latestVersion, currentVersion)
 
 suspend fun checkForUpdate(
     context: Context,
     onSuccess: (tag: String, isAvailable: Boolean, changelog: List<ChangelogSection>, size: String, date: String, description: String?, imageUrl: String?, apkUrl: String?) -> Unit,
     onError: () -> Unit,
 ) {
-    onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
+    when (val state = refreshAppUpdate(context, force = true)) {
+        is UpdateState.Available -> with(state.release) {
+            onSuccess(version, true, listOf(ChangelogSection("What's new", body.lines().filter { it.isNotBlank() })),
+                formatBytes(apkSizeBytes), formatGitHubDate(publishedAt), body, null, apkUrl)
+        }
+        UpdateState.UpToDate -> onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
+        else -> onError()
+    }
 }
 fun String.extractUrls(): List<Pair<IntRange, String>> {
     val urlPattern = Pattern.compile(

@@ -344,7 +344,7 @@ internal fun RecommendedCard(recommendations: List<RecommendedSetting>, open: (S
             RecommendationRow(
                 recommendation = recommendation,
                 onClick = {
-                    recommendation.highlight?.let { SettingsHighlight.pending = it }
+                    SettingsHighlight.request(recommendation.route, recommendation.highlight)
                     open(recommendation.route)
                 },
             )

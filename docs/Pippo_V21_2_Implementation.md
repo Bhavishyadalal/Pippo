@@ -1,0 +1,8 @@
+# V21.2 — Manual sync and queue event ownership
+
+Parent b93769baf3340412f63d67366cd22e1cb6dc3d09. Only beta-0.1.8 and stable-0.1.8 are authorized; main and renamed remain frozen until V24.
+
+- YouTubeSyncManager now shares SyncUtils operationLock for manual full sync, history, undo and playlist-upload work. Full-sync callback executes unlocked inside this owner, avoiding nested acquisition. Failed/partial full sync no longer claims successful manual synchronization or copies history afterwards. Admission uses atomic state CAS, message clearing preserves undo availability; history checks account revision after fetch and before transactions. Account generation is checked at lock entry/exit. Remote calls already in flight, all other mirror callers, cancellation of manual work, durable remote reconciliation and cross-feature account ownership still require review.
+- PlayerConnection publishes queue windows/index/title coherently at Media3 onEvents batch boundaries rather than individual timeline/transition/shuffle callbacks. Title-only collector refreshes live windows, skip affordances recompute on available-command/repeat/position changes, validate timeline indices, and guard detached-player callbacks. This is not the complete authoritative atomic playback-state architecture; legacy individual flows and cross-device consumers remain. All 13 styles and Home/Credits designs unchanged.
+
+No tests, builds, APKs, Actions or runtime validation performed. Source inspection and Git metadata only. V21.1 + V21.2 are targeted stability work, not a claim all issues are closed. Update audit only with evidence. Version, signing, application ID, workflows, main and renamed remain intact.

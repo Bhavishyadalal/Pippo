@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.screens.playlist
 
+import com.mochyy.mochymusic.playback.enqueueSongDownloads
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -57,12 +58,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachReversed
 import androidx.compose.ui.util.fastSumBy
-import androidx.core.net.toUri
 import androidx.datastore.preferences.core.edit
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
 import com.mochyy.mochymusic.LocalDownloadUtil
@@ -137,7 +136,7 @@ fun AutoPlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
     val playlist = when (viewModel.playlist) {
         "liked" -> stringResource(R.string.liked)
         "uploaded" -> stringResource(R.string.uploaded_playlist)
@@ -219,7 +218,10 @@ fun AutoPlaylistScreen(
         // a file imported from the device is never a download - it's on the device already - so
         // only the rest say whether this list is downloaded
         val current = songs?.filterNot { it.song.isLocal }
-        if (current.isNullOrEmpty()) return@LaunchedEffect
+        if (current.isNullOrEmpty()) {
+            downloadState = Download.STATE_STOPPED
+            return@LaunchedEffect
+        }
         downloadUtil.downloads.collect { downloads ->
             downloadState =
                 if (current.all { downloads[it.song.id]?.state == Download.STATE_COMPLETED }) {
@@ -321,7 +323,7 @@ fun AutoPlaylistScreen(
     fun playAll(items: List<Song>, startIndex: Int = 0) {
         rememberLikedPlay()
         playerConnection.playQueue(
-            ListQueue(title = playlist, items = items.map { it.toMediaItem() }, startIndex = startIndex)
+            ListQueue(title = playlist, items = items.map { it.toMediaItem() }, startIndex = startIndex, collectionId = "auto_playlist:${viewModel.playlist}")
         )
     }
 
@@ -365,14 +367,7 @@ fun AutoPlaylistScreen(
                             }
                             else -> {
                                 // imported files have no YouTube id to download from
-                                current.filterNot { it.song.isLocal }.forEach { song ->
-                                    val downloadRequest = DownloadRequest
-                                        .Builder(song.song.id, song.song.id.toUri())
-                                        .setCustomCacheKey(song.song.id)
-                                        .setData(song.song.title.toByteArray())
-                                        .build()
-                                    DownloadService.sendAddDownload(context, ExoDownloadService::class.java, downloadRequest, false)
-                                }
+                                enqueueSongDownloads(context, current.filterNot { it.song.isLocal }.map { song -> song.song.id to song.song.title })
                             }
                         }
                     },
@@ -459,7 +454,7 @@ fun AutoPlaylistScreen(
 
         if (!isSearching) {
             item(key = "playlist_header") {
-                val isThisQueue = queueTitle == playlist
+                val isThisQueue = queueCollectionId == "auto_playlist:${viewModel.playlist}"
                 PlaylistHeader(
                     onSearchClick = { isSearching = true },
                     title = playlist,

@@ -343,7 +343,7 @@ private fun PlayerSheet(
     val menuRevealShape = remember { AnimatedCornerShape() }
 
     var coverStyle by rememberEnumPreference(PlayerCoverStyleKey, DefaultPlayerCoverStyle)
-    val (savedPlayerStyle, savePlayerStyle) = rememberEnumPreference(
+    val savedPlayerStyle by rememberEnumPreference(
         com.mochyy.mochymusic.constants.PlayerStyleKey,
         com.mochyy.mochymusic.constants.DefaultPlayerStyle,
     )
@@ -351,6 +351,11 @@ private fun PlayerSheet(
     // settings file is written, which landed in the middle of the player growing back out of its
     // card - the old style grew, then the new one was built mid-spring, and the spring stuttered.
     var pickedPlayerStyle by remember { mutableStateOf<PlayerStyle?>(null) }
+    var pendingReturnStyle by remember { mutableStateOf<String?>(null) }
+    var styleWriteCommitted by remember { mutableStateOf(false) }
+    val styleWriteRevision = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val styleWriteContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val styleWriteHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     // the module style draws the look that's on; with none on, the flagship stands in
     val playerStyle = (pickedPlayerStyle ?: savedPlayerStyle)
         .let { if (it == PlayerStyle.MODULE && !hasModuleStyle) PlayerStyle.FLAGSHIP else it }
@@ -375,15 +380,42 @@ private fun PlayerSheet(
             }
         }
     }
-    LaunchedEffect(savedPlayerStyle) {
-        if (savedPlayerStyle == pickedPlayerStyle) pickedPlayerStyle = null
+    LaunchedEffect(savedPlayerStyle, pickedPlayerStyle, styleWriteCommitted, styleWriteRevision.longValue) {
+        val pending = pickedPlayerStyle ?: return@LaunchedEffect
+        if (!styleWriteCommitted) return@LaunchedEffect
+        if (savedPlayerStyle != pending) kotlinx.coroutines.delay(2_500L)
+        if (pickedPlayerStyle == pending) {
+            pickedPlayerStyle = null
+            pendingReturnStyle = null
+        }
     }
-    val (videoModeReturn, saveVideoModeReturn) = rememberPreference(com.mochyy.mochymusic.constants.VideoModeReturnStyleKey, "")
+    val savedVideoModeReturn by rememberPreference(com.mochyy.mochymusic.constants.VideoModeReturnStyleKey, "")
+    val videoModeReturn = pendingReturnStyle ?: savedVideoModeReturn
     val onPlayerStyleChange: (PlayerStyle) -> Unit = { style ->
-        // the style the full video mode goes back to when it's left
-        if (style == PlayerStyle.VIDEO && playerStyle != PlayerStyle.VIDEO) saveVideoModeReturn(playerStyle.name)
+        val revision = ++styleWriteRevision.longValue
+        val returnStyle = playerStyle.name.takeIf { style == PlayerStyle.VIDEO && playerStyle != PlayerStyle.VIDEO }
+        if (returnStyle != null) pendingReturnStyle = returnStyle
         pickedPlayerStyle = style
-        savePlayerStyle(style)
+        styleWriteCommitted = false
+        com.mochyy.mochymusic.utils.PreferencesCache.editTogether(
+            styleWriteContext,
+            onCommitted = {
+                styleWriteHandler.post {
+                    if (styleWriteRevision.longValue == revision) styleWriteCommitted = true
+                }
+            },
+            onFailure = {
+                styleWriteHandler.post {
+                    if (styleWriteRevision.longValue == revision) {
+                        pickedPlayerStyle = null
+                        pendingReturnStyle = null
+                    }
+                }
+            },
+        ) { preferences ->
+            if (returnStyle != null) preferences[com.mochyy.mochymusic.constants.VideoModeReturnStyleKey] = returnStyle
+            preferences[com.mochyy.mochymusic.constants.PlayerStyleKey] = style.name
+        }
     }
     // the Turntable is the flagship around a record player, whatever cover the flagship is set to
     val isTurntable = playerStyle == com.mochyy.mochymusic.constants.PlayerStyle.TURNTABLE
@@ -431,8 +463,9 @@ private fun PlayerSheet(
     val showDeck = showPlayerBottomCard && barStyle == PlayerBottomBarStyle.STACK
     val showVolumeBar = barStyle != PlayerBottomBarStyle.STACK
     val useFlagshipBar = newBottomBar || barStyle == PlayerBottomBarStyle.FLAT
-    // the flagship's bar has no card to grow a page from, so the page grows out of the pill's lyrics or queue half
-    val pillMorph = useFlagshipBar && showVolumeBar
+    // Flat actions stay in the footer. Only the split pill supplies a morphing surface.
+    val flatPageTransition = barStyle == PlayerBottomBarStyle.FLAT
+    val pillMorph = useFlagshipBar && showVolumeBar && !flatPageTransition
     val pageLook = if (pillMorph) FlagshipPillLook else cardLook
     // a style stored by the ones these replaced lands on its successor
     val (storedPlayerStyle, onStoredPlayerStyle) = rememberPreference(com.mochyy.mochymusic.constants.PlayerStyleKey, "")
@@ -463,9 +496,10 @@ private fun PlayerSheet(
         {
             if (!studio.engaged && pending?.isActive != true) {
                 studioContext.playHoldRamp()
+                val revision = studio.interactionRevision
                 pending = studioScope.launch {
                     kotlinx.coroutines.delay(com.mochyy.mochymusic.ui.player.studio.HoldRampMs)
-                    openStudio()
+                    if (state.isExpandedOrExpanding && !studio.engaged && studio.interactionRevision == revision) openStudio()
                 }
             }
         }
@@ -477,9 +511,11 @@ private fun PlayerSheet(
         if (studioRequest == handledStudioRequest.longValue) return@LaunchedEffect
         handledStudioRequest.longValue = studioRequest
         state.expandSoft()
-        androidx.compose.runtime.snapshotFlow { state.isExpanded }.first { it }
-        kotlinx.coroutines.delay(180)
-        openStudio()
+        kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+            androidx.compose.runtime.snapshotFlow { state.isExpanded }.first { it }
+        } ?: return@LaunchedEffect
+        kotlinx.coroutines.delay((180L * com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor).toLong())
+        if (state.isExpanded && !studio.engaged) openStudio()
     }
     // the equalizer page, from the options sheet or a round button: the player steps down so it's in view
     val openEqualizer: () -> Unit = {
@@ -841,6 +877,13 @@ private fun PlayerSheet(
                     }
                 }
 
+                override fun onCancel() {
+                    mode = PlayerSwipe.NONE
+                    sumStart = Offset.Unspecified
+                    sum = Offset.Zero
+                    transition.cancelDrag()
+                }
+
                 override fun onEnd(velocityY: Float) {
                     val finished = mode
                     mode = PlayerSwipe.NONE
@@ -848,15 +891,14 @@ private fun PlayerSheet(
                     sum = Offset.Zero
                     when (finished) {
                         PlayerSwipe.PULL, PlayerSwipe.PUSH -> transition.release(-velocityY / distance())
-                        // 0 is a cancelled gesture: nothing to commit.
                         PlayerSwipe.OPEN_OTHER ->
-                            if (velocityY != 0f && (travelled < -commitPx || velocityY < -flingPx)) {
+                            if (travelled < -commitPx || velocityY < -flingPx) {
                                 transition.open(
                                     if (transition.page == PlayerPage.LYRICS) PlayerPage.QUEUE else PlayerPage.LYRICS
                                 )
                             }
                         PlayerSwipe.BACK ->
-                            if (velocityY != 0f && (travelled > commitPx || velocityY > flingPx)) transition.back()
+                            if (travelled > commitPx || velocityY > flingPx) transition.back()
                         PlayerSwipe.NONE -> Unit
                     }
                 }
@@ -939,8 +981,14 @@ private fun PlayerSheet(
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.REPEAT -> playerConnection.player.toggleRepeatMode()
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.SHUFFLE ->
                     playerConnection.player.shuffleModeEnabled = !playerConnection.player.shuffleModeEnabled
-                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.LYRICS -> transition.open(PlayerPage.LYRICS)
-                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.QUEUE -> transition.open(PlayerPage.QUEUE)
+                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.LYRICS -> {
+                    if (transition.page == PlayerPage.LYRICS) transition.close()
+                    else transition.open(PlayerPage.LYRICS)
+                }
+                com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.QUEUE -> {
+                    if (transition.page == PlayerPage.QUEUE) transition.close()
+                    else transition.open(PlayerPage.QUEUE)
+                }
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.SPEED -> showPlaybackSpeed = true
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.EQUALIZER -> openEqualizer()
                 com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.OUTPUT -> showDeviceOutput = true
@@ -1051,6 +1099,7 @@ private fun PlayerSheet(
                 playerConnection.service.clearAutomix()
                 playerConnection.player.stop()
                 playerConnection.player.clearMediaItems()
+                playerConnection.service.persistDismissedQueue()
             },
             collapsedContent = {},
         ) {
@@ -1277,8 +1326,11 @@ private fun PlayerSheet(
 
             // The card growing into the page, under it: its glass widens to the full screen while
             // the player behind dims a touch. Only there while a page is growing or shrinking.
-            if (pillMorph) FlagshipPillMorphSurface(transition = transition, morph = morph)
-            else ExpandingCardSurface(transition = transition, morph = morph, look = cardLook)
+            when {
+                flatPageTransition -> Unit
+                pillMorph -> FlagshipPillMorphSurface(transition = transition, morph = morph)
+                else -> ExpandingCardSurface(transition = transition, morph = morph, look = cardLook)
+            }
 
             // Unmounted while the player is collapsed - even though the page itself is remembered -
             // because its lines keep per-frame clocks of their own that would otherwise tick away
@@ -1294,12 +1346,15 @@ private fun PlayerSheet(
                     onImmersiveChange = { lyricsImmersive = it },
                     isSheetDragging = isSheetInTransition,
                     isMorphing = lyricsMorphing,
-                    enterProgressProvider = { transition.cardMorphProgress(PlayerPage.LYRICS) },
-                    morph = morph,
+                    enterProgressProvider = { if (flatPageTransition) 1f else transition.cardMorphProgress(PlayerPage.LYRICS) },
+                    morph = morph.takeUnless { flatPageTransition },
                     onSwitchSource = { showLyricsSource = true },
                     modifier = Modifier
                         .fillMaxSize()
-                        .pageTransitionLayer(PlayerPage.LYRICS, transition, morph, pageLook) { lyricsPageProgress },
+                        .pageTransitionLayer(
+                            PlayerPage.LYRICS, transition, morph, pageLook,
+                            flat = flatPageTransition,
+                        ) { lyricsPageProgress },
                 )
             }
 
@@ -1312,11 +1367,14 @@ private fun PlayerSheet(
                     controlsClearance = QueueButtonColumnHeight + 12.dp - SeekBarLift,
                     likeBurst = likeBurst,
                     onImmersiveChange = { queueImmersive = it },
-                    enterProgressProvider = { transition.cardMorphProgress(PlayerPage.QUEUE) },
-                    morph = morph,
+                    enterProgressProvider = { if (flatPageTransition) 1f else transition.cardMorphProgress(PlayerPage.QUEUE) },
+                    morph = morph.takeUnless { flatPageTransition },
                     modifier = Modifier
                         .fillMaxSize()
-                        .pageTransitionLayer(PlayerPage.QUEUE, transition, morph, pageLook) { queuePageProgress },
+                        .pageTransitionLayer(
+                            PlayerPage.QUEUE, transition, morph, pageLook,
+                            flat = flatPageTransition,
+                        ) { queuePageProgress },
                 )
             }
 
@@ -1862,8 +1920,14 @@ private fun PlayerSheet(
 
         // pulling past the top of the queue or lyrics only stretches the list, scrolling back to the song's start kept closing the player
         // the full video mode's pane is a side panel turned sideways: past its top it only stretches, the player stays open
-        androidx.compose.runtime.DisposableEffect(state, showQueue, showLyrics, playerStyle) {
-            state.collapseOnNestedOverscroll = !showQueue && !showLyrics && playerStyle != PlayerStyle.VIDEO
+        val pageVisible by remember(transition) {
+            derivedStateOf {
+                transition.page != PlayerPage.NONE ||
+                    transition.lyricsProgress > 0.001f || transition.queueProgress > 0.001f
+            }
+        }
+        androidx.compose.runtime.DisposableEffect(state, pageVisible, playerStyle) {
+            state.collapseOnNestedOverscroll = !pageVisible && playerStyle != PlayerStyle.VIDEO
             onDispose { state.collapseOnNestedOverscroll = true }
         }
 
@@ -2128,11 +2192,18 @@ private fun ExpandMenuOverlay(
 
     val density = LocalDensity.current
     // one per item, so a style that adds items gets its own set instead of reading past the end
-    val itemProgress = remember(menuItems.size) { List(menuItems.size) { androidx.compose.animation.core.Animatable(0f) } }
+    val itemProgress = remember(slots) { List(slots.size) { androidx.compose.animation.core.Animatable(0f) } }
     val bgAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
     var isRendered by remember { mutableStateOf(false) }
 
-    LaunchedEffect(visible) {
+    val motionScale = com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor
+    LaunchedEffect(visible, slots, motionScale) {
+        if (motionScale <= 0f) {
+            bgAlpha.snapTo(if (visible) com.mochyy.mochymusic.ui.player.styles.ChevronMenuDim else 0f)
+            itemProgress.forEach { it.snapTo(if (visible) 1f else 0f) }
+            isRendered = visible
+            return@LaunchedEffect
+        }
         if (visible) {
             isRendered = true
             launch {
@@ -2143,7 +2214,7 @@ private fun ExpandMenuOverlay(
             }
             itemProgress.forEachIndexed { index, anim ->
                 launch {
-                    kotlinx.coroutines.delay((menuItems.size - 1 - index) * 40L)
+                    kotlinx.coroutines.delay(((menuItems.size - 1 - index) * 40L * motionScale).toLong())
                     anim.animateTo(
                         targetValue = 1f,
                         animationSpec = androidx.compose.animation.core.spring(
@@ -2163,7 +2234,7 @@ private fun ExpandMenuOverlay(
             val itemsJob = launch {
                 val exitJobs = itemProgress.mapIndexed { index, anim ->
                     launch {
-                        kotlinx.coroutines.delay(index * 25L)
+                        kotlinx.coroutines.delay((index * 25L * motionScale).toLong())
                         anim.animateTo(
                             targetValue = 0f,
                             animationSpec = tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
@@ -2327,7 +2398,7 @@ private fun ExpandMenuOverlay(
                                     repeatMode == Player.REPEAT_MODE_ONE
                                 ) "1" else null,
                                 onClick = {
-                                    when (action) {
+                                    if (visible) when (action) {
                                         // toggles that stay open, so the change shows on the button
                                         com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.REPEAT,
                                         com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction.SHUFFLE,

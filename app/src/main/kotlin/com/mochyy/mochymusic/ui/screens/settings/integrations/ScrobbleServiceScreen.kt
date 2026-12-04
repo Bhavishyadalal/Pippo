@@ -174,7 +174,10 @@ private fun ScrobbleAccountGroup(
                 descriptionText = stringResource(R.string.scrobble_open_profile_desc, site.label),
                 icon = painterResource(R.drawable.web_link),
                 iconShape = CircleShape,
-                onClick = { uriHandler.openUri(site.profileUrl(username)) },
+                onClick = {
+                    runCatching { uriHandler.openUri(site.profileUrl(username)) }
+                        .onFailure { com.mochyy.mochymusic.ui.component.TopToaster.error(it.message.orEmpty()) }
+                },
             ),
             SettingsItem(
                 title = { Text(stringResource(R.string.scrobble_sign_out)) },

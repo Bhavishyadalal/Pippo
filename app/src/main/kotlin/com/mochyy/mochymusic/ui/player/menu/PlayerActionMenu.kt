@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.player.menu
 
+import com.mochyy.mochymusic.playback.enqueueSongDownload
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -53,9 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -113,8 +112,8 @@ fun PlayerActionMenu(
     // The song playing right now - what add to playlist, library and download act on.
     val currentMetadata by playerConnection.mediaMetadata.collectAsState()
     val songId = currentMetadata?.id
-    val download by remember(downloadUtil, songId) {
-        if (songId != null) downloadUtil.getDownload(songId) else flowOf(null)
+    val downloadState by remember(downloadUtil, songId) {
+        if (songId != null) downloadUtil.displayDownloadState(songId) else flowOf(null)
     }.collectAsState(initial = null)
     val librarySong by remember(database, songId) { database.song(songId) }.collectAsState(initial = null)
     // only a song autoplay picked is ours to stop recommending, a song you chose yourself stays as it is
@@ -279,25 +278,20 @@ fun PlayerActionMenu(
                 Spacer(modifier = Modifier.height(10.dp))
                 SheetActionCardRow {
                     SheetDownloadCard(
-                        downloadState = download?.state,
+                        downloadState = downloadState,
                         onDownload = {
                             currentMetadata?.let { metadata ->
                                 // The song has to be in the database for the download to be
                                 // listed and played back from there.
-                                database.transaction { insert(metadata) }
-                                val request = DownloadRequest.Builder(metadata.id, metadata.id.toUri())
-                                    .setCustomCacheKey(metadata.id)
-                                    .setData(metadata.title.toByteArray())
-                                    .build()
-                                DownloadService.sendAddDownload(
-                                    context, ExoDownloadService::class.java, request, false,
-                                )
+                                com.mochyy.mochymusic.playback.enqueueMetadataDownloads(context, listOf(metadata))
                             }
                         },
                         // Done, or on its way: tapping takes it back out.
                         onRemove = {
                             currentMetadata?.let { metadata ->
-                                DownloadService.sendRemoveDownload(
+                                if (downloadState != androidx.media3.exoplayer.offline.Download.STATE_COMPLETED) {
+                                    downloadUtil.stopUnfinished(listOf(metadata.id))
+                                } else DownloadService.sendRemoveDownload(
                                     context, ExoDownloadService::class.java, metadata.id, false,
                                 )
                             }
@@ -344,7 +338,8 @@ fun PlayerActionMenu(
                 // with videos on, the song's video can be put right: "wrong video?" once one was found, "find video" when none was
                 val videoSong = currentMetadata
                 if (videoSong != null && (videoBackgroundOn || videoSong.isVideoSong)) {
-                    val found = remember(videoSong.id) { hasFoundVideo(videoSong.id, videoSong.isVideoSong) }
+                    val artist = videoSong.artists.joinToString { it.name }
+                    val found = hasFoundVideo(videoSong.id, videoSong.isVideoSong, videoSong.title, artist)
                     Spacer(modifier = Modifier.height(if (onFullVideo != null) 8.dp else SectionGap))
                     MenuRow(
                         icon = R.drawable.slow_motion_video,

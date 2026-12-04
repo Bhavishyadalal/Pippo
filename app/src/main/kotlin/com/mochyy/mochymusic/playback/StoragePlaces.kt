@@ -10,6 +10,8 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.util.Log
+import android.util.AtomicFile
+import java.io.FileNotFoundException
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -161,6 +163,9 @@ object StoragePlaces {
         return path?.takeIf { it.isNotEmpty() }?.let(::File)
     }
 
+    internal fun configuredDirectory(context: Context, kind: StoredKind): File =
+        File(chosenRoot(context, kind) ?: context.filesDir, kind.folder)
+
     // remembers where [kind] lives from the next start on, and that the old folder can go once that start is here
     fun choose(context: Context, kind: StoredKind, place: StoragePlace, oldDir: File) {
         val destination = File(place.root, kind.folder).canonicalFile
@@ -195,20 +200,38 @@ object StoragePlaces {
             .onFailure { Log.w(Tag, "Couldn't schedule cleanup for the previous ${kind.folder} folder", it) }
     }
 
+    private fun readLeftovers(file: AtomicFile): JSONArray = try {
+        JSONArray(file.readFully().toString(Charsets.UTF_8))
+    } catch (_: FileNotFoundException) {
+        JSONArray()
+    }
+
+    private fun writeLeftovers(file: AtomicFile, list: JSONArray) {
+        val output = file.startWrite()
+        try {
+            output.write(list.toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+    }
+
+    @Synchronized
     private fun addLeftover(context: Context, kind: StoredKind, dir: File) {
-        val file = File(context.noBackupFilesDir, LeftoversName)
-        val list = runCatching { JSONArray(file.readText()) }.getOrDefault(JSONArray())
+        val file = AtomicFile(File(context.noBackupFilesDir, LeftoversName))
+        val list = readLeftovers(file)
         list.put(JSONObject().put("kind", kind.name).put("path", dir.path))
-        file.writeText(list.toString())
+        writeLeftovers(file, list)
     }
 
     // called first thing in App.onCreate: clears the folders a move left behind, on a thread of its own since a big cache takes a while
+    @Synchronized
     fun cleanUpLeftovers(app: Application) {
-        val file = File(app.noBackupFilesDir, LeftoversName)
-        if (!file.exists()) return
-        val list = runCatching { JSONArray(file.readText()) }.getOrNull()
-        file.delete()
-        list ?: return
+        val file = AtomicFile(File(app.noBackupFilesDir, LeftoversName))
+        val list = runCatching { readLeftovers(file) }.getOrNull() ?: return
+        if (list.length() == 0) return
+        val deferred = JSONArray()
         // Move retired folders out of the way before the app opens caches or lets the user
         // pick the same location again. Only the renamed paths are deleted on the worker.
         val inUse = StoredKind.entries.flatMap { kind ->
@@ -221,13 +244,21 @@ object StoragePlaces {
                 val path = entry.optString("path").takeIf { it.isNotBlank() } ?: continue
                 val directory = runCatching { File(path).canonicalFile }.getOrNull() ?: continue
                 if (directory.name != kind.folder || !directory.isDirectory) continue
+                val configured = chosenRoot(app, kind)?.let { File(it, kind.folder) } ?: File(app.filesDir, kind.folder)
+                val selected = runCatching { dir(app, kind).canonicalFile == configured.canonicalFile }.getOrDefault(false)
+                if (!selected || !configured.isDirectory || !configured.canRead()) {
+                    deferred.put(entry)
+                    continue
+                }
                 val canonicalPath = directory.path + File.separator
                 if (inUse.any { canonicalPath.startsWith(it) || it.startsWith(canonicalPath) }) continue
                 val parent = directory.parentFile ?: continue
                 val moved = File(parent, "${kind.folder}-retired-${java.util.UUID.randomUUID()}")
-                if (directory.renameTo(moved)) add(kind to moved)
+                if (directory.renameTo(moved)) add(kind to moved) else deferred.put(entry)
             }
         }
+        if (deferred.length() == 0) file.delete() else runCatching { writeLeftovers(file, deferred) }
+            .onFailure { Log.w(Tag, "Couldn't save deferred storage cleanup", it) }
         if (retired.isEmpty()) return
         Thread {
             for ((kind, dir) in retired) {

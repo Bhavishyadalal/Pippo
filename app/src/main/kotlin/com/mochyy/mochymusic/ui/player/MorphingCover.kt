@@ -72,7 +72,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -85,13 +84,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.media3.common.Player
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.request.crossfade
-import coil3.request.transformations
-import coil3.size.Precision
-import coil3.size.Size as CoilSize
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.constants.ThumbnailCornerRadius
@@ -1063,6 +1055,9 @@ fun MorphingCover(
                         )
                 ) {
 
+                val preferLargeArtwork by remember(progressProvider) {
+                    derivedStateOf { progressProvider() > 0.10f }
+                }
                 CarouselPictures(
                     carousel = carousel,
                     fallbackUrl = trackInfo.thumbnailUrl,
@@ -1071,8 +1066,10 @@ fun MorphingCover(
                     cardShape = if (squaredCards) artShape else null,
                     cardGap = if (squaredCards) SquaredCardGap else 0.dp,
                 ) { url, pictureModifier ->
-                    CoverPicture(
-                        thumbnailUrl = url,
+                    AdaptiveArtwork(
+                        url = url,
+                        large = preferLargeArtwork,
+                        initialFadeMs = 0,
                         modifier = (if (squaredCards) pictureModifier.then(cardGreyFilter) else pictureModifier)
                             .graphicsLayer { if (pictureHidden(url)) alpha = 0f },
                     )
@@ -1195,7 +1192,12 @@ fun MorphingCover(
                     alpha = (1f - (p / 0.5f)).coerceIn(0f, 1f)
                 }
         ) {
-            MiniPlayerButton(onClick = { playerConnection?.togglePlayPause() }) {
+            val miniInteractive by remember(progressProvider) { derivedStateOf { progressProvider() < 0.5f } }
+            MiniPlayerButton(
+                enabled = miniInteractive && playerConnection != null,
+                description = if (playbackState == Player.STATE_ENDED) "Replay" else if (isPlaying) "Pause" else "Play",
+                onClick = { if (progressProvider() < 0.5f) playerConnection?.togglePlayPause() },
+            ) {
                 val tint = MaterialTheme.colorScheme.onSurface
                 // replay pops in for a finished song; play and pause swap with the flagship's squash
                 AnimatedContent(
@@ -1233,8 +1235,13 @@ fun MorphingCover(
         ) {
             val skipScope = rememberCoroutineScope()
             val skipCycle = remember { SkipCycleState() }
+            val canSkipNext = playerConnection?.canSkipNext?.collectAsState()?.value == true
+            val miniInteractive by remember(progressProvider) { derivedStateOf { progressProvider() < 0.5f } }
             MiniPlayerButton(
+                enabled = miniInteractive && canSkipNext,
+                description = "Next track",
                 onClick = {
+                    if (progressProvider() >= 0.5f || playerConnection?.canSkipNext?.value != true) return@MiniPlayerButton
                     skipScope.launch { skipCycle.step() }
                     playerConnection?.let { connection ->
                         // through the same skip as every other button (its fade, the cast), with the row gliding first so the song change can't make it stutter
@@ -1276,8 +1283,13 @@ private fun MiniPreviousButton(progressProvider: () -> Float, endpointsPx: Morph
                 alpha = (1f - (p / 0.5f)).coerceIn(0f, 1f)
             }
     ) {
+        val canSkipPrevious = playerConnection?.canSkipPrevious?.collectAsState()?.value == true
+        val miniInteractive by remember(progressProvider) { derivedStateOf { progressProvider() < 0.5f } }
         MiniPlayerButton(
+            enabled = miniInteractive && canSkipPrevious,
+            description = "Previous track",
             onClick = {
+                if (progressProvider() >= 0.5f || playerConnection?.canSkipPrevious?.value != true) return@MiniPlayerButton
                 scope.launch { cycle.step() }
                 playerConnection?.seekToPrevious()
             },
@@ -1309,6 +1321,8 @@ private val MiniIconSwap = (fadeIn(tween(160)) + scaleIn(tween(220, easing = Fas
 // one of the mini player's buttons: a round highlight comes up under the finger and the button squishes with it
 @Composable
 private fun MiniPlayerButton(
+    enabled: Boolean,
+    description: String,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
@@ -1320,6 +1334,9 @@ private fun MiniPlayerButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = MiniButtonHighlight,
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = description,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -1414,26 +1431,6 @@ private fun MiniSongLines(title: String, artist: String, album: String, modifier
             )
         }
     }
-}
-
-@Composable
-private fun CoverPicture(thumbnailUrl: String?, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val imageRequest = remember(thumbnailUrl) {
-        ImageRequest.Builder(context)
-            .data(thumbnailUrl?.let { com.mochyy.mochymusic.playback.PlaybackReadAhead.artworkUrl(it) })
-            .allowHardware(true)
-            .size(CoilSize(1200, 1200))
-            .precision(Precision.INEXACT)
-            .crossfade(false)
-            .build()
-    }
-    AsyncImage(
-        model = imageRequest,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-    )
 }
 
 @Composable
@@ -2034,16 +2031,18 @@ private fun CoverCanvasLayer(
     val canvasEnabled = !playerVideoDisabled &&
         rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true).value && !alternateStyle
     val canvasWifiOnly by rememberPreference(CanvasWifiOnlyKey, defaultValue = true)
-    LaunchedEffect(trackInfo.mediaId, trackInfo.title, trackInfo.artist, canvasEnabled, canvasWifiOnly) {
+    val metered = com.mochyy.mochymusic.utils.rememberNetworkMetered()
+    val dataSaver = com.mochyy.mochymusic.utils.rememberDataSaverActive()
+    val canvasAllowed = canvasEnabled && !(canvasWifiOnly && metered) && !dataSaver
+    val musicPlaying = playerConnection?.uiState?.transportState?.collectAsState()?.value?.isPlaying == true
+    LaunchedEffect(trackInfo.mediaId, trackInfo.title, trackInfo.artist, canvasAllowed) {
         val mediaId = trackInfo.mediaId
         val titleStr = trackInfo.title
         val artistStr = trackInfo.artist
-        if (!canvasEnabled || mediaId.isBlank() || titleStr.isBlank() || artistStr.isBlank()) return@LaunchedEffect
-
-        val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
-        if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) return@LaunchedEffect
-        // data saver keeps the cover still, a canvas is a video loop
-        if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) return@LaunchedEffect
+        if (!canvasAllowed || mediaId.isBlank() || titleStr.isBlank() || artistStr.isBlank()) {
+            canvasArtwork = null
+            return@LaunchedEffect
+        }
 
         val cached = CanvasArtworkPlaybackCache.get(mediaId)
         if (cached != null) {
@@ -2066,11 +2065,11 @@ private fun CoverCanvasLayer(
     }
 
     val mountedHolder = remember { booleanArrayOf(false) }
-    val mounted by remember(canvasArtwork, canvasEnabled, isDiscStyle) {
+    val mounted by remember(canvasArtwork, canvasAllowed, isDiscStyle) {
         derivedStateOf {
             val p = progressProvider()
             val next = when {
-                isDiscStyle || !canvasEnabled || canvasArtwork?.preferredAnimationUrl == null -> false
+                isDiscStyle || !canvasAllowed || canvasArtwork?.preferredAnimationUrl == null -> false
                 p >= CanvasMountAt -> true
                 p <= 0f -> false
                 else -> mountedHolder[0]
@@ -2089,10 +2088,10 @@ private fun CoverCanvasLayer(
         modifier = Modifier.fillMaxSize()
     ) {
         CanvasArtworkPlayer(
-            primaryUrl = canvasArtwork?.preferredAnimationUrl,
+            primaryUrl = canvasArtwork?.preferredAnimationUrl.takeIf { canvasAllowed },
             fallbackUrl = null,
 
-            isPlaying = playing && canvasEnabled,
+            isPlaying = playing && canvasAllowed && musicPlaying,
             onReadyChange = if (mirror == null && onLiveEnd == null && onShowingChange == null) null else { ready ->
                 mirror?.ready = ready
                 onShowingChange?.invoke(ready)

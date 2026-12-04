@@ -2,7 +2,17 @@
 
 [Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md)
 
-## Current 0.1.4 source
+## Current 0.1.8 source
+
+[Download stable-0.1.8 source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.8.zip). This is a GitHub-generated source archive, not a published APK.
+
+## Archived 0.1.5 source
+
+The stable snapshot includes the Android source, Gradle wrapper, assets, Markdown documentation, and license notices. Start with the bundled `README.md`. Previous ZIPs are available below. [Download the Pippo 0.1.5 source ZIP](Pippo-0.1.5-stable-source.zip) · [Source commit](https://github.com/Bhavishyadalal/Pippo/commit/b0070c628bd63e0db6e370160855f5d8a5ce70d7)
+
+**SHA-256** `0a86eb0a29ad3bf302bfd98bed076df058a2567b3bddf65f31d945790ed15696`
+
+## Previous 0.1.4 source
 
 GitHub generates an archive of the current stable source branch. Download it for the matching code, assets, documentation and license notices. [Download stable-0.1.4 source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.4.zip)
 
@@ -41,3 +51,8 @@ The ZIP contains the complete tracked source from the [stable snapshot](https://
 [Download both updated Amber editions](Amber_Both_UI_Versions_Music_Sources.zip) with music source settings, playback source and quality badges, and Home and queue recommendations. The ZIP contains both source packages and Windows rebuild instructions.
 
 **SHA-256** `49442ccbd8c82eedf46c825f35dc5f4efdca79215a9ea0223a424e0dcbbc0d39`
+
+
+## December 3, 2026 source checkpoint
+
+[Current stable branch archive](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.8.zip) includes the latest tracked stable changes. [Playback hotfix source commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Previously recorded static ZIPs and their checksums are historical snapshots and have not been rebuilt. They are not the refreshed APK. The [published v0.1.8 APK](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) has its own separately recorded checksum on the [Download page](https://pippo-listening.vercel.app/download.html).

@@ -5,6 +5,12 @@
 
 package com.mochyy.mochymusic.playback
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.ui.component.TopToaster
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.SimpleCache
 import com.mochyy.mochymusic.db.MusicDatabase
@@ -28,6 +34,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -43,11 +50,13 @@ class CachedSongs
 constructor(
     private val database: MusicDatabase,
     @PlayerCache private val playerCache: SimpleCache,
+    @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Bumped whenever we delete from the cache ourselves, so the list updates straight away. */
     private val edits = MutableStateFlow(0)
+    private val deletionLock = kotlinx.coroutines.sync.Mutex()
 
     /**
      * What the cache holds for each song. SimpleCache can't tell anyone when it changes, so this
@@ -56,7 +65,15 @@ constructor(
     private val snapshots: SharedFlow<Map<String, CacheEntry>> = flow {
         while (true) {
             val seen = edits.value
-            emit(readCache())
+            val snapshot = try {
+                readCache()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                timber.log.Timber.w(error, "Could not read playback cache; retaining previous snapshot")
+                null
+            }
+            if (snapshot != null) emit(snapshot)
             withTimeoutOrNull(PollMillis) { edits.first { it != seen } }
         }
     }
@@ -80,19 +97,43 @@ constructor(
     fun remove(songIds: Collection<String>) {
         scope.launch {
             val ids = songIds.toHashSet()
-            delete(ids + playerCache.keys.filter { moduleCacheMediaId(it)?.let(ids::contains) == true })
+            if (!delete(ids + playerCache.keys.filter { moduleCacheMediaId(it)?.let(ids::contains) == true })) notifyFailure()
         }
     }
 
     /** Empties the cache, songs only partly cached too. Downloads are kept in their own cache and stay. */
-    fun clear(): Job = scope.launch { delete(playerCache.keys) }
+    fun clear(): Job = scope.launch { if (!clearAndAwait()) notifyFailure() }
 
-    private fun delete(keys: Collection<String>) {
-        keys.forEach { runCatching { playerCache.removeResource(it) } }
-        edits.update { it + 1 }
+    suspend fun clearAndAwait(): Boolean = withContext(Dispatchers.IO) { delete(playerCache.keys) }
+
+    private suspend fun notifyFailure() = withContext(Dispatchers.Main) {
+        TopToaster.show(context.getString(R.string.lib_action_failed))
     }
 
-    private fun readCache(): Map<String, CacheEntry> = runCatching {
+    private suspend fun delete(keys: Collection<String>): Boolean = deletionLock.withLock {
+        var failed = false
+        try {
+            keys.forEach { key ->
+                try {
+                    if (!PlaybackCacheAccess.removeIfIdle(playerCache, key)) {
+                        // An active player/read-ahead request still owns these bytes.
+                        // Keep them and report a partial clear rather than interrupt playback.
+                        failed = true
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failed = true
+                    timber.log.Timber.w(error, "Could not remove cached resource")
+                }
+            }
+        } finally {
+            edits.update { it + 1 }
+        }
+        !failed
+    }
+
+    private fun readCache(): Map<String, CacheEntry> =
         playerCache.keys.mapNotNull { key ->
             val moduleId = moduleCacheMediaId(key)
             if (moduleId != null && !isCompleteModuleCache(playerCache, key)) return@mapNotNull null
@@ -110,7 +151,6 @@ constructor(
                 it.length > 0 && it.cachedBytes >= it.length
             }.thenBy { it.lastUsed })!!
         }
-    }.getOrDefault(emptyMap())
 
     private fun songsWithIds(ids: Set<String>): Flow<List<Song>> {
         if (ids.isEmpty()) return flowOf(emptyList())

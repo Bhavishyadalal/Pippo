@@ -57,11 +57,11 @@ private val HeadingColor = Color.White.copy(alpha = 0.82f)
 
 @Composable
 fun CrossmixSettingsScreen(navController: NavController) {
-    val (storedMode, onStoredModeChange) = rememberEnumPreference(
+    val (storedMode) = rememberEnumPreference(
         CrossmixModeKey,
         defaultValue = DefaultTransitionMode,
     )
-    val (crossfadeEnabled, onCrossfadeEnabledChange) = rememberPreference(
+    val (crossfadeEnabled) = rememberPreference(
         CrossfadeEnabledKey,
         defaultValue = false,
     )
@@ -79,11 +79,12 @@ fun CrossmixSettingsScreen(navController: NavController) {
     // people upgrading from the old crossfade switch land on the equivalent manual mode
     val selectedMode = if (storedMode == CrossmixMode.OFF && crossfadeEnabled) CrossmixMode.MANUAL_CROSSFADE else storedMode
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     fun selectMode(mode: CrossmixMode) {
-        onStoredModeChange(mode)
-        onCrossfadeEnabledChange(mode != CrossmixMode.OFF)
-        if (mode == CrossmixMode.AUTO_CROSSFADE) {
-            onCrossfadeDurationChange(AutoCrossfadeDurationSeconds)
+        com.mochyy.mochymusic.utils.PreferencesCache.editTogether(context) { settings ->
+            settings[CrossmixModeKey] = mode.name
+            settings[CrossfadeEnabledKey] = mode != CrossmixMode.OFF
+            if (mode == CrossmixMode.AUTO_CROSSFADE) settings[CrossfadeDurationKey] = AutoCrossfadeDurationSeconds
         }
     }
 
@@ -104,8 +105,8 @@ fun CrossmixSettingsScreen(navController: NavController) {
                 title = stringResource(R.string.transition_off),
                 subtitle = stringResource(R.string.transition_off_desc),
                 checked = selectedMode == CrossmixMode.OFF,
-                // turning "off" off brings back the everyday mix
-                onCheckedChange = { selectMode(if (it) CrossmixMode.OFF else DefaultTransitionMode) },
+                // Turning Off off explicitly selects a predictable five-second transition.
+                onCheckedChange = { selectMode(if (it) CrossmixMode.OFF else CrossmixMode.AUTO_CROSSFADE) },
             )
         }
         Spacer(Modifier.height(10.dp))

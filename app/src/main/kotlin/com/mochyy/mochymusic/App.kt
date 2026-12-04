@@ -16,7 +16,6 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.svg.SvgDecoder
-import coil3.request.CachePolicy
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.music.innertube.YouTube
@@ -31,6 +30,8 @@ import com.mochyy.mochymusic.utils.CrashHandler
 import com.mochyy.mochymusic.utils.PreferencesCache
 import com.mochyy.mochymusic.utils.cipher.CipherDeobfuscator
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.editRemovingSecrets
+import com.mochyy.mochymusic.utils.SecretStorageException
 import com.mochyy.mochymusic.utils.AppProxy
 import com.mochyy.mochymusic.utils.BotDetectionMitigator
 import com.mochyy.mochymusic.utils.reportException
@@ -38,12 +39,16 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectIndexed
+import com.mochyy.mochymusic.utils.retryPreferenceReads
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import timber.log.Timber
 import javax.inject.Inject
 import com.mochyy.mochymusic.link.isTelevision
@@ -76,7 +81,9 @@ class App : Application(), SingletonImageLoader.Factory {
         com.mochyy.mochymusic.importer.transfer.TransferRestore.applyPending(this)
         // the folders a move to another drive left behind, cleared once nothing has them open
         if (com.mochyy.mochymusic.importer.transfer.TransferRestore.isMainProcess(this)) {
-            com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this)
+            if (com.mochyy.mochymusic.playback.DownloadMoveJournal(this).recover()) {
+                com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this)
+            }
         }
         super.onCreate()
 
@@ -114,11 +121,10 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            // the plain 5 s crossfade used to be the default and onboarding's pick, and it never mixed a thing: anyone left on it moves to crossmix once
+            // Retire the old automatic mode migration without changing any listener's saved choice.
             try {
                 if (dataStore.data.first()[CrossmixDefaultMovedKey] != true) {
                     dataStore.edit { prefs ->
-                        if (prefs[CrossmixModeKey] == CrossmixMode.AUTO_CROSSFADE.name) prefs[CrossmixModeKey] = CrossmixMode.CROSSMIX.name
                         prefs[CrossmixDefaultMovedKey] = true
                     }
                 }
@@ -201,7 +207,7 @@ class App : Application(), SingletonImageLoader.Factory {
     }
 
     private suspend fun initializeSettings() {
-        val settings = dataStore.data.first()
+        val settings = dataStore.data.retryPreferenceReads().first()
         com.mochyy.mochymusic.utils.OfflineMode.set(settings[OfflineModeKey] ?: false)
         com.mochyy.mochymusic.utils.DataSaver.attach(this)
         val locale = AppLanguage.systemLocale(this)
@@ -244,28 +250,37 @@ class App : Application(), SingletonImageLoader.Factory {
 
     private fun observeSettingsChanges() {
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[OfflineModeKey] ?: false }
                 .distinctUntilChanged()
                 .collect { com.mochyy.mochymusic.utils.OfflineMode.set(it) }
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { it[VisitorDataKey] }
+            dataStore.data.retryPreferenceReads()
+                .map { it[VisitorDataKey] to it[InnerTubeCookieKey] }
                 .distinctUntilChanged()
-                .collect { visitorData ->
-                    YouTube.visitorData = visitorData?.takeIf { it != "null" }
-                        ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
-                            dataStore.edit { settings ->
-                                settings[VisitorDataKey] = newVisitorData
+                .collect { (visitorData, cookie) ->
+                    val revision = accountRevision.get()
+                    val known = visitorData?.takeIf { it != "null" }
+                    if (known != null) {
+                        if (revision == accountRevision.get()) YouTube.visitorData = known
+                    } else {
+                        val fresh = YouTube.visitorData().getOrNull()
+                        if (fresh != null) try {
+                            val saved = dataStore.edit { settings ->
+                                if (revision == accountRevision.get() && settings[VisitorDataKey] == visitorData && settings[InnerTubeCookieKey] == cookie) settings[VisitorDataKey] = fresh
                             }
+                            if (revision == accountRevision.get() && saved[InnerTubeCookieKey] == cookie) YouTube.visitorData = saved[VisitorDataKey]
+                        } catch (_: SecretStorageException) {
+                            Timber.w("Couldn't securely persist the visitor session")
                         }
+                    }
                 }
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[DataSyncIdKey] }
                 .distinctUntilChanged()
                 .collect { dataSyncId ->
@@ -278,7 +293,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[InnerTubeCookieKey] }
                 .distinctUntilChanged()
                 .collect { cookie ->
@@ -286,13 +301,14 @@ class App : Application(), SingletonImageLoader.Factory {
                         YouTube.cookie = cookie
                     } catch (e: Exception) {
                         Timber.e(e, "Could not parse cookie. Clearing existing cookie.")
-                        forgetAccount(this@App)
+                        val revision = accountRevision.get()
+                        forgetAccount(this@App, revision = revision, onlyIfCookie = cookie)
                     }
                 }
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[ContentCountryKey] to it[ContentLanguageKey] }
                 .distinctUntilChanged()
                 .collect { (contentCountry, contentLanguage) ->
@@ -311,7 +327,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { AppProxy.configFrom(it) }
                 .distinctUntilChanged()
                 .collect { config ->
@@ -321,7 +337,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[IpVersionKey] }
                 .distinctUntilChanged()
                 .collect { ipVersion ->
@@ -330,7 +346,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
+            dataStore.data.retryPreferenceReads()
                 .map { it[StreamBackendKey]?.toEnum(defaultValue = StreamBackend.INNERTUBEX) ?: StreamBackend.INNERTUBEX }
                 .distinctUntilChanged()
                 .collectIndexed { index, backend ->
@@ -341,21 +357,26 @@ class App : Application(), SingletonImageLoader.Factory {
         }
     }
 
+    @Volatile private var appImageLoader: ImageLoader? = null
+
     // the screen went to the background: covers decoded for it were the most the app held while music played on, so most of them go; the latest stay for coming back
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            SingletonImageLoader.get(this).memoryCache?.let { cache -> cache.trimToSize(cache.size / 4) }
+            appImageLoader?.memoryCache?.let { cache -> cache.trimToSize(cache.size / 4) }
         }
     }
 
+    @Inject
+    lateinit var downloadRequests: dagger.Lazy<com.mochyy.mochymusic.playback.DownloadUtil>
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = runBlocking {
-            dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
-        }
+        val imageNetwork = com.mochyy.mochymusic.utils.imageHttpClient()
         return ImageLoader.Builder(this).apply {
             components {
                 add(SvgDecoder.Factory())
+                add(coil3.network.okhttp.OkHttpNetworkFetcherFactory(imageNetwork))
+                add(com.mochyy.mochymusic.utils.ArtworkCacheSettings)
                 add(com.mochyy.mochymusic.utils.ImageRetry)
             }
             // covers ease in as they arrive; coil skips the fade for ones already in memory, so scrolling back never flickers
@@ -364,28 +385,39 @@ class App : Application(), SingletonImageLoader.Factory {
 
             memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.30)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
-            if (cacheSize == 0) {
-                diskCachePolicy(CachePolicy.DISABLED)
-            } else {
-                diskCache(
-                    DiskCache.Builder()
-                        .directory(cacheDir.resolve("coil"))
-                        .maxSizeBytes(cacheSize * 1024 * 1024L)
-                        .build()
-                )
+            diskCache {
+                val cacheSize = (com.mochyy.mochymusic.utils.PreferencesCache.loaded()?.get(MaxImageCacheSizeKey) ?: 512)
+                    .takeIf { it > 0 } ?: 512
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil"))
+                    .maxSizeBytes(cacheSize * 1024 * 1024L)
+                    .build()
             }
-        }.build()
+        }.build().also { appImageLoader = it }
     }
 
     companion object {
-        suspend fun forgetAccount(context: Context) {
+        private val accountRevision = java.util.concurrent.atomic.AtomicLong()
+        private val accountMutation = Mutex()
+        internal fun beginAccountChange(): Long = accountRevision.incrementAndGet()
+        internal fun currentAccountRevision(): Long = accountRevision.get()
+        internal fun ownsAccountChange(revision: Long): Boolean = accountRevision.get() == revision
+        internal suspend fun commitAccountChange(revision: Long, block: suspend () -> Unit): Boolean = accountMutation.withLock {
+            if (!ownsAccountChange(revision)) return@withLock false
+            block()
+            ownsAccountChange(revision)
+        }
+        suspend fun forgetAccount(context: Context, revision: Long = beginAccountChange(), onlyIfCookie: String? = null, beforeClear: suspend () -> Unit = {}): Boolean = accountMutation.withLock {
+            if (!ownsAccountChange(revision)) return@withLock false
+            if (onlyIfCookie != null && context.dataStore.data.first()[InnerTubeCookieKey] != onlyIfCookie) return@withLock false
+            beforeClear()
             Timber.d("forgetAccount: Starting logout process")
 
             Timber.d("forgetAccount: Clearing DataStore preferences")
-            context.dataStore.edit { settings ->
+            context.dataStore.editRemovingSecrets(InnerTubeCookieKey, VisitorDataKey, DataSyncIdKey) { settings ->
                 settings.remove(InnerTubeCookieKey)
                 settings.remove(VisitorDataKey)
                 settings.remove(DataSyncIdKey)
@@ -396,22 +428,25 @@ class App : Application(), SingletonImageLoader.Factory {
             Timber.d("forgetAccount: DataStore preferences cleared")
 
             Timber.d("forgetAccount: Clearing YouTube object auth state")
-            Timber.d("forgetAccount: Before - cookie=${YouTube.cookie?.take(50)}, visitorData=${YouTube.visitorData?.take(20)}, dataSyncId=${YouTube.dataSyncId?.take(20)}")
+            Timber.d("forgetAccount: Clearing cached authentication values")
             YouTube.cookie = null
             YouTube.visitorData = null
             YouTube.dataSyncId = null
-            Timber.d("forgetAccount: After - cookie=${YouTube.cookie}, visitorData=${YouTube.visitorData}, dataSyncId=${YouTube.dataSyncId}")
+            Timber.d("forgetAccount: Cached authentication values cleared")
 
             Timber.d("forgetAccount: Clearing WebView CookieManager")
             withContext(Dispatchers.Main) {
                 android.webkit.CookieManager.getInstance().apply {
-                    removeAllCookies { removed ->
-                        Timber.d("forgetAccount: CookieManager.removeAllCookies callback: removed=$removed")
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        suspendCancellableCoroutine<Unit> { continuation ->
+                            removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
+                        }
+                        flush()
                     }
-                    flush()
                 }
             }
             Timber.d("forgetAccount: Logout process complete")
+            ownsAccountChange(revision)
         }
     }
 }

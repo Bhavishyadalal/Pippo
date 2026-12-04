@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.menu
 
+import com.mochyy.mochymusic.playback.enqueueSongDownload
 import com.mochyy.mochymusic.ui.component.SheetActionCard
 import com.mochyy.mochymusic.ui.component.SheetActionCardRow
 import com.mochyy.mochymusic.ui.component.SheetDownloadCard
@@ -50,8 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
@@ -100,8 +99,8 @@ fun YouTubeSongMenu(
     val librarySong by remember(database, song.id) { database.song(song.id) }.collectAsState(initial = null)
     val downloadUtil = LocalDownloadUtil.current
 
-    val download by remember(downloadUtil, song.id) {
-        downloadUtil.getDownload(song.id)
+    val downloadState by remember(downloadUtil, song.id) {
+        downloadUtil.displayDownloadState(song.id)
     }.collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
     val syncUtils = LocalSyncUtils.current
@@ -231,25 +230,14 @@ fun YouTubeSongMenu(
             // big cards. Then the song-menu mock's four rows - add to playlist, share, album, artist.
             SheetActionCardRow {
                 SheetDownloadCard(
-                    downloadState = download?.state,
+                    downloadState = downloadState,
                     onDownload = {
-                        database.transaction {
-                            insert(song.toMediaMetadata())
-                        }
-                        val downloadRequest = DownloadRequest
-                            .Builder(song.id, song.id.toUri())
-                            .setCustomCacheKey(song.id)
-                            .setData(song.title.toByteArray())
-                            .build()
-                        DownloadService.sendAddDownload(
-                            context,
-                            ExoDownloadService::class.java,
-                            downloadRequest,
-                            false,
-                        )
+                        com.mochyy.mochymusic.playback.enqueueMetadataDownloads(context, listOf(song.toMediaMetadata()))
                     },
                     onRemove = {
-                        DownloadService.sendRemoveDownload(
+                        if (downloadState != androidx.media3.exoplayer.offline.Download.STATE_COMPLETED) {
+                            downloadUtil.stopUnfinished(listOf(song.id))
+                        } else DownloadService.sendRemoveDownload(
                             context,
                             ExoDownloadService::class.java,
                             song.id,

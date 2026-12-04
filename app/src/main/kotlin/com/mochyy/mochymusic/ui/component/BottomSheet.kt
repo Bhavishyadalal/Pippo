@@ -630,7 +630,7 @@ fun BottomSheet(
                                         state.release(velocityY, pxPerDp, collapse = closesOnRelease(velocityY, dragSum.y))
                                     }
                                     velocityTracker.resetTracking()
-                                    swipe?.onEnd(0f)
+                                    swipe?.onCancel()
                                     swipe = null
                                     sideSwipe?.onEnd(totalHorizontalDrag, 0f, size.width.toFloat(), cancelled = true)
                                     sideSwipe = null
@@ -883,7 +883,10 @@ class BottomSheetState(
     val isExpandedOrExpanding by derivedStateOf { anchor() == expandedAnchor }
 
     val progress by derivedStateOf {
-        1f - (animatable.upperBound!! - animatable.value) / (animatable.upperBound!! - collapsedBound)
+        val travel = (animatable.upperBound!! - collapsedBound).value
+        if (travel <= 0f) {
+            if (anchor() == expandedAnchor) 1f else 0f
+        } else ((animatable.value - collapsedBound).value / travel).takeIf { it.isFinite() } ?: 0f
     }
 
     var horizontalOffset by androidx.compose.runtime.mutableFloatStateOf(0f)
@@ -1153,7 +1156,16 @@ fun rememberBottomSheetState(
             // running within a frame, and this then stands down
             delay(SheetSettleGraceMs)
             // launched on its own, so the next emission (the animation starting) can't cancel it
-            coroutineScope.launch { animatable.animateTo(target, PlayerSheetAnimationSpec) }
+            coroutineScope.launch {
+                val latestTarget = when (previousAnchor) {
+                    expandedAnchor -> state.expandedBound
+                    collapsedAnchor -> state.collapsedBound
+                    else -> state.dismissedBound
+                }
+                if (!state.isHeld && !animatable.isRunning && latestTarget == target && animatable.value != target) {
+                    animatable.animateTo(target, PlayerSheetAnimationSpec)
+                }
+            }
         }
     }
     return state
@@ -1195,6 +1207,7 @@ interface ExpandedSwipe {
 
     /** [velocityY] in px/s, negative going up; 0 when the gesture was cancelled. */
     fun onEnd(velocityY: Float)
+    fun onCancel() = onEnd(0f)
 
     /**
      * False where a swipe down must not close the sheet even though [onStart] didn't take it -

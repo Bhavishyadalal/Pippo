@@ -61,14 +61,14 @@ private object CipherRefreshRateLimiter {
 
     @Synchronized
     fun remaining(): Int {
-        prune(System.currentTimeMillis())
+        prune(android.os.SystemClock.elapsedRealtime())
         return (MAX_REFRESHES - timestamps.size).coerceAtLeast(0)
     }
 
     /** milliseconds until another refresh is allowed, or 0 if one is available now */
     @Synchronized
     fun cooldownMs(): Long {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         prune(now)
         if (timestamps.size < MAX_REFRESHES) return 0L
         return (timestamps.first() + WINDOW_MS - now).coerceAtLeast(0L)
@@ -76,7 +76,7 @@ private object CipherRefreshRateLimiter {
 
     @Synchronized
     fun record() {
-        timestamps.addLast(System.currentTimeMillis())
+        timestamps.addLast(android.os.SystemClock.elapsedRealtime())
     }
 }
 
@@ -256,19 +256,21 @@ fun CipherSettingsScreen(navController: NavController) {
                             isRefreshing = true
                             message = null
                             coroutineScope.launch {
-                                val result =
-                                    withContext(Dispatchers.IO) {
+                                try {
+                                    val (result, refreshed) = withContext(Dispatchers.IO) {
                                         PlayerJsFetcher.invalidateCache()
-                                        PlayerJsFetcher.getPlayerJs(forceRefresh = true)
+                                        PlayerJsFetcher.getPlayerJs(forceRefresh = true) to PlayerJsFetcher.readCacheStatus()
                                     }
-                                status = PlayerJsFetcher.readCacheStatus()
-                                message =
-                                    if (result != null) {
-                                        context.getString(R.string.cipher_updated_to_player, result.second)
-                                    } else {
-                                        context.getString(R.string.cipher_refresh_failed)
-                                    }
-                                isRefreshing = false
+                                    status = refreshed
+                                    message = if (result != null) context.getString(R.string.cipher_updated_to_player, result.second)
+                                    else context.getString(R.string.cipher_refresh_failed)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    message = context.getString(R.string.cipher_refresh_failed)
+                                } finally {
+                                    isRefreshing = false
+                                }
                             }
                         },
                     ),
@@ -277,11 +279,25 @@ fun CipherSettingsScreen(navController: NavController) {
                         descriptionText = stringResource(R.string.cipher_clear_cached_desc),
                         icon = painterResource(R.drawable.restore),
                         iconShape = CircleShape,
+                        enabled = !isRefreshing,
                         onClick = {
-                            coroutineScope.launch {
-                                withContext(Dispatchers.IO) { PlayerJsFetcher.invalidateCache() }
-                                status = PlayerJsFetcher.readCacheStatus()
-                                message = context.getString(R.string.cipher_cache_cleared_msg)
+                            if (!isRefreshing) {
+                                isRefreshing = true
+                                coroutineScope.launch {
+                                    try {
+                                        status = withContext(Dispatchers.IO) {
+                                            PlayerJsFetcher.invalidateCache()
+                                            PlayerJsFetcher.readCacheStatus()
+                                        }
+                                        message = context.getString(R.string.cipher_cache_cleared_msg)
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        message = context.getString(R.string.cipher_refresh_failed)
+                                    } finally {
+                                        isRefreshing = false
+                                    }
+                                }
                             }
                         },
                     ),

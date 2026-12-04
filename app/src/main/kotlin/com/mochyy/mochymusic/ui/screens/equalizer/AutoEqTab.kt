@@ -102,6 +102,7 @@ fun AutoEqTab(viewModel: AudioLabViewModel, eq: EqSettings) {
     LaunchedEffect(Unit) { viewModel.openAutoEq() }
     val measurement by viewModel.measurement.collectAsState()
     val busy by viewModel.busy.collectAsState()
+    val preview by viewModel.tuningPreview.collectAsState()
     val error by viewModel.error.collectAsState()
     val correction = eq.correction
 
@@ -126,7 +127,8 @@ fun AutoEqTab(viewModel: AudioLabViewModel, eq: EqSettings) {
             correction = correction,
             enabled = eq.correctionEnabled,
             fitting = busy == "fit",
-            canTune = measurement?.entry?.path == correction.path,
+            canTune = measurement?.entry?.path == correction.path && (busy == null || busy == "fit"),
+            tuning = preview?.takeIf { it.first == correction.path }?.second ?: correction.tuning,
             viewModel = viewModel,
         )
     }
@@ -161,9 +163,15 @@ private fun ResponseGraph(measurement: AutoEqMeasurement?, correction: AutoEqCor
         val f = measurement.frequencies
         val response = ResponseCurve(f).response(correction.filters)
         val target = AutoEqFitter.tunedTarget(measurement, correction.tuning)
+        // Validate before indexing or normalizing, including offline cached profiles.
+        if (f.isEmpty() || measurement.raw.size != f.size || target.size != f.size ||
+            response.size != f.size || f.any { !it.isFinite() || it <= 0.0 } ||
+            target.any { !it.isFinite() } || response.any { !it.isFinite() } ||
+            measurement.raw.any { !it.isFinite() }) return@remember null
         val corrected = DoubleArray(f.size) { measurement.raw[it] + response[it] }
-        // centre everything on the midrange so the three sit together
-        fun mid(a: DoubleArray) = f.indices.filter { f[it] in 300.0..3000.0 }.map { a[it] }.average()
+        if (corrected.any { !it.isFinite() }) return@remember null
+        val middle = f.indices.filter { f[it] in 300.0..3000.0 }.ifEmpty { f.indices.toList() }
+        fun mid(a: DoubleArray) = middle.map { a[it] }.average()
         val offRaw = mid(target) - mid(measurement.raw)
         val offCorrected = mid(target) - mid(corrected)
         val raw = DoubleArray(f.size) { measurement.raw[it] + offRaw }
@@ -171,6 +179,7 @@ private fun ResponseGraph(measurement: AutoEqMeasurement?, correction: AutoEqCor
         val all = raw + target + cor
         val lo = floor((all.minOrNull() ?: -10.0) / 5) * 5 - 5
         val hi = ceil((all.maxOrNull() ?: 10.0) / 5) * 5 + 5
+        if (!lo.isFinite() || !hi.isFinite() || hi <= lo || hi - lo > 1000.0) return@remember null
         Triple(Triple(raw, target, cor), lo, hi)
     }
 
@@ -221,6 +230,7 @@ private fun SelectedHeadphone(
     enabled: Boolean,
     fitting: Boolean,
     canTune: Boolean,
+    tuning: AutoEqTuning,
     viewModel: AudioLabViewModel,
 ) {
     LabCard(padding = 16.dp) {
@@ -249,7 +259,6 @@ private fun SelectedHeadphone(
         )
         Spacer(Modifier.height(10.dp))
 
-        val tuning = correction.tuning
         Column(Modifier.graphicsLayer { alpha = if (canTune) 1f else 0.4f }) {
             LabSectionLabel(stringResource(R.string.eqx_filter_bands))
             LabChips(

@@ -15,4 +15,21 @@
     <string name="pippo_about_license">GNU GPL v3 · License</string>
     <string name="pippo_about_link_error">Couldn’t open this link.</string>
     <string name="pippo_about_license_unavailable">Couldn’t load the license text.</string>
+    <string name="pippo_credits_intro_title">So, who\nmade Pippo?</string>
+    <string name="pippo_credits_open">It started with an open-source player and a simple idea: make listening feel more personal.</string>
+    <string name="pippo_credits_origin_title">Mochy\nMusic.</string>
+    <string name="pippo_credits_origin">Pippo builds on Mochy Music, an open-source player available on GitHub.</string>
+    <string name="pippo_credits_by">Pippo design &amp; development</string>
+    <string name="pippo_credits_creator_title">Bhavishya\nDalal</string>
+    <string name="pippo_credits_work">Bhavishya redesigned the player, added more ways to find and play music, and gave Pippo its own look and feel.</string>
+    <string name="pippo_credits_replay">Replay credits</string>
+    <string name="pippo_credits_skip">Skip to credits</string>
+    <string name="pippo_credits_full">Full credits</string>
+    <string name="pippo_credits_license">License</string>
+    <string name="pippo_monument_role">DESIGN &amp; DEVELOPMENT</string>
+    <string name="pippo_monument_github">GitHub</string>
+    <string name="pippo_monument_source">Source code</string>
+    <string name="pippo_monument_notices">Notices</string>
+    <string name="pippo_monument_close">Close credits</string>
+    <string name="pippo_monument_back">Back to credits</string>
 </resources>

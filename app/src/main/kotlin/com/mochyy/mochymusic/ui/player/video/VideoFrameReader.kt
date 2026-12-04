@@ -16,10 +16,11 @@ internal object VideoFrameReader {
     // copies the decoder's latest frame into the bitmap, scaled to fit; false with no frame yet or the surface gone
     suspend fun read(surface: Surface, into: Bitmap): Boolean = suspendCancellableCoroutine { done ->
         handler.post {
+            if (!done.isActive) return@post
             val asked = runCatching {
-                PixelCopy.request(surface, into, { result -> done.resume(result == PixelCopy.SUCCESS) }, handler)
+                PixelCopy.request(surface, into, { result -> if (done.isActive) done.resume(result == PixelCopy.SUCCESS) }, handler)
             }.isSuccess
-            if (!asked) done.resume(false)
+            if (!asked && done.isActive) done.resume(false)
         }
     }
 }

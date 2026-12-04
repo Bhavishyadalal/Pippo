@@ -47,6 +47,8 @@ import com.mochyy.mochymusic.core.updater.GithubRelease
 import com.mochyy.mochymusic.core.updater.downloadApk
 import com.mochyy.mochymusic.core.updater.formatBytes
 import com.mochyy.mochymusic.core.updater.installApk
+import com.mochyy.mochymusic.core.updater.canInstallPackages
+import com.mochyy.mochymusic.ui.brand.PippoAppBadge
 import com.mochyy.mochymusic.ui.player.menu.MenuRowSurface
 import com.mochyy.mochymusic.ui.player.menu.MenuSheetSurface
 import kotlinx.coroutines.launch
@@ -62,6 +64,7 @@ fun UpdatePromptSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onReveal: ((Float) -> Unit)? = null,
+    onCredits: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -70,19 +73,11 @@ fun UpdatePromptSheet(
     var error by remember { mutableStateOf<String?>(null) }
     val progress = remember { mutableFloatStateOf(0f) }
 
-    var readyToInstall by remember(release.apkName) {
-        mutableStateOf(com.mochyy.mochymusic.core.updater.isDownloaded(context, release))
-    }
-
-    var needsPermission by remember { mutableStateOf(false) }
-
     val startInstall: (java.io.File) -> Unit = { file ->
-        if (installApk(context, file)) {
-            needsPermission = false
-        } else {
-            needsPermission = true
-            readyToInstall = true
-            error = "Allow \"Install unknown apps\" for Pippo, then tap Install here again."
+        val permissionMissing = !canInstallPackages(context)
+        if (!installApk(context, file)) {
+            error = if (permissionMissing) "Allow installation for Pippo in Android settings, then tap Install here again."
+                else "Android installer could not be opened. Try again."
         }
     }
 
@@ -111,12 +106,7 @@ fun UpdatePromptSheet(
                     .clip(CircleShape)
                     .background(CardSurface)
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_mochy_mark),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(52.dp),
-                )
+                PippoAppBadge(Modifier.size(84.dp))
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -211,27 +201,21 @@ fun UpdatePromptSheet(
                 label = when {
                     downloading -> "Downloading… ${(animatedProgress * 100).toInt()}%"
                     release.apkUrl == null -> "No APK in this release"
-                    needsPermission -> "Install here"
-                    readyToInstall -> "Install here"
-                    else -> "Install here"
+                    else -> "Download & install"
                 },
                 dimmed = release.apkUrl == null,
                 onClick = {
                     error = null
-                    val existing = com.mochyy.mochymusic.core.updater.apkFileFor(context, release)
-                    if (com.mochyy.mochymusic.core.updater.isDownloaded(context, release)) {
-
-                        startInstall(existing)
-                    } else {
-                        downloading = true
-                        progress.floatValue = 0f
-                        scope.launch {
-                            val result = downloadApk(context, release) { progress.floatValue = it }
-                            downloading = false
-                            result.fold(
+                    downloading = true
+                    progress.floatValue = 0f
+                    scope.launch {
+                        try {
+                            downloadApk(context, release) { progress.floatValue = it }.fold(
                                 onSuccess = { startInstall(it) },
                                 onFailure = { error = it.message ?: "Download failed" },
                             )
+                        } finally {
+                            downloading = false
                         }
                     }
                 },
@@ -241,7 +225,16 @@ fun UpdatePromptSheet(
 
             PromptButton(
                 enabled = !downloading,
-                label = "Open the web",
+                label = "View credits",
+                dimmed = downloading,
+                onClick = onCredits,
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            PromptButton(
+                enabled = !downloading,
+                label = "Open GitHub release",
                 dimmed = downloading,
                 onClick = { context.openReleaseUrl(release.htmlUrl) },
             )
@@ -250,7 +243,7 @@ fun UpdatePromptSheet(
 
             PromptButton(
                 enabled = !downloading,
-                label = "no thanks remind me in 24 hour",
+                label = "Remind me in 24 hours",
                 dimmed = downloading,
                 onClick = onSnooze,
             )

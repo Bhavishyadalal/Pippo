@@ -37,15 +37,19 @@ private val BrowserSurface = Color(0xFF1C1C1C)
 /** opens the module's sign-in; [onDone] hears how it went once the account is in, the sheet closes itself */
 fun PopupSheetState.showModuleSignInSheet(module: MochyModule, viewModel: ModulesViewModel, onDone: (AccountState) -> Unit) {
     val spec = module.signIn ?: return
+    val revision = viewModel.resetSignIn()
     var sheet: PopupSheetHandle? = null
-    sheet = showWithHandle(fullBleed = true, surface = BrowserSurface) {
+    sheet = showWithHandle(fullBleed = true, surface = BrowserSurface, onClosed = { viewModel.endSignIn(revision) }) {
         ModuleSignInContent(
             module = module,
             spec = spec,
             viewModel = viewModel,
+            acceptsCallbacks = { sheet?.isClosing == false && viewModel.ownsSignIn(revision) },
             onDone = { state ->
-                sheet?.dismiss()
-                onDone(state)
+                if (sheet?.isClosing == false && viewModel.ownsSignIn(revision)) {
+                    sheet?.dismiss()
+                    onDone(state)
+                }
             },
             onClose = { sheet?.dismiss() },
         )
@@ -57,6 +61,7 @@ private fun ModuleSignInContent(
     module: MochyModule,
     spec: SignInSpec,
     viewModel: ModulesViewModel,
+    acceptsCallbacks: () -> Boolean,
     onDone: (AccountState) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -67,10 +72,6 @@ private fun ModuleSignInContent(
     val pageHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
     var url by remember { mutableStateOf(spec.startUrl) }
 
-    DisposableEffect(Unit) {
-        viewModel.resetSignIn()
-        onDispose { }
-    }
 
     Column(Modifier.fillMaxWidth()) {
         BrowserSheetBar(
@@ -86,12 +87,12 @@ private fun ModuleSignInContent(
             startUrl = spec.startUrl,
             playerOrigins = spec.sessionOrigins,
             desktopSite = spec.desktopSite,
-            onHeader = { name, value, at -> viewModel.onSignInHeader(id, name, value, at, onDone) },
+            onHeader = { name, value, at -> if (acceptsCallbacks()) viewModel.onSignInHeader(id, name, value, at, onDone) },
             onTick = { view ->
                 importService?.onSignInTick(
                     view,
-                    onApplePageProbe = { viewModel.onApplePageProbe(id, it, onDone) },
-                    onCookies = { viewModel.onAppleCookies(id, it, onDone) },
+                    onApplePageProbe = { if (acceptsCallbacks()) viewModel.onApplePageProbe(id, it, onDone) },
+                    onCookies = { if (acceptsCallbacks()) viewModel.onAppleCookies(id, it, onDone) },
                 )
             },
             onExit = onClose,

@@ -132,6 +132,8 @@ import com.music.innertube.models.SongItem
 import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.models.YTItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import com.mochyy.mochymusic.utils.reportException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -704,10 +706,10 @@ private fun HeroPager(
 
     fun roll() {
         if (gacha.phase == GachaPhase.Rolling || gacha.candidates.size < 2) return
+        gacha.phase = GachaPhase.Rolling
         scope.launch {
-            gacha.phase = GachaPhase.Rolling
-            sounds.prepare()
             try {
+                sounds.prepare()
                 gacha.candidates = refreshHiddenCandidates(gacha, gachaPool)
                 val candidates = gacha.candidates
                 val count = candidates.size
@@ -737,6 +739,12 @@ private fun HeroPager(
                     gacha.burst.snapTo(0f)
                 }
                 playerConnection.playQueue(YouTubeQueue.radio(won))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportException(error)
+                gacha.result = null
+                gacha.phase = GachaPhase.Idle
             } finally {
                 if (gacha.phase == GachaPhase.Rolling) gacha.phase = GachaPhase.Idle
             }
@@ -764,12 +772,18 @@ private fun HeroPager(
     // the player sliding up over it, keeps the app in one cached picture, and any of them moving
     // made that whole picture render again for every one of its frames
     val obscured = com.mochyy.mochymusic.LocalAppContentObscured.current
-    val heroHeld = remember(obscured, navSettledState) { { !navSettledState.value || obscured.value } }
+    val lifecycleState = LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val heroHeld = remember(obscured, navSettledState, lifecycleState) {
+        { !navSettledState.value || obscured.value || !lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED) }
+    }
+    val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)
+    val latestScrollProgress = androidx.compose.runtime.rememberUpdatedState(heroScrollProgressProvider)
+    val latestHeld = androidx.compose.runtime.rememberUpdatedState(heroHeld)
 
     if (!isSingleItem) {
         val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
-        LaunchedEffect(pagerState, items.size, isDragged, gacha.phase) {
-            if (isDragged) return@LaunchedEffect
+        LaunchedEffect(pagerState, items, isDragged, gacha.phase, resumed) {
+            if (isDragged || !resumed) return@LaunchedEffect
             // restarts after every manual swipe, so the next auto-advance never lands right on top of it
             while (true) {
                 val onGacha = items[pagerState.currentPage.mod(items.size)] is GachaItem
@@ -779,18 +793,22 @@ private fun HeroPager(
                 delay(if (onGacha) HeroAdvanceMillis * 2 else HeroAdvanceMillis)
                 // scrolled away, there's nothing to show the next card to; mid-transition or under
                 // the player nobody's looking either
-                if (heroScrollProgressProvider() > HeroStillFrom || heroHeld()) continue
+                if (latestScrollProgress.value() > HeroStillFrom || latestHeld.value() ||
+                    pagerState.isScrollInProgress) continue
+                val nextPage = (pagerState.currentPage + 1).coerceAtMost(pagerState.pageCount - 1)
+                if (nextPage == pagerState.currentPage) return@LaunchedEffect
                 pagerState.animateScrollToPage(
-                    pagerState.currentPage + 1,
+                    nextPage,
                     animationSpec = tween(HeroSlideMillis, easing = HeroSlideEasing),
                 )
             }
         }
 
         // warm the next cover so a swipe never fades in from an empty page
-        LaunchedEffect(pagerState.currentPage, items) {
+        LaunchedEffect(pagerState.currentPage, items, resumed) {
+            if (!resumed || latestHeld.value() || latestScrollProgress.value() > HeroStillFrom) return@LaunchedEffect
             items[(pagerState.currentPage + 1).mod(items.size)].thumbnailUrl?.let { url ->
-                context.imageLoader.enqueue(
+                context.imageLoader.execute(
                     ImageRequest.Builder(context).data(url.resize(1200, 1200)).build()
                 )
             }
@@ -1168,7 +1186,7 @@ private fun HeroText(
 ) {
     val bottom = if (isWideLayout() && isLandscapeWindow() && !isTvLayout()) LandscapeHeroTextBottom else 64.dp
     Column(
-        modifier = modifier.padding(start = HomeContentInset, end = HomeContentInset, bottom = bottom)
+        modifier = modifier.padding(start = LocalHomeContentInset.current, end = LocalHomeContentInset.current, bottom = bottom)
     ) {
         HeroLabelLine(label)
         AnimatedContent(
@@ -1355,7 +1373,7 @@ private fun QuietHero(modifier: Modifier = Modifier) {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = HomeContentInset, end = HomeContentInset, bottom = 64.dp)
+                .padding(start = LocalHomeContentInset.current, end = LocalHomeContentInset.current, bottom = 64.dp)
         ) {
             Text(text = stringResource(R.string.pc_hero_nothing_yet), style = HomeLabelStyle, color = HeroLabelColor, maxLines = 1)
             Text(
@@ -1382,7 +1400,7 @@ private fun HeroBones() {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = HomeContentInset, bottom = 64.dp)
+                    .padding(start = LocalHomeContentInset.current, bottom = 64.dp)
             ) {
                 Bone(width = 72.dp, height = 14.dp)
                 Spacer(Modifier.height(8.dp))
@@ -1716,18 +1734,27 @@ private class GachaSounds(private val context: Context) {
 
     fun prepare() {
         if (pool != null) return
-        val created = SoundPool.Builder()
-            .setMaxStreams(4)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_GAME)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            .build()
-        tickSound = created.load(context, R.raw.gacha_tick, 1)
-        winSound = created.load(context, R.raw.gacha_win, 1)
-        pool = created
+        try {
+            val created = SoundPool.Builder()
+                .setMaxStreams(4)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .build()
+            pool = created
+            tickSound = created.load(context, R.raw.gacha_tick, 1)
+            winSound = created.load(context, R.raw.gacha_win, 1)
+        } catch (error: Exception) {
+            // Optional sound effects must not block the music recommendation UI.
+            pool?.release()
+            pool = null
+            tickSound = 0
+            winSound = 0
+            reportException(error)
+        }
     }
 
     fun tick() {

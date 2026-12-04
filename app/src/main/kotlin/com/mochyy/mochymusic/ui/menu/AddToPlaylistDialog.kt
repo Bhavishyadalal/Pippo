@@ -54,6 +54,8 @@ import com.mochyy.mochymusic.ui.component.SheetLabel
 import com.mochyy.mochymusic.ui.component.SheetPillButton
 import com.mochyy.mochymusic.ui.component.SheetSearchField
 import com.mochyy.mochymusic.viewmodels.PlaylistsViewModel
+import com.mochyy.mochymusic.importer.PlaylistAddedHere
+import com.mochyy.mochymusic.utils.PlaylistMutationGate
 import com.music.innertube.YouTube
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
@@ -82,6 +84,7 @@ internal fun announceAddedToPlaylist(
     playlist: Playlist,
     ids: List<String>,
     context: android.content.Context? = null,
+    addedOccurrences: List<Long> = emptyList(),
 ) {
     if (ids.isEmpty()) return
     kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -102,8 +105,12 @@ internal fun announceAddedToPlaylist(
                 },
             thumbnail = first?.thumbnailUrl,
             iconRes = R.drawable.playlist_add,
-            actionLabel = if (playlist.playlist.browseId == null) (context?.getString(R.string.undo) ?: "Undo") else null,
-            onAction = { database.query { removeAddedSongs(playlist.id, ids, playlist.songCount) } },
+            actionLabel = if (addedOccurrences.isNotEmpty()) (context?.getString(R.string.undo) ?: "Undo") else null,
+            onAction = {
+                database.transaction {
+                    addedOccurrences.chunked(900).forEach { removePlaylistOccurrences(playlist.id, it) }
+                }
+            },
         )
     }
 }
@@ -117,14 +124,40 @@ internal suspend fun addToPlaylistKeepingSync(
 ) {
     if (ids.isEmpty()) return
     val browseId = playlist.playlist.browseId
-    if (browseId != null) {
-        com.mochyy.mochymusic.importer.PlaylistAddedHere.add(context, playlist.id, ids)
-        database.addSongsToPlaylistTop(playlist, ids)
-    } else {
-        database.addSongToPlaylist(playlist, ids)
+    if (browseId == null) {
+        val addedOccurrences = database.appendPlaylistSongs(playlist.id, ids)
+        announceAddedToPlaylist(database, playlist, ids, context, addedOccurrences)
+        return
     }
-    announceAddedToPlaylist(database, playlist, ids, context)
-    browseId?.let { ids.forEach { id -> YouTube.addToPlaylist(it, id) } }
+    PlaylistMutationGate.run(playlist.id) {
+        var added = emptyList<Pair<String, Long>>()
+        database.withTransaction {
+            if (playlistEntity(playlist.id)?.browseId != browseId) return@withTransaction
+            added = addSongsToPlaylistTop(playlist, ids)
+            PlaylistAddedHere.record(context, playlist.id, added.map { it.second })
+        }
+        if (added.isEmpty()) return@run
+        announceAddedToPlaylist(database, playlist, ids, context, emptyList())
+        for ((songId, mappingId) in added) {
+            val remoteId = try {
+                com.mochyy.mochymusic.utils.addRemotePlaylistOccurrence(browseId, songId)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                com.mochyy.mochymusic.ui.component.TopToaster.show(
+                    text = context.getString(R.string.playlist_sync_deferred),
+                )
+                continue
+            }
+            var acknowledged = false
+            database.withTransaction {
+                if (playlistEntity(playlist.id)?.browseId == browseId) {
+                    acknowledged = bindPlaylistOccurrence(playlist.id, mappingId, remoteId) > 0
+                }
+            }
+            if (acknowledged) PlaylistAddedHere.acknowledge(context, playlist.id, mappingId.toInt())
+        }
+    }
 }
 
 @Composable

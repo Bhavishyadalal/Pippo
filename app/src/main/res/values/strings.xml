@@ -85,6 +85,7 @@
     <string name="you_might_also_like">Related Playlist</string>
 
     <!-- Button -->
+    <string name="explore_retry">Some music couldn’t load. Tap to retry.</string>
     <string name="retry">Retry</string>
     <string name="radio">Radio</string>
     <string name="shuffle">Shuffle</string>
@@ -226,6 +227,9 @@
     <string name="playlist_imported">Playlist imported</string>
     <string name="removed_song_from_playlist">Removed \"%s\" from playlist</string>
     <string name="playlist_synced">Playlist synced</string>
+    <string name="playlist_sync_deferred">The playlist changed or is busy. Try syncing again.</string>
+    <string name="playlist_sync_failed">Couldn’t sync the playlist. Try again.</string>
+    <string name="playlist_move_failed">Couldn’t finish moving the song.</string>
     <string name="undo">Undo</string>
 
     <!-- Player -->
@@ -439,4 +443,20 @@
     <string name="search_browse_offline">Browse categories are unavailable offline.</string>
     <string name="search_browse_unavailable">Couldn’t load browse categories.</string>
     <string name="customise_silver_flow_speed">Silver flow speed</string>
+    <string name="pippo_home_category_failed">Couldn’t load this category. Tap it to try again.</string>
+    <string name="pippo_download_offline">Turn off Offline mode to start downloads.</string>
+    <string name="pippo_download_not_queued">No new downloads queued. Check existing downloads and folder access.</string>
+    <string name="pippo_download_service_deferred">Download queued. Open Pippo to resume if it doesn’t start.</string>
+    <string name="pippo_transfer_paused">Paused</string>
+    <string name="pippo_download_folder_unavailable">Reconnect the download folder to access these files.</string>
+    <string name="pippo_download_already_handled">These downloads are already saved or pending.</string>
+    <string name="pippo_tv_copy_failed">Couldn’t copy %1$d. Sync the library or try copying again.</string>
+    <string name="pippo_tv_copy_queued">Queued downloads from phone: %1$d</string>
+    <string name="pippo_home_page_retry">Retry loading more</string>
+    <string name="pippo_provider_resolvers_busy">Music providers are busy. Try again shortly.</string>
+    <string name="pippo_download_verifying">Checking saved file…</string>
+    <string name="pippo_download_missing_bytes">Saved file is missing or incomplete</string>
+    <string name="pippo_tv_copy_busy">A phone transfer is already in progress.</string>
+    <string name="pippo_previous_track">Previous track</string>
+    <string name="pippo_next_track">Next track</string>
 </resources>

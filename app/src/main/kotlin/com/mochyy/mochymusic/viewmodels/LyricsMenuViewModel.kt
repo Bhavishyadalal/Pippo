@@ -17,7 +17,10 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.utils.NetworkConnectivityObserver
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import com.mochyy.mochymusic.utils.reportException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +37,7 @@ constructor(
     private val networkConnectivity: NetworkConnectivityObserver,
 ) : ViewModel() {
     private var job: Job? = null
+    private val searchGeneration = java.util.concurrent.atomic.AtomicLong()
     val results = MutableStateFlow(emptyList<LyricsResult>())
     val isLoading = MutableStateFlow(false)
 
@@ -68,39 +72,61 @@ constructor(
         duration: Int,
         album: String? = null,
     ) {
+        val generation = searchGeneration.incrementAndGet()
+        job?.cancel()
         isLoading.value = true
         results.value = emptyList()
-        job?.cancel()
         job =
             viewModelScope.launch(Dispatchers.IO) {
-                lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
-                    results.update {
-                        it + result
+                try {
+                    lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
+                        results.update { if (searchGeneration.get() == generation) it + result else it }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    reportException(error)
+                } finally {
+                    if (searchGeneration.get() == generation) isLoading.value = false
                 }
-                isLoading.value = false
             }
     }
 
     fun cancelSearch() {
+        searchGeneration.incrementAndGet()
         job?.cancel()
         job = null
+        isLoading.value = false
     }
+
+    private val refetchOwners = HashMap<String, Any>()
 
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
-        @Suppress("UNUSED_PARAMETER") lyricsEntity: LyricsEntity?,
+        lyricsEntity: LyricsEntity?,
     ) {
         // Off the main thread. This used to runBlocking a full provider lookup inside a database
         // transaction, and kept the old row deleted - no lyrics on screen - until it finished.
-        viewModelScope.launch(Dispatchers.IO) {
+        val owner = Any()
+        synchronized(refetchOwners) { refetchOwners[mediaMetadata.id] = owner }
+        val request = viewModelScope.launch(Dispatchers.IO) {
             // forceRefresh, or the helper's in-memory cache hands back the exact result being
             // replaced and the refetch becomes a no-op.
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata, forceRefresh = true)
             // offline, a refetch would replace the lyrics there are with "not found"
-            if (lyricsWithProvider.provider == com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider) return@launch
-            database.query {
-                upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+            if (lyricsWithProvider.provider == LyricsHelper.NoConnectionProvider ||
+                (lyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND && lyricsEntity != null)
+            ) return@launch
+            database.withTransaction {
+                if (lyrics(mediaMetadata.id).first() == lyricsEntity &&
+                    synchronized(refetchOwners) { refetchOwners[mediaMetadata.id] === owner }) {
+                    upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+                }
+            }
+        }
+        request.invokeOnCompletion {
+            synchronized(refetchOwners) {
+                if (refetchOwners[mediaMetadata.id] === owner) refetchOwners.remove(mediaMetadata.id)
             }
         }
     }
@@ -117,6 +143,7 @@ constructor(
     val sources: StateFlow<Map<String, SourceState>> = _sources.asStateFlow()
     private var sourcesJob: Job? = null
     private var sourcesFor: String? = null
+    private val sourceGeneration = java.util.concurrent.atomic.AtomicLong()
 
     /**
      * Asks every source for this song at once and reports each as it answers, so the picker can
@@ -124,7 +151,10 @@ constructor(
      * pick applies the lyrics already fetched instead of searching again.
      */
     fun checkSources(mediaMetadata: MediaMetadata) {
-        if (sourcesFor == mediaMetadata.id && _sources.value.isNotEmpty()) return
+        if (sourcesFor == mediaMetadata.id && _sources.value.isNotEmpty() &&
+            _sources.value.values.none { it == SourceState.Checking } &&
+            _sources.value.values.any { it is SourceState.Available }) return
+        val generation = sourceGeneration.incrementAndGet()
         sourcesJob?.cancel()
         sourcesFor = mediaMetadata.id
         _sources.value = LyricsProviderRegistry.providerNames.associateWith { SourceState.Checking }
@@ -137,14 +167,21 @@ constructor(
                 .mapNotNull { LyricsProviderRegistry.getProviderByName(it) }
             all.forEachIndexed { order, provider ->
                 launch {
-                    val state = if (!lyricsHelper.isProviderEnabled(provider)) {
-                        SourceState.Off
-                    } else {
-                        lyricsHelper.fetchCandidate(mediaMetadata, provider, order)
-                            ?.let { SourceState.Available(it) }
-                            ?: SourceState.Unavailable
+                    val state = try {
+                        if (!lyricsHelper.isProviderEnabled(provider)) {
+                            SourceState.Off
+                        } else {
+                            lyricsHelper.fetchCandidate(mediaMetadata, provider, order)
+                                ?.let { SourceState.Available(it) }
+                                ?: SourceState.Unavailable
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        reportException(error)
+                        SourceState.Unavailable
                     }
-                    _sources.update { it + (provider.name to state) }
+                    _sources.update { if (sourceGeneration.get() == generation) it + (provider.name to state) else it }
                 }
             }
         }

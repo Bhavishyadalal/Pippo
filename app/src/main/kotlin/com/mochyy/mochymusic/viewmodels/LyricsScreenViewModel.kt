@@ -24,12 +24,17 @@ constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
     private val requestedIds = mutableSetOf<String>()
+    private val lastAttempts = LinkedHashMap<String, Long>(128, 0.75f, true)
 
     fun ensureLyricsLoaded(mediaMetadata: MediaMetadata) {
         val id = mediaMetadata.id
-        if (!requestedIds.add(id)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(requestedIds) {
+            if (id in requestedIds || lastAttempts[id]?.let { now - it < 30_000L } == true) return
+            requestedIds.add(id)
+        }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        val request = viewModelScope.launch(Dispatchers.IO) {
             val existing = database.lyrics(id).first()
             // YouLyPlus and Paxsenix used to join syllables with spaces ("wa nt yo u"). Their
             // converters are fixed, but lyrics cached before that keep the split text forever, so
@@ -37,12 +42,17 @@ constructor(
             val staleSyllableSplit = existing != null &&
                 existing.provider in SyllableFixedProviders &&
                 com.mochyy.mochymusic.lyrics.LyricsUtils.isSyllableSplit(existing.lyrics)
-            if (existing != null && !staleSyllableSplit) return@launch
+            // V12/V13 can persist an automatic Unknown/NOT_FOUND row after a
+            // transient failure. Retry it on a later visit, without replacing manual text.
+            val retryNegative = existing?.lyrics == LyricsEntity.LYRICS_NOT_FOUND && existing.provider == "Unknown"
+            if (existing != null && !staleSyllableSplit && !retryNegative) return@launch
 
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
             // nothing was asked: not a "not found" to keep
             if (lyricsWithProvider.provider == com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider) return@launch
-            database.query {
+            if (existing != null && lyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND) return@launch
+            database.withTransaction {
+                if (lyrics(id).first() != existing) return@withTransaction
                 upsert(
                     LyricsEntity(
                         id = id,
@@ -50,6 +60,13 @@ constructor(
                         provider = lyricsWithProvider.provider,
                     ),
                 )
+            }
+        }
+        request.invokeOnCompletion {
+            synchronized(requestedIds) {
+                requestedIds.remove(id)
+                lastAttempts[id] = android.os.SystemClock.elapsedRealtime()
+                while (lastAttempts.size > 128) lastAttempts.remove(lastAttempts.keys.first())
             }
         }
     }

@@ -30,6 +30,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
@@ -1437,7 +1440,10 @@ private fun rememberBackingExpand(
     val firstStart = remember(words) { words?.firstOrNull()?.startTime }
     val lastEnd = remember(words) { words?.lastOrNull()?.endTime }
 
-    LaunchedEffect(words, positionProvider) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(words, positionProvider, visible) {
+        if (!visible) return@LaunchedEffect
         while (true) {
             withFrameMillis {
                 val sec = positionProvider() / 1000.0
@@ -2020,13 +2026,16 @@ private fun rememberKaraokeHead(
     val timed = remember(text, words) { karaokeTimedRanges(text, words) }
     val head = remember(text, words) { karaokeHeadFor(text) }
 
-    LaunchedEffect(text, timed, positionProvider, wordMotion) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(text, timed, positionProvider, wordMotion, visible) {
+        if (!visible || timed.isEmpty()) return@LaunchedEffect
         var lastFrameNanos = -1L
         while (true) {
             withFrameNanos { frameNanos ->
                 val dt = if (lastFrameNanos < 0L) 0.016f else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.064f)
                 // the provider is a playback clock that already moves on the frame's own time, so no guessing between polls
-                head.advance(timed, positionProvider() / 1000.0, dt, wordMotion)
+                head.advance(timed, positionProvider() / 1000.0, dt, wordMotion && com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor > 0f)
                 lastFrameNanos = frameNanos
             }
         }

@@ -33,7 +33,8 @@ fun LibraryRecentlyAddedScreen(
 ) {
     val viewModel: LibraryHomeViewModel = hiltViewModel()
     // with the lifecycle: the Cached shelf looks at the cache every couple of seconds while watched
-    val songs by (shelf?.let(viewModel::shelf)?.songs ?: viewModel.songs).collectAsStateWithLifecycle()
+    val read by (shelf?.let(viewModel::shelf)?.songsRead ?: viewModel.songsRead).collectAsStateWithLifecycle()
+    val songs = read.value.orEmpty()
     val recentlyAdded = stringResource(R.string.library_recently_added)
     val queueTitle = shelf?.label ?: recentlyAdded
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -50,7 +51,7 @@ fun LibraryRecentlyAddedScreen(
     }
 
     fun play(startIndex: Int, shuffle: Boolean) {
-        if (songs.isEmpty()) return
+        if (songs.isEmpty() || (!shuffle && startIndex !in songs.indices)) return
         val ordered = if (shuffle) songs.shuffled() else songs
         playerConnection.playQueue(
             ListQueue(
@@ -66,7 +67,9 @@ fun LibraryRecentlyAddedScreen(
         subtitle = stringResource(R.string.lib_recent_subtitle),
         searchPlaceholder = stringResource(R.string.lib_recent_search),
         entries = entries,
-        onOpen = { entry -> play(songs.indexOfFirst { it.id == entry.id }.coerceAtLeast(0), shuffle = false) },
+        readLoading = read.value == null,
+        readFailed = read.failed,
+        onOpen = { entry -> play(songs.indexOfFirst { it.id == entry.id }, shuffle = false) },
         onPlay = { play(0, shuffle = false) },
         onShuffle = { play(0, shuffle = true) },
         modifier = modifier,

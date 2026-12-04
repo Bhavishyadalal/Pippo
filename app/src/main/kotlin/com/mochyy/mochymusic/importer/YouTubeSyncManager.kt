@@ -22,13 +22,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.time.DayOfWeek
@@ -57,38 +57,37 @@ class YouTubeSyncManager @Inject constructor(
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Timber.e(e, "YouTube sync task failed") }
     )
-    private var job: Job? = null
 
     private val _state = MutableStateFlow(YtSyncState())
     val state: StateFlow<YtSyncState> = _state.asStateFlow()
 
     init {
-        scope.launch { _state.value = _state.value.copy(canUndo = SyncUndo.canUndo(context)) }
+        scope.launch { _state.update { it.copy(canUndo = SyncUndo.canUndo(context)) } }
     }
 
-    fun syncNow() = launchTask("Syncing with YouTube…") {
+    fun syncNow() = launchTask("Syncing with YouTube…") { fullSync, owns ->
         requireSignedIn()
-        context.dataStore.edit { it[YtSyncHoldKey] = false }
-        syncUtils.performFullSyncSuspend(manual = true)
+        context.dataStore.edit { if (owns()) it[YtSyncHoldKey] = false }
+        if (!fullSync()) return@launchTask "Sync did not finish. Check your connection and try again."
         if (context.dataStore.get(YtPullHistoryKey, false)) {
             setLabel("Copying YouTube history…")
-            val copied = pullHistory()
+            val copied = pullHistory(owns)
             "Synced. $copied ${if (copied == 1) "play" else "plays"} copied from YouTube history."
         } else {
             "Synced your likes, library and playlists."
         }
     }
 
-    fun pullHistoryNow() = launchTask("Copying YouTube history…") {
+    fun pullHistoryNow() = launchTask("Copying YouTube history…") { _, owns ->
         requireSignedIn()
-        val copied = pullHistory()
+        val copied = pullHistory(owns)
         if (copied == 0) "Nothing new in your YouTube history." else "$copied ${if (copied == 1) "play" else "plays"} copied from YouTube history."
     }
 
-    fun undoLastSync(withYouTube: Boolean) = launchTask("Undoing the last sync…") {
+    fun undoLastSync(withYouTube: Boolean) = launchTask("Undoing the last sync…") { _, owns ->
         if (!SyncUndo.canUndo(context)) return@launchTask context.getString(R.string.yt_sync_undo_nothing)
         if (withYouTube) requireSignedIn()
-        val failed = SyncUndo.undo(context, database, withYouTube)
+        val failed = SyncUndo.undo(context, database, withYouTube, owns)
         when {
             failed > 0 -> context.resources.getQuantityString(R.plurals.yt_sync_undo_failed, failed, failed)
             withYouTube -> context.getString(R.string.yt_sync_undo_done_both)
@@ -96,7 +95,7 @@ class YouTubeSyncManager @Inject constructor(
         }
     }
 
-    fun uploadLocalPlaylists() = launchTask("Creating playlists on YouTube…") {
+    fun uploadLocalPlaylists() = launchTask("Creating playlists on YouTube…") { _, owns ->
         requireSignedIn()
         val keepOffYouTube = context.dataStore.get(YtExcludeImportsKey, false)
         val locals = database.playlistsByNameAsc().first().filter {
@@ -108,8 +107,9 @@ class YouTubeSyncManager @Inject constructor(
         var created = 0
         val failed = mutableListOf<String>()
         locals.forEachIndexed { index, playlist ->
+            if (!owns()) return@launchTask "Account changed or sync was cancelled. Please try again."
             setLabel("Creating \"${playlist.playlist.name}\" (${index + 1}/${locals.size})")
-            if (YouTubePlaylistMirror.mirror(database, playlist.playlist.id, playlist.playlist.name)) created++
+            if (YouTubePlaylistMirror.mirror(database, playlist.playlist.id, playlist.playlist.name, owns)) created++
             else failed += playlist.playlist.name
             delay(400)
         }
@@ -120,7 +120,7 @@ class YouTubeSyncManager @Inject constructor(
     }
 
     fun clearMessage() {
-        if (!_state.value.running) _state.value = YtSyncState()
+        _state.update { if (it.running) it else it.copy(message = null, label = "") }
     }
 
     private class NotSignedInException : Exception("Sign in to YouTube first.")
@@ -130,16 +130,20 @@ class YouTubeSyncManager @Inject constructor(
     }
 
     private fun setLabel(label: String) {
-        _state.value = _state.value.copy(label = label)
+        _state.update { it.copy(label = label) }
     }
 
-    private fun launchTask(label: String, block: suspend () -> String) {
-        if (job?.isActive == true) return
-        _state.value = _state.value.copy(running = true, label = label, message = null)
-        job = scope.launch {
+    private fun launchTask(label: String, block: suspend (suspend () -> Boolean, () -> Boolean) -> String) {
+        val previous = _state.value
+        if (previous.running ||
+            !_state.compareAndSet(previous, previous.copy(running = true, label = label, message = null))
+        ) return
+        val account = com.mochyy.mochymusic.App.currentAccountRevision()
+        scope.launch {
             var message: String? = null
             try {
-                message = block()
+                message = syncUtils.withManualOperation(account, block)
+                    ?: "Account changed or sync was cancelled. Please try again."
             } catch (e: CancellationException) {
                 message = "Stopped."
                 throw e
@@ -147,17 +151,20 @@ class YouTubeSyncManager @Inject constructor(
                 message = e.message
             } catch (e: Exception) {
                 Timber.e(e, "YouTube sync task failed")
-                message = "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
+                message = "Something went wrong. Please try again."
             } finally {
-                _state.value = YtSyncState(running = false, message = message, canUndo = SyncUndo.canUndo(context))
+                _state.value = YtSyncState(running = false, message = message,
+                    canUndo = runCatching { SyncUndo.canUndo(context) }.getOrDefault(false))
             }
         }
     }
 
     /** copies youtube music history into ours, youtube only gives day-ish buckets (today, last week, march 2026) so each play gets a time inside its bucket, a song already played in that bucket is skipped so pulling again never doubles up */
-    private suspend fun pullHistory(): Int {
+    private suspend fun pullHistory(owns: () -> Boolean): Int {
         // english section titles, whatever the app language, so the buckets can be read
+        check(owns()) { "Sync owner changed" }
         val page = YouTube.musicHistory(hlOverride = "en", maxRequests = HistoryPagesMax).getOrThrow()
+        check(owns()) { "Sync owner changed" }
         val today = LocalDate.now()
         val now = LocalDateTime.now()
 
@@ -178,7 +185,9 @@ class YouTubeSyncManager @Inject constructor(
                 val timestamp = bucket.anchor(now).minusMinutes(index * 4L)
                     .coerceAtLeast(bucket.from.atStartOfDay())
                 val playTimeMs = (song.duration ?: 0) * 1000L
+                check(owns()) { "Sync owner changed" }
                 database.withTransaction {
+                    check(owns()) { "Sync owner changed" }
                     insert(song.toMediaMetadata())
                     insert(Event(songId = song.id, timestamp = timestamp, playTime = playTimeMs))
                     if (playTimeMs > 0) incrementTotalPlayTime(song.id, playTimeMs)

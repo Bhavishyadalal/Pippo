@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.menu
 
+import com.mochyy.mochymusic.playback.enqueueSongDownload
 import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -49,9 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
@@ -116,8 +115,8 @@ fun SongMenu(
     val song = songState.value ?: originalSong
     val downloadUtil = LocalDownloadUtil.current
 
-    val download by remember(downloadUtil, originalSong.id) {
-        downloadUtil.getDownload(originalSong.id)
+    val downloadState by remember(downloadUtil, originalSong.id) {
+        downloadUtil.displayDownloadState(originalSong.id)
     }.collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
     val syncUtils = LocalSyncUtils.current
@@ -302,22 +301,14 @@ fun SongMenu(
             // artist - and the rest.
             SheetActionCardRow {
                 SheetDownloadCard(
-                    downloadState = download?.state,
+                    downloadState = downloadState,
                     onDownload = {
-                        val downloadRequest = DownloadRequest
-                            .Builder(song.id, song.id.toUri())
-                            .setCustomCacheKey(song.id)
-                            .setData(song.song.title.toByteArray())
-                            .build()
-                        DownloadService.sendAddDownload(
-                            context,
-                            ExoDownloadService::class.java,
-                            downloadRequest,
-                            false,
-                        )
+                        enqueueSongDownload(context, song.id, song.song.title)
                     },
                     onRemove = {
-                        DownloadService.sendRemoveDownload(
+                        if (downloadState != androidx.media3.exoplayer.offline.Download.STATE_COMPLETED) {
+                            downloadUtil.stopUnfinished(listOf(song.id))
+                        } else DownloadService.sendRemoveDownload(
                             context,
                             ExoDownloadService::class.java,
                             song.id,

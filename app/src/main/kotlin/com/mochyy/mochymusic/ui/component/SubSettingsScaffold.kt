@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -146,18 +147,19 @@ fun SubSettingsScaffold(
     // top-right, so it reads as one shape warping into a circle rather than one thing fading out
     // while an unrelated icon fades in elsewhere. The two rects are plain layout constants - no
     // live position measurement feeding back into the content a RenderNode is capturing.
-    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(headerFoundationColor)) {
+    val screenWidth = maxWidth
     val expandedBarX = PagePadding
     val expandedBarY = totalHeaderHeight
-    val expandedBarWidth = screenWidth - PagePadding * 2
-    val collapsedBarX = screenWidth - PagePadding - BackButtonSize
+    val expandedBarWidth = (screenWidth - PagePadding * 2).coerceAtLeast(1.dp)
+    val collapsedBarX = (screenWidth - PagePadding - BackButtonSize).coerceAtLeast(0.dp)
     val collapsedBarY = statusBarTop + HeaderTopPadding
 
     LaunchedEffect(collapse) {
         snapshotFlow { collapse.value < 0.5f }.collect { opened -> if (opened) searchOverlayVisible = false }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(headerFoundationColor)) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -253,7 +255,7 @@ fun SubSettingsScaffold(
                         .height(BackButtonSize)
                         .wrapContentHeight(Alignment.CenterVertically)
                         .graphicsLayer { alpha = (1f - collapseProgress * 2.5f).coerceIn(0f, 1f) }
-                        .clickable(onClick = onBack)
+                        .then(if (collapseProgress < 0.4f) Modifier.clickable(onClick = onBack) else Modifier)
                 )
             }
 
@@ -317,7 +319,7 @@ fun SubSettingsScaffold(
                         val height = lerpDp(SearchBarHeight, BackButtonSize, p).roundToPx()
                         val placeable = measurable.measure(Constraints.fixed(width, height))
                         layout(width, height) {
-                            placeable.place(
+                            placeable.placeRelative(
                                 lerpDp(expandedBarX, collapsedBarX, p).roundToPx(),
                                 lerpDp(expandedBarY, collapsedBarY, p).roundToPx(),
                             )
@@ -329,15 +331,14 @@ fun SubSettingsScaffold(
                     }
                     .background(headerControlColor)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = (1f - collapse.value / 0.6f).coerceIn(0f, 1f) }
-                ) {
-                    searchBar()
+                if (!iconTappable) {
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .graphicsLayer { alpha = (1f - collapse.value / 0.6f).coerceIn(0f, 1f) }
+                    ) { searchBar() }
                 }
 
-                Box(
+                if (iconTappable) Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = ((collapse.value - 0.45f) / 0.55f).coerceIn(0f, 1f) }
@@ -375,9 +376,10 @@ fun SubSettingsScaffold(
                         end = PagePadding,
                     ),
             ) {
-                searchBar()
+                if (iconTappable && searchOverlayVisible) searchBar()
             }
         }
+    }
     }
 }
 
@@ -411,6 +413,8 @@ fun SubSettingsSearchBar(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { defaultKeyboardAction(androidx.compose.ui.text.input.ImeAction.Done) }),
                 interactionSource = interaction,
                 textStyle = androidx.compose.ui.text.TextStyle(
                     fontFamily = com.mochyy.mochymusic.ui.theme.InterFontFamily,
@@ -436,7 +440,7 @@ fun SubSettingsSearchBar(
             if (query.isNotEmpty()) {
                 val press = remember { MutableInteractionSource() }
                 Box(
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(48.dp)
                         .pressBounce(press, pressedScale = 0.92f)
                         .clip(CircleShape)
                         .clickable(interactionSource = press, indication = RemoteFocus, role = Role.Button) { onQueryChange("") },

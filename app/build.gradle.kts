@@ -20,6 +20,29 @@ plugins {
     alias(libs.plugins.protobufPlugin)
 }
 
+// Keep beta and stable source trees identical, while packaging the correct channel.
+// Actions checks out the selected ref as a detached HEAD, so use its branch context.
+// Local branch checkouts use Git; an unknown/detached checkout is a beta by default.
+val pippoBaseVersion = "0.1.9"
+val pippoBuildBranch = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+    providers.environmentVariable("GITHUB_REF").orNull
+        ?.takeIf { it.startsWith("refs/heads/") }
+        ?.removePrefix("refs/heads/")
+} else {
+    runCatching {
+        providers.exec {
+            workingDir(rootProject.projectDir)
+            commandLine("git", "symbolic-ref", "--quiet", "--short", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.get().trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+}
+val pippoVersionName = if (pippoBuildBranch in setOf("main", "stable-$pippoBaseVersion", "renamed-pippo-$pippoBaseVersion")) {
+    pippoBaseVersion
+} else {
+    "$pippoBaseVersion-beta"
+}
+
 extensions.configure<ApplicationExtension> {
     namespace = "com.mochyy.mochymusic"
     compileSdk = 37
@@ -29,8 +52,8 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.bhavishyadalal.pippo"
         minSdk = 24
         targetSdk = 37
-        versionCode = 77
-        versionName = "0.1.4"
+        versionCode = 84
+        versionName = pippoVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

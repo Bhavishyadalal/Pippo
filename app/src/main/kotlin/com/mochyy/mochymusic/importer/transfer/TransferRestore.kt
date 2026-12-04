@@ -129,6 +129,7 @@ object TransferRestore {
         val transaction = RestoreFileTransaction(app)
         // Recovery runs even if the previous process died after consuming staging.
         transaction.recover(staging)
+        removeAbandonedStaging(app)
         if (!staging.exists() || File(staging, RestoreFileTransaction.FailedMarker).exists()) return
         val ready = File(staging, ReadyMarker)
         if (!ready.exists()) {
@@ -140,12 +141,27 @@ object TransferRestore {
         var committed = false
         try {
             val note = JSONObject(ready.readText())
-            prepareFiles(app, staging, transaction, legacy = note.optBoolean("legacy"))
+            prepareFiles(app, staging, transaction)
             transaction.install()
             restorePrefs(app, File(staging, TransferArchive.PrefsPrefix))
             File(staging, TransferArchive.SettingsEntry).takeIf { it.exists() }?.let { settings ->
                 val json = JSONObject(settings.readText())
                 runBlocking { app.dataStore.edit { TransferArchive.jsonIntoPreferences(json, it) } }
+            }
+            if (note.optBoolean("legacy")) {
+                File(staging, LegacySettings).takeIf { it.isFile }?.let { settings ->
+                    runBlocking {
+                        val saved = settings.source().buffer().use { PreferencesSerializer.readFrom(it) }
+                        app.dataStore.edit { target ->
+                            saved.asMap().forEach { (key, value) ->
+                                if (key.name !in TransferArchive.LoginKeys) {
+                                    @Suppress("UNCHECKED_CAST")
+                                    target[key as androidx.datastore.preferences.core.Preferences.Key<Any>] = value
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (File(staging, TransferArchive.FilesPrefix + StoredKind.Downloads.folder).exists()) {
                 StoragePlaces.resetToPhone(app, StoredKind.Downloads)
@@ -176,6 +192,22 @@ object TransferRestore {
         }
     }
 
+    /** Startup-only: a process death can leave unpacking directories that never became staging. */
+    private fun removeAbandonedStaging(context: Context) {
+        val parent = context.dataDir.canonicalFile
+        val namePattern = Regex("^(legacy-restore|transfer-import)-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        parent.listFiles().orEmpty().filter { namePattern.matches(it.name) }.forEach { candidate ->
+            try {
+                if (candidate.isDirectory && candidate.canonicalFile == candidate.absoluteFile &&
+                    !candidate.deleteRecursively()) {
+                    Log.w(Tag, "Couldn't remove abandoned import staging")
+                }
+            } catch (failure: Exception) {
+                Log.w(Tag, "Couldn't clean abandoned import staging", failure)
+            }
+        }
+    }
+
     /** stops playback and starts the app again, so the next start can swap the import in */
     fun restartToFinish(context: Context) {
         context.stopService(Intent(context, MusicService::class.java))
@@ -191,7 +223,7 @@ object TransferRestore {
         if (File(staging, RestoreFileTransaction.FailedMarker).exists() &&
             runCatching { File(staging, "failure_shown").createNewFile() }.getOrDefault(false)
         ) {
-            return "Import couldn't finish. Your previous data was kept. Please import again."
+            return "Import couldn't finish. Your previous data was kept. Check storage space and file access, then import again."
         }
         val file = File(context.noBackupFilesDir, NoteName)
         if (!file.exists()) return null
@@ -202,11 +234,12 @@ object TransferRestore {
         return if (missing > 0) {
             "Welcome back! Your library is here, but $missing local ${if (missing == 1) "song wasn't" else "songs weren't"} found on this phone."
         } else {
-            "Welcome back! Your whole library is here."
+            if (note.optBoolean("legacy")) "Welcome back! Library restored. Check local files and download availability."
+            else "Welcome back! Library restored. Check local files and downloads before listening offline."
         }
     }
 
-    private fun prepareFiles(context: Context, staging: File, transaction: RestoreFileTransaction, legacy: Boolean) {
+    private fun prepareFiles(context: Context, staging: File, transaction: RestoreFileTransaction) {
         val library = File(staging, TransferArchive.LibraryEntry)
         check(library.isFile && library.length() > 0L) { "The staged library is missing" }
         for (item in File(staging, TransferArchive.FilesPrefix).listFiles().orEmpty()) {
@@ -225,18 +258,8 @@ object TransferRestore {
             database(TransferArchive.MediaDatabaseName, it)
         }
         transaction.preserve(File(context.dataDir, "shared_prefs"))
-        val legacySettings = File(staging, LegacySettings)
-        if (legacy && legacySettings.isFile) {
-            transaction.replace(File(context.filesDir, "datastore/settings.preferences_pb"), legacySettings)
-        } else {
-            transaction.preserve(File(context.filesDir, "datastore"))
-        }
-        listOf(
-            MusicService.PERSISTENT_QUEUE_FILE,
-            MusicService.PERSISTENT_AUTOMIX_FILE,
-            MusicService.PERSISTENT_MANUAL_QUEUE_FILE,
-            MusicService.PERSISTENT_PLAYER_STATE_FILE,
-        ).forEach {
+        transaction.preserve(File(context.filesDir, "datastore"))
+        MusicService.QueuePersistenceFiles.forEach {
             transaction.replace(File(context.filesDir, it), null)
         }
         transaction.preserve(context.noBackupFilesDir)

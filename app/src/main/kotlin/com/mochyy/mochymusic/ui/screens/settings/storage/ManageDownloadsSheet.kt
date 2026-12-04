@@ -134,6 +134,7 @@ fun PopupSheetState.showManageDownloadsSheet(viewModel: StorageViewModel) {
             buttonBar = {
                 val context = LocalContext.current
                 val downloads by viewModel.downloads.collectAsState()
+                val busy by viewModel.busy.collectAsState()
                 val chosen = downloads.orEmpty().filter { it.song.id in picks.ids }
                 AnimatedContent(
                     targetState = chosen.isEmpty(),
@@ -158,6 +159,7 @@ fun PopupSheetState.showManageDownloadsSheet(viewModel: StorageViewModel) {
                                 sheet?.dismiss()
                                 return@SheetPillButton
                             }
+                            if (busy || viewModel.busy.value) return@SheetPillButton
                             val ids = chosen.map { it.song.id }
                             popup.showConfirm(
                                 title =
@@ -169,8 +171,8 @@ fun PopupSheetState.showManageDownloadsSheet(viewModel: StorageViewModel) {
                                 message = context.getString(R.string.storage_manage_confirm_message),
                                 action = context.getString(R.string.storage_manage_confirm_action),
                             ) {
-                                viewModel.removeDownloads(ids)
-                                picks.ids.clear()
+                                // Keep selections until the observable download list confirms removal.
+                                if (!viewModel.busy.value) viewModel.removeDownloads(ids)
                             }
                         },
                     )
@@ -192,6 +194,9 @@ private fun ManageDownloadsContent(
     val needle = query.trim()
 
     val all = downloads
+    androidx.compose.runtime.LaunchedEffect(all) {
+        if (all != null) picks.ids.retainAll(all.map { it.song.id }.toSet())
+    }
     val sorted = remember(all, sort) { all?.let(sort::sort).orEmpty() }
     val matches =
         remember(all, needle) {
@@ -396,7 +401,12 @@ private fun DownloadRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                song.artists.joinToString { it.name },
+                when (download.availability) {
+                    com.mochyy.mochymusic.playback.DownloadUtil.Availability.Verifying -> stringResource(R.string.pippo_download_verifying)
+                    com.mochyy.mochymusic.playback.DownloadUtil.Availability.Inaccessible -> stringResource(R.string.pippo_download_folder_unavailable)
+                    com.mochyy.mochymusic.playback.DownloadUtil.Availability.Missing -> stringResource(R.string.pippo_download_missing_bytes)
+                    com.mochyy.mochymusic.playback.DownloadUtil.Availability.Readable -> song.artists.joinToString { it.name }
+                },
                 style = storageText(12f, FontWeight.Medium, StorageMuted, -0.1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

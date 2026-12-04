@@ -4,6 +4,12 @@ package com.mochyy.mochymusic.scrobble
 
 import android.util.AtomicFile
 import com.music.lastfm.ScrobbleTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +28,7 @@ internal data class PendingScrobble(
     /** When it started playing, in seconds since 1970. */
     val startedAt: Long,
     val sites: Set<ScrobbleSite>,
+    val owners: Map<ScrobbleSite, String> = emptyMap(),
 )
 
 /**
@@ -29,13 +36,15 @@ internal data class PendingScrobble(
  * with no signal. Each play remembers which services still need it, so one service being down
  * doesn't hold back the other.
  */
-internal class ScrobbleQueue(file: File) {
+internal class ScrobbleQueue(file: File, private val scope: CoroutineScope) {
     private val file = AtomicFile(file)
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(PendingScrobble.serializer())
 
     /** Read from the file on first use, then kept here. */
+    private var dirty = false
+    private var retry: Job? = null
     private var plays: MutableList<PendingScrobble>? = null
 
     private val _size = MutableStateFlow(0)
@@ -53,17 +62,36 @@ internal class ScrobbleQueue(file: File) {
     }
 
     /** The oldest plays [site] still needs, up to [max]. Plays too old for any service to take are dropped. */
-    suspend fun nextFor(site: ScrobbleSite, max: Int): List<PendingScrobble> = edit { plays ->
+    suspend fun nextFor(site: ScrobbleSite, owner: String, max: Int): List<PendingScrobble> = edit { plays ->
         val oldest = System.currentTimeMillis() / 1000 - MAX_AGE_SECONDS
         plays.removeAll { it.startedAt < oldest }
-        plays.filter { site in it.sites }.take(max)
+        plays.filter { site in it.sites && it.owners[site] == owner }.take(max)
+    }
+
+    /** Migrate only records demonstrably owned by the authenticated previous session.
+     * Never assign unowned legacy history to the currently signed-in account.
+     */
+    suspend fun rebind(site: ScrobbleSite, previousOwner: String, accountOwner: String) {
+        edit(requireDurable = true) { plays ->
+            if (previousOwner != accountOwner) {
+                plays.replaceAll { play ->
+                    if (site in play.sites && play.owners[site] == previousOwner)
+                        play.copy(owners = play.owners + (site to accountOwner))
+                    else play
+                }
+            }
+            Unit
+        }
     }
 
     /** [sent] reached [site]. A play no other service is waiting for is done with. */
-    suspend fun markSent(site: ScrobbleSite, sent: List<PendingScrobble>) = edit { plays ->
+    suspend fun markSent(site: ScrobbleSite, sent: List<PendingScrobble>) =
+        withContext(kotlinx.coroutines.NonCancellable) { acknowledge(site, sent) }
+
+    private suspend fun acknowledge(site: ScrobbleSite, sent: List<PendingScrobble>) = edit { plays ->
         // by play rather than by object: the other service may have been marked in between
-        val done = sent.mapTo(HashSet()) { it.startedAt to it.track }
-        plays.replaceAll { if ((it.startedAt to it.track) in done) it.copy(sites = it.sites - site) else it }
+        val done = sent.mapTo(HashSet()) { Triple(it.startedAt, it.track, it.owners[site]) }
+        plays.replaceAll { if (Triple(it.startedAt, it.track, it.owners[site]) in done) it.copy(sites = it.sites - site) else it }
         plays.removeAll { it.sites.isEmpty() }
     }
 
@@ -73,36 +101,88 @@ internal class ScrobbleQueue(file: File) {
         plays.removeAll { it.sites.isEmpty() }
     }
 
-    private suspend fun <T> edit(change: (MutableList<PendingScrobble>) -> T): T = mutex.withLock {
-        val plays = this.plays ?: read().also { this.plays = it }
-        val before = plays.toList()
-        val result = change(plays)
-        if (plays != before) write(plays)
-        _size.value = plays.size
-        result
-    }
-
-    private fun read(): MutableList<PendingScrobble> = try {
-        if (!file.baseFile.exists()) mutableListOf() else json.decodeFromString(serializer, String(file.readFully())).toMutableList()
-    } catch (e: Exception) {
-        // a file cut short when the phone died mid-write: better to start empty than never scrobble again
-        Timber.tag(LOG_TAG).w(e, "Couldn't read the scrobble queue, starting it again")
-        mutableListOf()
-    }
-
-    private fun write(plays: List<PendingScrobble>) {
-        val stream = try {
-            file.startWrite()
-        } catch (e: Exception) {
-            Timber.tag(LOG_TAG).w(e, "Couldn't save the scrobble queue")
-            return
+    private suspend fun <T> edit(requireDurable: Boolean = false, change: (MutableList<PendingScrobble>) -> T): T =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val plays = this@ScrobbleQueue.plays ?: read().also { this@ScrobbleQueue.plays = it }
+                val before = plays.toList()
+                val result = change(plays)
+                dirty = dirty || plays != before
+                if (dirty && !persist(plays)) {
+                    retryPersistence()
+                    _size.value = plays.size
+                    if (requireDurable) throw java.io.IOException("Could not persist scrobble ownership")
+                }
+                _size.value = plays.size
+                result
+            }
         }
+
+    private fun read(): MutableList<PendingScrobble> {
+        val bytes = try {
+            file.readFully()
+        } catch (error: java.io.FileNotFoundException) {
+            if (file.baseFile.exists()) throw error
+            return mutableListOf()
+        }
+        val content = bytes.decodeToString()
         try {
-            stream.write(json.encodeToString(serializer, plays).toByteArray())
-            file.finishWrite(stream)
-        } catch (e: Exception) {
-            file.failWrite(stream)
-            Timber.tag(LOG_TAG).w(e, "Couldn't save the scrobble queue")
+            return json.decodeFromString(serializer, content).toMutableList()
+        } catch (error: kotlinx.serialization.SerializationException) {
+            val backup = File(file.baseFile.parentFile, "scrobble-queue-corrupt-${java.util.UUID.randomUUID()}.json")
+            try {
+                backup.outputStream().use { stream ->
+                    stream.write(bytes)
+                    stream.fd.sync()
+                }
+            } catch (writeError: java.io.IOException) {
+                backup.delete()
+                throw writeError
+            }
+            Timber.tag(LOG_TAG).w(error, "Malformed scrobble queue preserved in private storage")
+            dirty = true
+            val entries = try {
+                json.parseToJsonElement(content) as? kotlinx.serialization.json.JsonArray
+            } catch (_: kotlinx.serialization.SerializationException) {
+                null
+            }
+            return entries.orEmpty().mapNotNull { entry ->
+                try {
+                    json.decodeFromJsonElement(PendingScrobble.serializer(), entry)
+                } catch (_: kotlinx.serialization.SerializationException) {
+                    null
+                }
+            }.toMutableList()
+        }
+    }
+
+    private fun persist(plays: List<PendingScrobble>): Boolean {
+        try {
+            val stream = file.startWrite()
+            try {
+                stream.write(json.encodeToString(serializer, plays).encodeToByteArray())
+                file.finishWrite(stream)
+            } catch (error: Exception) {
+                file.failWrite(stream)
+                throw error
+            }
+            dirty = false
+            return true
+        } catch (error: Exception) {
+            Timber.tag(LOG_TAG).w(error, "Couldn't persist the pending scrobble queue")
+            return false
+        }
+    }
+
+    private fun retryPersistence() {
+        if (retry?.isActive == true) return
+        retry = scope.launch(Dispatchers.IO) {
+            var wait = 1_000L
+            while (true) {
+                delay(wait)
+                if (mutex.withLock { !dirty || plays?.let(::persist) == true }) return@launch
+                wait = (wait * 2).coerceAtMost(60_000L)
+            }
         }
     }
 

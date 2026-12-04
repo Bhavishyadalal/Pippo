@@ -5,6 +5,22 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import com.mochyy.mochymusic.ui.component.RemoteFocus
+import com.mochyy.mochymusic.ui.component.RoundedHighlight
+import com.mochyy.mochymusic.ui.theme.PippoFilterColors
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -69,6 +85,7 @@ fun LibraryScaffold(
     trailing: (@Composable () -> Unit)? = null,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -110,8 +127,26 @@ fun LibraryScaffold(
             SearchField(
                 value = query,
                 onValueChange = onQueryChange,
-                onSearch = {},
+                onSearch = { focusManager.clearFocus() },
                 placeholder = searchPlaceholder,
+                leading = {
+                    Icon(painterResource(R.drawable.search_outline), contentDescription = null,
+                        tint = PippoFilterColors.secondary, modifier = Modifier.size(20.dp))
+                },
+                trailing = if (query.text.isNotEmpty()) {
+                    {
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(24.dp), role = Role.Button) {
+                                    onQueryChange(TextFieldValue())
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(painterResource(R.drawable.close), contentDescription = stringResource(R.string.pippo_library_clear_search),
+                                tint = PippoFilterColors.secondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
             )
         }
     }
@@ -128,11 +163,10 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.librarySearchResults
 ) {
     if (results.isEmpty()) {
         item(key = "no_results") {
-            Text(
+            LibraryEmptyState(
+                title = stringResource(R.string.pippo_library_no_results),
                 text = stringResource(R.string.lib_no_results, query),
-                color = SearchColors.Secondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = SearchHorizontalPadding, vertical = 24.dp),
+                icon = R.drawable.search_off,
             )
         }
         return
@@ -195,7 +229,7 @@ internal fun searchLibrary(
     playlists: List<Playlist>,
 ): List<YTItem> {
     val results = ArrayList<YTItem>()
-    songs.asSequence().filter { it.song.title.contains(query, ignoreCase = true) }.take(8).forEach {
+    songs.asSequence().filter { it.song.title.contains(query, ignoreCase = true) || it.artists.any { artist -> artist.name.contains(query, ignoreCase = true) } }.forEach {
         results += SongItem(
             id = it.id,
             title = it.title,
@@ -204,7 +238,7 @@ internal fun searchLibrary(
             explicit = it.song.explicit,
         )
     }
-    artists.asSequence().filter { it.artist.name.contains(query, ignoreCase = true) }.take(6).forEach {
+    artists.asSequence().filter { it.artist.name.contains(query, ignoreCase = true) }.forEach {
         results += ArtistItem(
             id = it.id,
             title = it.title,
@@ -213,7 +247,7 @@ internal fun searchLibrary(
             radioEndpoint = null,
         )
     }
-    albums.asSequence().filter { it.album.title.contains(query, ignoreCase = true) }.take(6).forEach {
+    albums.asSequence().filter { it.album.title.contains(query, ignoreCase = true) }.forEach {
         results += AlbumItem(
             browseId = it.id,
             playlistId = it.album.playlistId ?: "",
@@ -223,7 +257,7 @@ internal fun searchLibrary(
             explicit = it.album.explicit,
         )
     }
-    playlists.asSequence().filter { it.playlist.name.contains(query, ignoreCase = true) }.take(6).forEach {
+    playlists.asSequence().filter { it.playlist.name.contains(query, ignoreCase = true) }.forEach {
         results += PlaylistItem(
             id = it.id,
             title = it.title,
@@ -235,7 +269,7 @@ internal fun searchLibrary(
             radioEndpoint = null,
         )
     }
-    return results
+    return results.distinctBy { it.javaClass.name to it.id }
 }
 
 /**
@@ -251,7 +285,6 @@ internal fun searchShelf(
 ): List<YTItem> {
     val albumHits = albums.asSequence()
         .filter { it.albumId != null && it.title.contains(query, ignoreCase = true) }
-        .take(6)
         .map {
             AlbumItem(
                 browseId = it.albumId!!,
@@ -262,7 +295,7 @@ internal fun searchShelf(
             )
         }
     // the same order as the Library's search: songs, artists, albums, playlists
-    return searchLibrary(query, songs, artists, emptyList(), emptyList()) +
+    return (searchLibrary(query, songs, artists, emptyList(), emptyList()) +
         albumHits +
-        searchLibrary(query, emptyList(), emptyList(), emptyList(), playlists)
+        searchLibrary(query, emptyList(), emptyList(), emptyList(), playlists)).distinctBy { it.javaClass.name to it.id }
 }

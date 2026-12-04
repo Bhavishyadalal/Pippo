@@ -28,6 +28,8 @@ import com.mochyy.mochymusic.utils.dataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -58,6 +60,7 @@ class PhoneLinkHost @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PairedDeviceStore.Prefs, Context.MODE_PRIVATE)
     private val lock = Any()
+    private var pairingRecovery: Job? = null
     private val _devices = MutableStateFlow(PairedDeviceStore.read(prefs))
     val devices: StateFlow<List<PairedDevice>> = _devices.asStateFlow()
 
@@ -135,6 +138,13 @@ class PhoneLinkHost @Inject constructor(
     // keeps the server, its advert and the library watch up while any device is paired, quiet otherwise
     @Synchronized
     fun refresh() {
+        synchronized(lock) {
+            val known = _devices.value
+            val knownIds = known.map { it.id }.toSet()
+            if (PairedDeviceStore.deviceIds(prefs).orEmpty().any { it !in knownIds }) {
+                _devices.value = known + PairedDeviceStore.read(prefs).filterNot { it.id in knownIds }
+            }
+        }
         if (_devices.value.isEmpty()) {
             stop()
             return
@@ -183,20 +193,30 @@ class PhoneLinkHost @Inject constructor(
 
     fun appShown() {
         _foreground.value = true
-        scope.launch(Dispatchers.IO) {
-            if (_devices.value.isNotEmpty()) refresh()
+        pairingRecovery?.cancel()
+        if (!PairedDeviceStore.hasAny(prefs)) return
+        pairingRecovery = scope.launch(Dispatchers.IO) {
+            repeat(4) { attempt ->
+                if (attempt > 0) delay(30_000L)
+                val hadDevices = _devices.value.isNotEmpty()
+                refresh()
+                if (!hadDevices && _devices.value.isNotEmpty()) PhoneLinkService.start(context)
+                val knownIds = _devices.value.map { it.id }.toSet()
+                if (PairedDeviceStore.deviceIds(prefs).orEmpty().all { it in knownIds }) return@launch
+            }
         }
     }
 
     fun appHidden() {
         _foreground.value = false
+        pairingRecovery?.cancel()
         peers.stop()
     }
 
     // asks a device in pairing mode to take this phone, with the code its screen shows; the key made here is shared by both from now on
     suspend fun pair(peer: LinkPeer, code: String): Result<PairedDevice> = withContext(Dispatchers.IO) {
         runCatching {
-            if (_devices.value.none { it.id == peer.id } && _devices.value.size >= MaxDevices) throw PairException(PairException.Reason.Full)
+            synchronized(lock) { checkPairCapacity(peer.id) }
             val port = server.start(LinkWire.PhonePort)
             // only this phone's public half goes over; the key both sides use is worked out from the two halves and the code, never sent
             val keyPair = LinkAuth.newKeyPair()
@@ -231,17 +251,17 @@ class PhoneLinkHost @Inject constructor(
                     ?: throw PairException(PairException.Reason.Failed)
                 val fresh = PairedDevice(id = id, name = "", key = "", kind = kind, pairedAt = now, lastSeenAt = now)
                 // pairing again keeps the switches set for it before
-                val paired = (_devices.value.firstOrNull { it.id == id } ?: fresh).copy(
-                    name = reply.optString("tvName").ifBlank { peer.name },
-                    key = key,
-                    kind = kind,
-                    pairedAt = now,
-                    lastSeenAt = now,
-                    host = if (kind.isTv) null else peer.host,
-                    port = if (kind.isTv) 0 else reply.optInt("port", LinkWire.PhonePort),
-                )
-                change { list -> list.filterNot { it.id == id } + paired }
-                paired
+                storePairing(fresh) { existing ->
+                    existing.copy(
+                        name = reply.optString("tvName").ifBlank { peer.name },
+                        key = key,
+                        kind = kind,
+                        pairedAt = now,
+                        lastSeenAt = now,
+                        host = if (kind.isTv) null else peer.host,
+                        port = if (kind.isTv) 0 else reply.optInt("port", LinkWire.PhonePort),
+                    )
+                }
             }
         }.onSuccess { paired ->
             refresh()
@@ -258,8 +278,6 @@ class PhoneLinkHost @Inject constructor(
         val id = body.optString("phoneId").ifBlank { return Result.failure(PairException(PairException.Reason.Failed)) }
         // a phone on the old protocol sends the key itself instead of a public half; it has to update first
         val otherPublic = body.optString("pub").ifBlank { return Result.failure(PairException(PairException.Reason.Outdated)) }
-        val previous = _devices.value.firstOrNull { it.id == id }
-        if (previous == null && _devices.value.size >= MaxDevices) return Result.failure(PairException(PairException.Reason.Full))
         val keyPair = LinkAuth.newKeyPair()
         val key = LinkAuth.sharedKey(keyPair, otherPublic, code, listOf(id, LinkIdentity.id(context)))
             ?: return Result.failure(PairException(PairException.Reason.Failed))
@@ -267,21 +285,46 @@ class PhoneLinkHost @Inject constructor(
         // only phones and tablets pair from this side, a tv always shows the code itself
         val kind = DeviceKind.fromWire(body.optString("kind").ifBlank { null }, DeviceKind.Phone)
         val port = body.optInt("port", LinkWire.PhonePort)
-        val device = (previous ?: PairedDevice(id = id, name = "", key = "", kind = kind, pairedAt = now, lastSeenAt = now)).copy(
-            name = body.optString("phoneName").ifBlank { "Phone" },
-            key = key,
-            kind = kind,
-            pairedAt = now,
-            lastSeenAt = now,
-            host = remoteHost,
-            port = port,
-        )
-        change { list -> list.filterNot { it.id == id } + device }
+        val fresh = PairedDevice(id = id, name = "", key = "", kind = kind, pairedAt = now, lastSeenAt = now)
+        val device = try {
+            storePairing(fresh) { existing ->
+                existing.copy(
+                    name = body.optString("phoneName").ifBlank { "Phone" },
+                    key = key,
+                    kind = kind,
+                    pairedAt = now,
+                    lastSeenAt = now,
+                    host = remoteHost,
+                    port = port,
+                )
+            }
+        } catch (e: PairException) {
+            return Result.failure(e)
+        }
         refresh()
         markLive(device, remoteHost, port, now)
         PhoneLinkService.start(context)
         return Result.success(Accepted(device, LinkAuth.publicText(keyPair)))
     }
+
+    private fun checkPairCapacity(id: String) {
+        val ids = PairedDeviceStore.deviceIds(prefs) ?: throw PairException(PairException.Reason.Failed)
+        if (id !in ids && ids.size >= MaxDevices) throw PairException(PairException.Reason.Full)
+    }
+
+    private fun storePairing(fresh: PairedDevice, transform: (PairedDevice) -> PairedDevice): PairedDevice =
+        synchronized(lock) {
+            checkPairCapacity(fresh.id)
+            val before = _devices.value
+            val existing = before.firstOrNull { it.id == fresh.id }
+                ?: PairedDeviceStore.read(prefs).firstOrNull { it.id == fresh.id }
+            val device = transform(existing ?: fresh)
+            if (!change { list -> list.filterNot { it.id == device.id } + device }) {
+                throw PairException(PairException.Reason.Failed)
+            }
+            _live.update { it - device.id }
+            device
+        }
 
     // this phone's id and the key it shares with one device, for signing a call to it
     private fun credentials(key: String) = LinkCredentials(LinkIdentity.id(context), key)
@@ -298,7 +341,7 @@ class PhoneLinkHost @Inject constructor(
     // a phone hears about it straight away, a tv at its next hello
     fun unlink(id: String) {
         val live = liveDevice(id)
-        forget(id)
+        if (!forget(id)) return
         if (live != null && !live.kind.isTv) {
             scope.launch(Dispatchers.IO) {
                 runCatching { LinkWire.postJson("${LinkWire.baseUrl(live.host, live.port)}/unlink", credentials(live.key), "{}").close() }
@@ -307,21 +350,39 @@ class PhoneLinkHost @Inject constructor(
     }
 
     // drops a device on this side only, when it unlinked this phone or the person unlinked it here
-    internal fun forget(id: String) {
-        _live.update { it - id }
-        change { list -> list.filterNot { it.id == id } }
+    internal fun forget(id: String, expectedKey: String? = null): Boolean {
+        synchronized(lock) {
+            if (expectedKey != null && !ownsPairing(id, expectedKey)) return false
+            if (!change(removedId = id) { list -> list.filterNot { it.id == id } }) return false
+            _live.update { it - id }
+        }
         refresh()
         if (_devices.value.isEmpty()) PhoneLinkService.stop(context)
+        return true
     }
 
     fun update(id: String, transform: (PairedDevice) -> PairedDevice) = change { list -> list.map { if (it.id == id) transform(it) else it } }
 
+    private fun ownsPairing(id: String, key: String): Boolean =
+        _devices.value.any { it.id == id && it.key == key }
+
+    private fun updateCurrent(device: PairedDevice, transform: (PairedDevice) -> PairedDevice): Boolean =
+        synchronized(lock) {
+            ownsPairing(device.id, device.key) && update(device.id, transform)
+        }
+
     // the device is around at this address: told by its hello, or by answering ours
     internal fun markLive(device: PairedDevice, host: String, port: Int, now: Long = System.currentTimeMillis()) {
-        val wasAround = liveDevice(device.id, now) != null
         val live = LiveDevice(device.id, device.name, device.kind, host, port, device.key, now)
-        _live.update { it + (device.id to live) }
-        if (!device.kind.isTv && (device.host != host || device.port != port)) update(device.id) { it.copy(host = host, port = port) }
+        val wasAround = synchronized(lock) {
+            if (!ownsPairing(device.id, device.key)) return
+            val alreadyLive = liveDevice(device.id, now) != null
+            _live.update { it + (device.id to live) }
+            if (!device.kind.isTv && (device.host != host || device.port != port)) {
+                updateCurrent(device) { it.copy(host = host, port = port) }
+            }
+            alreadyLive
+        }
         if (wasAround) return
         _arrivals.tryEmit(live)
         if (device.kind.isTv && notifySync) PhoneLinkNotices.connected(context, device.name)
@@ -330,22 +391,23 @@ class PhoneLinkHost @Inject constructor(
     // a phone that just paired with this one hears back at once instead of on the next heartbeat
     fun checkPeersNow() = peers.poke()
 
-    private fun change(transform: (List<PairedDevice>) -> List<PairedDevice>) {
+    private fun change(removedId: String? = null, transform: (List<PairedDevice>) -> List<PairedDevice>): Boolean =
         synchronized(lock) {
             val before = _devices.value
             val after = transform(before)
-            if (after == before) return
+            if (after == before && removedId == null) return@synchronized true
+            if (!PairedDeviceStore.write(prefs, before, after, removedId)) return@synchronized false
             _devices.value = after
-            PairedDeviceStore.write(prefs, after)
+            true
         }
-    }
 
     private fun route(request: LinkRequest): LinkResponse {
         // a device still on the old protocol sends its key in a header; told to update rather than turned away as unpaired, which made it forget this phone
         if (request.header(LinkWire.OldKeyHeader) != null) return LinkResponse.status(426, "update mochy on that device")
         // the call must be signed by a paired device's key; the key itself is never in the call
-        val from = verifier.verify(request) { id -> _devices.value.firstOrNull { it.id == id }?.key }
-        val device = from?.let { id -> _devices.value.firstOrNull { it.id == id } }
+        val paired = _devices.value
+        val from = verifier.verify(request) { id -> paired.firstOrNull { it.id == id }?.key }
+        val device = from?.let { id -> paired.firstOrNull { it.id == id } }
             ?: return LinkResponse.status(401, "not paired")
         seen(device)
         return when {
@@ -368,14 +430,19 @@ class PhoneLinkHost @Inject constructor(
                 library.file(request, request.path.removePrefix("/file/"))
             }
             request.path == "/changes" && request.method == "POST" -> {
-                if (device.mirrorLibrary) {
-                    library.applyChanges(JSONObject(request.bodyText()))
-                    revision.incrementAndGet()
+                val changes = JSONObject(request.bodyText())
+                synchronized(lock) {
+                    val current = _devices.value.firstOrNull { it.id == device.id && it.key == device.key }
+                        ?: return LinkResponse.status(401, "not paired")
+                    if (current.mirrorLibrary) {
+                        library.applyChanges(changes)
+                        revision.incrementAndGet()
+                    }
                 }
                 LinkResponse.json("{}")
             }
             request.path == "/unlink" && request.method == "POST" -> {
-                forget(device.id)
+                if (!forget(device.id, device.key)) return LinkResponse.status(503, "Could not save pairing change")
                 LinkResponse.json("{}")
             }
             else -> controlled(request, device)
@@ -451,7 +518,7 @@ class PhoneLinkHost @Inject constructor(
     }
 
     private fun synced(device: PairedDevice, library: String) {
-        update(device.id) { it.copy(lastSyncAt = System.currentTimeMillis()) }
+        if (!updateCurrent(device) { it.copy(lastSyncAt = System.currentTimeMillis()) }) return
         // a refresh for plays or a retry sends the same library, and the notice used to come back after every one of them
         if (toldLibrary.put(device.id, library) == library) return
         if (notifySync) PhoneLinkNotices.synced(context, device.name)
@@ -461,7 +528,7 @@ class PhoneLinkHost @Inject constructor(
     private fun seen(device: PairedDevice) {
         val now = System.currentTimeMillis()
         if (now - device.lastSeenAt < 60_000) return
-        update(device.id) { it.copy(lastSeenAt = now) }
+        updateCurrent(device) { it.copy(lastSeenAt = now) }
     }
 
     companion object {

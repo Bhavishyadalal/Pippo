@@ -15,6 +15,7 @@ import com.mochyy.mochymusic.utils.get
 import com.mochyy.mochymusic.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -30,47 +31,41 @@ constructor(
 ) : ViewModel() {
     val explorePage = MutableStateFlow<ExplorePage?>(null)
 
+    val loadFailed = MutableStateFlow(false)
+
     private suspend fun load() {
-        YouTube
-            .explore()
-            .onSuccess { page ->
-                val artists: MutableMap<Int, String> = mutableMapOf()
-                val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
-                database.allArtistsByPlayTime().first().let { list ->
-                    var favIndex = 0
-                    for ((artistsIndex, artist) in list.withIndex()) {
-                        artists[artistsIndex] = artist.id
-                        if (artist.artist.bookmarkedAt != null) {
-                            favouriteArtists[favIndex] = artist.id
-                            favIndex++
-                        }
-                    }
-                }
-                explorePage.value =
-                    page.copy(
-                        newReleaseAlbums =
-                        page.newReleaseAlbums
-                            .sortedBy { album ->
-                                val artistIds = album.artists.orEmpty().mapNotNull { it.id }
-                                val firstArtistKey =
-                                    artistIds.firstNotNullOfOrNull { artistId ->
-                                        if (artistId in favouriteArtists.values) {
-                                            favouriteArtists.entries.firstOrNull { it.value == artistId }?.key
-                                        } else {
-                                            artists.entries.firstOrNull { it.value == artistId }?.key
-                                        }
-                                    } ?: Int.MAX_VALUE
-                                firstArtistKey
-                            }.filterExplicit(context.dataStore.get(HideExplicitKey, false)),
-                    )
-            }.onFailure {
-                reportException(it)
+        val page = YouTube.explore().getOrThrow()
+        val artists = database.allArtistsByPlayTime().first()
+        val artistRanks = artists.mapIndexed { index, artist -> artist.id to index }.toMap()
+        val favouriteRanks = artists.filter { it.artist.bookmarkedAt != null }
+            .mapIndexed { index, artist -> artist.id to index }.toMap()
+        explorePage.value = page.copy(
+            newReleaseAlbums = page.newReleaseAlbums.sortedBy { album ->
+                album.artists.orEmpty().firstNotNullOfOrNull { artist ->
+                    artist.id?.let { favouriteRanks[it] ?: artistRanks[it] }
+                } ?: Int.MAX_VALUE
+            }.filterExplicit(context.dataStore.get(HideExplicitKey, false)),
+        )
+    }
+
+    fun retry() {
+        if (loadFailed.compareAndSet(true, false)) fetch()
+    }
+
+    private fun fetch() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                load()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                loadFailed.value = true
+                reportException(error)
             }
+        }
     }
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            load()
-        }
+        fetch()
     }
 }

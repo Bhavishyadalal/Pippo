@@ -1225,35 +1225,42 @@ interface DatabaseDao {
         songIds: List<String>,
     ): List<String>
 
-    /** Takes back songs just appended to a playlist (they sit at [fromPosition] or later). */
-    @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId AND songId IN (:songIds) AND position >= :fromPosition")
-    fun removeAddedSongs(playlistId: String, songIds: List<String>, fromPosition: Int)
+    @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId AND id IN (:mappingIds)")
+    fun removePlaylistOccurrences(playlistId: String, mappingIds: List<Long>)
 
     @Query("UPDATE playlist_song_map SET position = position + :by WHERE playlistId = :playlistId")
     fun shiftPlaylistPositions(playlistId: String, by: Int)
 
     // songs added to a playlist that mirrors youtube go on top, where people look for what they just added
     @Transaction
-    fun addSongsToPlaylistTop(playlist: Playlist, songIds: List<String>) {
+    fun addSongsToPlaylistTop(playlist: Playlist, songIds: List<String>): List<Pair<String, Long>> {
         shiftPlaylistPositions(playlist.id, songIds.size)
-        songIds.forEachIndexed { index, id ->
-            insert(PlaylistSongMap(songId = id, playlistId = playlist.id, position = index))
+        return songIds.mapIndexedNotNull { index, id ->
+            val mappingId = insertPlaylistOccurrence(PlaylistSongMap(songId = id, playlistId = playlist.id, position = index))
+            (id to mappingId).takeIf { mappingId != -1L }
         }
     }
 
-    @Transaction
+    @Query("UPDATE playlist_song_map SET setVideoId = :remoteId WHERE playlistId = :playlistId AND id = :mappingId AND setVideoId IS NULL")
+    fun bindPlaylistOccurrence(playlistId: String, mappingId: Long, remoteId: String): Int
+
+    @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_song_map WHERE playlistId = :playlistId")
+    fun nextPlaylistPosition(playlistId: String): Int
+
     fun addSongToPlaylist(playlist: Playlist, songIds: List<String>) {
-        var position = playlist.songCount
-        songIds.forEach { id ->
-            insert(
-                PlaylistSongMap(
-                    songId = id,
-                    playlistId = playlist.id,
-                    position = position++
-                )
-            )
-        }
+        appendPlaylistSongs(playlist.id, songIds)
     }
+
+    @Transaction
+    fun appendPlaylistSongs(playlistId: String, songIds: List<String>): List<Long> {
+        val firstPosition = nextPlaylistPosition(playlistId)
+        return songIds.mapIndexed { index, songId ->
+            insertPlaylistOccurrence(PlaylistSongMap(songId = songId, playlistId = playlistId, position = firstPosition + index))
+        }.filter { it != -1L }
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertPlaylistOccurrence(map: PlaylistSongMap): Long
 
     fun downloadedSongs(
         sortType: SongSortType,
@@ -1759,6 +1766,10 @@ interface DatabaseDao {
     )
     fun importedSongsByNameAsc(source: String): Flow<List<Song>>
 
+    @Transaction
+    @Query("SELECT song.* FROM song WHERE (song.inLibrary IS NOT NULL OR song.liked) AND EXISTS(SELECT 1 FROM imported_song WHERE imported_song.songId = song.id AND imported_song.source IN (:sources)) ORDER BY song.title")
+    fun importedLibrarySongs(sources: List<String>): Flow<List<Song>>
+
     // one row per service and album, newest import first, for the imported tab's album cards
     @Query(
         "SELECT imported_song.source AS source, album.thumbnailUrl AS thumbnailUrl FROM imported_song " +
@@ -2038,6 +2049,9 @@ interface DatabaseDao {
     @Upsert
     fun upsert(lyrics: LyricsEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertLyricsIfAbsent(lyrics: LyricsEntity)
+
     @Upsert
     fun upsert(format: FormatEntity)
 
@@ -2082,7 +2096,7 @@ interface DatabaseDao {
     fun playlistSongMaps(songId: String): List<PlaylistSongMap>
 
     @Transaction
-    @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId AND position >= :from ORDER BY position")
+    @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId AND position >= :from ORDER BY position, id")
     fun playlistSongMaps(
         playlistId: String,
         from: Int,

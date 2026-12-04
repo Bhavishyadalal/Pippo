@@ -28,11 +28,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,6 +53,17 @@ class SourceModules @Inject constructor(
         val module: SourceModule, val track: TrackQuery, val picks: Map<String, String>, val servers: List<String>,
     )
     private val sharedLookups = SharedLookups<ModuleLookup, ResolveResult>(resolveScope)
+    // Count actual executing calls, not their callers' waiting deadlines. A provider
+    // that ignores cancellation retains its permit until it really exits.
+    private val resolvePermits = Semaphore(8)
+
+    private suspend fun resolveBounded(module: SourceModule, track: TrackQuery, picks: Map<String, String>): ResolveResult =
+        withTimeoutOrNull(ModuleTimeoutMs) {
+            resolvePermits.withPermit {
+                currentCoroutineContext().ensureActive()
+                module.resolve(track, picks)
+            }
+        } ?: ResolveResult.Unavailable("Provider lookup timed out")
 
     private val _order = MutableStateFlow(readOrder())
 
@@ -68,13 +83,16 @@ class SourceModules @Inject constructor(
         return withBundledSources(saved)
     }
 
+    @Synchronized
     fun setOrder(ids: List<String>) {
         val full = (ids + _order.value).distinct()
+        if (full == _order.value) return
         prefs.edit { putString("provider_order", full.joinToString(",")) }
         _order.value = full
     }
 
     /** a new order for the providers a page shows; the ones it hides (modules switched off) keep their places */
+    @Synchronized
     fun setVisibleOrder(visible: List<String>) = setOrder(reorderVisible(_order.value, visible))
 
     // downloads walk their own order, started as a copy of the playback one, since a kept file may want another source than what plays
@@ -90,17 +108,33 @@ class SourceModules @Inject constructor(
         return copy
     }
 
+    @Synchronized
     fun setDownloadOrder(ids: List<String>) {
         val full = (ids + _downloadOrder.value).distinct()
+        if (full == _downloadOrder.value) return
         prefs.edit { putString("download_order", full.joinToString(",")) }
         _downloadOrder.value = full
     }
 
-    fun setVisibleDownloadOrder(visible: List<String>) = setDownloadOrder(reorderVisible(_downloadOrder.value, visible))
+    @Synchronized
+    internal fun commitVisibleDownloadOrder(visible: List<String>, deadlineElapsedMs: Long): Boolean {
+        // Check after acquiring this monitor: a queued request must not start a
+        // disk write after its UI intent has expired. An already-running commit
+        // cannot be interrupted safely; publish its real result.
+        if (android.os.SystemClock.elapsedRealtime() >= deadlineElapsedMs) return false
+        val next = reorderVisible(_downloadOrder.value, visible)
+        if (next == _downloadOrder.value) return true
+        if (!prefs.edit().putString("download_order", next.joinToString(",")).commit()) {
+            prefs.edit { putString("download_order", _downloadOrder.value.joinToString(",")) }
+            return false
+        }
+        _downloadOrder.value = next
+        return true
+    }
 
     private fun reorderVisible(current: List<String>, visible: List<String>): List<String> {
-        val shown = visible.toSet()
-        val reordered = ArrayDeque(visible)
+        val shown = visible.filter { it in current }.toSet()
+        val reordered = ArrayDeque(shown)
         return current.map { if (it in shown && reordered.isNotEmpty()) reordered.removeFirst() else it } + reordered
     }
 
@@ -146,6 +180,7 @@ class SourceModules @Inject constructor(
     internal suspend fun route(
         track: TrackQuery?,
         order: List<PlaybackProvider>,
+        fastFallback: Boolean = true,
         onUndecodable: (id: String, stream: SourceStream) -> Unit = { _, _ -> },
     ): Route {
         val sources = order.takeWhile { it.id != YouTubeId }
@@ -154,25 +189,99 @@ class SourceModules @Inject constructor(
             return if (youtube) Route.YouTube else Route.Exhausted(temporaryFailure = false)
         }
         val deadline = SystemClock.elapsedRealtime() + ModuleTimeoutMs
-        val lookups = sources.map { provider ->
+        val answers = Channel<Pair<Int, Pair<ResolveResult, String?>?>>(sources.size)
+        val requested = sources.map { provider ->
+            val module = checkNotNull(provider.module)
+            val picks = checkNotNull(provider.config).picks
+            when {
+                module.info.id == MonochromeModule.Id -> LosslessRank
+                module is WebModule && module.wantsPlayableAtmos(picks) -> null
+                else -> qualityRank(streamQuality(module, picks))
+            }
+        }
+        val lookups = sources.mapIndexed { index, provider ->
             val module = checkNotNull(provider.module)
             val config = checkNotNull(provider.config)
-            resolveScope.async { resolve(module, track) { config.picks } }
+            resolveScope.launch {
+                answers.trySend(index to resolve(module, track) { config.picks })
+            }
         }
+        fun stillConfigured(index: Int): Boolean {
+            val provider = sources[index]
+            val current = module(provider.id) ?: return false
+            return isUsable(provider.id) && current === provider.module &&
+                playbackConfig(current) == provider.config
+        }
+
+        val pending = sources.indices.toMutableSet()
+        val ready = mutableMapOf<Int, Route.Module>()
+        var firstReadyAt: Long? = null
         var temporaryFailure = false
         var undecodable: Pair<String, SourceStream>? = null
         try {
-            for ((index, lookup) in lookups.withIndex()) {
-                val response = if (lookup.isCompleted) lookup.await() else {
-                    val remaining = deadline - SystemClock.elapsedRealtime()
-                    withTimeoutOrNull(remaining) { lookup.await() }
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val now = SystemClock.elapsedRealtime()
+                // Provider configuration may change while its detached request is running.
+                // Never publish a ready result from a disabled/replaced/reconfigured source.
+                ready.entries.removeAll { (index, _) ->
+                    (!stillConfigured(index)).also { if (it) temporaryFailure = true }
                 }
+                if (ready.isEmpty()) firstReadyAt = null
+                val first = ready.entries.minByOrNull { it.key }
+                var waitUntil = deadline
+                val best = if (first == null) null else {
+                    val target = requested[first.key]
+                    val delivered = streamRank(first.value.stream)
+                    val downgraded = target != null && delivered != null && delivered < target &&
+                        (delivered != UnspecifiedLossyRank || target >= LosslessRank)
+                    val preferred = if (downgraded && target != null && delivered != null) {
+                        // Only step past a ready provider for an actual improvement. A lower
+                        // provider can meet its own pick and still sound worse than this fallback.
+                        ready.entries
+                            .minWithOrNull(
+                                compareByDescending<Map.Entry<Int, Route.Module>> { candidate ->
+                                    val rank = streamRank(candidate.value.stream) ?: delivered
+                                    if (delivered == UnspecifiedLossyRank && rank < LosslessRank) delivered
+                                    else minOf(rank, target)
+                                }.thenBy { it.key },
+                            ) ?: first
+                    } else first
+
+                    val bestRank = streamRank(preferred.value.stream)
+                    val canImprove = downgraded && bestRank != null && target != null && bestRank < target
+                    val earlierPending = pending.filter { it < preferred.key }
+                    if (earlierPending.isEmpty() && (!canImprove || pending.isEmpty())) return preferred.value
+                    if (fastFallback) {
+                        val needsQualityTime = canImprove || earlierPending.any { index ->
+                            requested[index]?.let { bestRank == null || bestRank < it } == true
+                        }
+                        val grace = if (needsQualityTime) QualityProviderGraceMs else ReadyProviderGraceMs
+                        waitUntil = minOf(deadline, (firstReadyAt ?: now) + grace)
+                    }
+                    preferred
+                }
+
+                val left = waitUntil - now
+                val answer = answers.tryReceive().getOrNull()
+                    ?: if (left > 0 && pending.isNotEmpty()) withTimeoutOrNull(left) { answers.receive() } else null
+                if (answer == null) {
+                    if (best != null && stillConfigured(best.key)) return best.value
+                    temporaryFailure = temporaryFailure || best != null || pending.isNotEmpty()
+                    break
+                }
+                val (index, response) = answer
+                pending.remove(index)
                 if (response == null) {
                     temporaryFailure = true
                     continue
                 }
                 val (result, quality) = response
                 val provider = sources[index]
+                if (!stillConfigured(index)) {
+                    temporaryFailure = true
+                    continue
+                }
                 when (result) {
                     is ResolveResult.Found -> {
                         val stream = result.stream
@@ -181,18 +290,49 @@ class SourceModules @Inject constructor(
                             if (undecodable == null) undecodable = provider.id to stream
                             continue
                         }
-                        return Route.Module(checkNotNull(provider.module), stream, quality)
+                        ready[index] = Route.Module(checkNotNull(provider.module), stream, quality)
+                        if (firstReadyAt == null) firstReadyAt = SystemClock.elapsedRealtime()
                     }
                     is ResolveResult.Unavailable -> temporaryFailure = true
                     is ResolveResult.NotFound -> Unit
                 }
             }
-            currentCoroutineContext().ensureActive()
             undecodable?.let { (id, stream) -> onUndecodable(id, stream) }
             return if (youtube) Route.YouTube else Route.Exhausted(temporaryFailure)
         } finally {
             lookups.forEach { it.cancel() }
+            answers.cancel()
         }
+    }
+
+    private fun qualityRank(option: String?): Int? {
+        val tier = option?.trim()?.lowercase() ?: return null
+        return when (tier) {
+            "hires", "hi-res", "hi_res", "hi-res lossless", "hi_res_lossless", "max" -> HiResRank
+            "lossless", "flac", "alac" -> LosslessRank
+            "high" -> HighRank
+            "medium" -> MediumRank
+            "low" -> LowRank
+            else -> BitrateTier.matchEntire(tier)?.groupValues?.get(1)?.toIntOrNull()?.let { kbps ->
+                when {
+                    kbps >= 192 -> HighRank
+                    kbps >= 112 -> MediumRank
+                    else -> LowRank
+                }
+            }
+        }
+    }
+
+    private fun streamRank(stream: SourceStream): Int? {
+        val codec = stream.codec?.trim()?.uppercase().orEmpty()
+        val knownLossy = codec in LossyCodecs
+        val labelRank = qualityRank(stream.qualityLabel)
+        if (!knownLossy) {
+            if (labelRank == HiResRank ||
+                (stream.isLosslessDownload && (stream.sampleRateHz ?: 0) > 48_000)) return HiResRank
+            if (stream.isLosslessDownload || labelRank == LosslessRank) return LosslessRank
+        }
+        return labelRank?.takeIf { it < LosslessRank } ?: UnspecifiedLossyRank.takeIf { knownLossy }
     }
 
     private suspend fun resolve(
@@ -206,10 +346,9 @@ class SourceModules @Inject constructor(
             val snapshot = picks.toMap()
             val servers = (module as? ServerListModule)?.servers?.map { it.url }.orEmpty()
             sharedLookups.get(ModuleLookup(module, track, snapshot, servers)) {
-                withTimeoutOrNull(ModuleTimeoutMs) { module.resolve(track, snapshot) }
-                    ?: ResolveResult.Unavailable("Provider lookup timed out")
+                resolveBounded(module, track, snapshot)
             }
-        } else module.resolve(track, picks)
+        } else resolveBounded(module, track, picks)
         result to streamQuality(module, picks)
     }.onFailure {
         if (it is CancellationException) {
@@ -355,7 +494,10 @@ class SourceModules @Inject constructor(
         ?: module.choices.firstOrNull { it.id.contains(QualityChoice, ignoreCase = true) }
 
     fun streamQuality(module: SourceModule, picks: Map<String, String>): String? =
-        qualityChoice(module)?.let { picks[it.id] ?: it.options.firstOrNull()?.id }
+        qualityChoice(module)?.let { choice ->
+            val saved = picks[choice.id]
+            (choice.options.firstOrNull { it.id == saved } ?: choice.options.firstOrNull())?.id
+        }
 
     internal sealed interface PlaybackLookup {
         data class Found(val stream: SourceStream, val quality: String?) : PlaybackLookup
@@ -385,10 +527,11 @@ class SourceModules @Inject constructor(
 
     fun playbackPicks(id: String, module: SourceModule, requestedOption: Pair<String, String>? = null): Map<String, String> {
         val saved = picks(id)
-        val picks = if (requestedOption == null) saved else saved + requestedOption
-        if (!DataSaver.isActive(context)) return picks
-        val choice = qualityChoice(module) ?: return picks
+        val requested = if (requestedOption == null) saved else saved + requestedOption
+        val choice = qualityChoice(module) ?: return requested
         val quality = choice.options
+        val picks = if (quality.any { it.id == requested[choice.id] }) requested else requested - choice.id
+        if (!DataSaver.isActive(context)) return picks
         val cap = quality.indexOfFirst { it.id == SaverOption }.takeIf { it >= 0 } ?: 1
         val picked = quality.indexOfFirst { it.id == picks[choice.id] }.takeIf { it >= 0 } ?: 0
         if (picked >= cap || cap >= quality.size) return picks
@@ -404,8 +547,10 @@ class SourceModules @Inject constructor(
 
     private fun refreshOrders() {
         val installed = registry.all().filter { ModuleFeature.AudioSource in it.adds }.map { it.info.id }
-        slotIn(installed, _order.value, ::setOrder)
-        slotIn(installed, _downloadOrder.value, ::setDownloadOrder)
+        synchronized(this) {
+            slotIn(installed, _order.value, ::setOrder)
+            slotIn(installed, _downloadOrder.value, ::setDownloadOrder)
+        }
     }
 
     // a module installed since goes into an order just ahead of youtube
@@ -427,6 +572,16 @@ class SourceModules @Inject constructor(
         private const val Tag = "SourceModules"
         // how long a module may take to find a song before the next provider in the order plays it
         private const val ModuleTimeoutMs = 12_000L
+        private const val ReadyProviderGraceMs = 500L
+        private const val QualityProviderGraceMs = 3_000L
+        private const val UnspecifiedLossyRank = 0
+        private const val LowRank = 1
+        private const val MediumRank = 2
+        private const val HighRank = 3
+        private const val LosslessRank = 4
+        private const val HiResRank = 5
+        private val BitrateTier = Regex("""(?:(?:he[- ]?aac|aac|he|mp3|opus)\s*)?(\d{2,3})(?:\s*kbps)?""")
+        private val LossyCodecs = setOf("AAC", "HE-AAC", "OPUS", "MP3", "VORBIS", "E-AC-3", "AC-3", "E-AC-3 JOC", "DOLBY ATMOS")
         // the choice every module names its stream quality with, and the option data saver steps down to
         const val QualityChoice = "quality"
         private const val SaverOption = "high"

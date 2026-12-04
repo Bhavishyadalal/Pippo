@@ -39,7 +39,8 @@ object SyncUndo {
     fun canUndo(context: Context): Boolean = synchronized(lock) { file(context).exists() }
 
     /** replaces the saved state with what the phone holds right now, before a sync touches it */
-    suspend fun begin(context: Context, database: MusicDatabase) {
+    suspend fun begin(context: Context, database: MusicDatabase, owns: () -> Boolean = { true }) {
+        check(owns()) { "Sync owner changed" }
         val journal = Journal(
             likedSongs = database.likedSongsByNameAsc().first().associate { it.id to it.song.likedDate?.toString() },
             librarySongs = database.songsByNameAsc().first()
@@ -53,7 +54,10 @@ object SyncUndo {
                         .map { Entry(it.map.songId, it.map.setVideoId) }
                 },
         )
-        synchronized(lock) { write(context, journal) }
+        synchronized(lock) {
+            check(owns()) { "Sync owner changed" }
+            write(context, journal)
+        }
     }
 
     /** likes the sync sent up to YouTube, so an undo can take them off again */
@@ -66,22 +70,30 @@ object SyncUndo {
     }
 
     // puts likes, library and playlist songs back, then holds YouTube pulls; withYouTube also unlikes what the sync pushed
-    suspend fun undo(context: Context, database: MusicDatabase, withYouTube: Boolean): Int {
+    suspend fun undo(context: Context, database: MusicDatabase, withYouTube: Boolean, owns: () -> Boolean = { true }): Int {
+        check(owns()) { "Sync owner changed" }
         val journal = synchronized(lock) { read(context) } ?: return 0
-        restoreLocal(database, journal)
+        restoreLocal(database, journal, owns)
         var failed = 0
         if (withYouTube) {
             journal.pushedLikes.forEach { id ->
-                if (YouTube.likeVideo(id, false).isFailure) failed++
+                check(owns()) { "Sync owner changed" }
+                val result = YouTube.likeVideo(id, false)
+                result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (result.isFailure) failed++
                 delay(LIKE_DELAY_MS)
             }
         }
-        synchronized(lock) { file(context).delete() }
-        context.dataStore.edit { it[YtSyncHoldKey] = true }
+        check(owns()) { "Sync owner changed" }
+        context.dataStore.edit { if (owns()) it[YtSyncHoldKey] = true }
+        synchronized(lock) {
+            check(owns()) { "Sync owner changed" }
+            file(context).delete()
+        }
         return failed
     }
 
-    private suspend fun restoreLocal(database: MusicDatabase, journal: Journal) {
+    private suspend fun restoreLocal(database: MusicDatabase, journal: Journal, owns: () -> Boolean) {
         val likeWrites = mutableListOf<SongEntity>()
         database.likedSongsByNameAsc().first().map { it.song }
             .filter { it.id !in journal.likedSongs }
@@ -112,9 +124,11 @@ object SyncUndo {
         }
 
         database.withTransaction {
+            check(owns()) { "Sync owner changed" }
             likeWrites.forEach { update(it) }
             libraryWrites.forEach { (id, date) -> inLibrary(id, date) }
             playlistRewrites.forEach { (playlistId, entries) ->
+                check(owns()) { "Sync owner changed" }
                 clearPlaylist(playlistId)
                 entries.forEachIndexed { index, entry ->
                     insert(PlaylistSongMap(playlistId = playlistId, songId = entry.songId, position = index, setVideoId = entry.setVideoId))

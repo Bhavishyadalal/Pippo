@@ -67,14 +67,25 @@ class TvPairing @Inject constructor(
         val userName = body.optString("userName").ifBlank { phone.name }
         val profile = when (val goingTo = target) {
             is PairTarget.Profile -> {
-                TvProfiles.update(context, goingTo.id) { it.copy(phone = phone) }
+                if (!TvProfiles.update(context, goingTo.id) { it.copy(phone = phone) }) {
+                    return LinkResponse.status(503, "Could not save pairing")
+                }
                 TvProfiles.byId(goingTo.id)
             }
             // the same phone paired again lands in the profile it already had instead of a second copy of it
             // and takes the name the phone has now, which may have changed since
-            PairTarget.NewProfile -> TvProfiles.byPhone(phone.id)?.also { existing ->
-                TvProfiles.update(context, existing.id) { it.copy(phone = phone, name = userName) }
-            } ?: TvProfiles.create(context, userName, avatarPath = null, phone = phone)
+            PairTarget.NewProfile -> {
+                val existing = TvProfiles.byPhone(context, phone.id)
+                if (existing == null) {
+                    TvProfiles.create(context, userName, avatarPath = null, phone = phone)
+                        ?: return LinkResponse.status(503, "Could not save pairing")
+                } else {
+                    if (!TvProfiles.update(context, existing.id) { it.copy(phone = phone, name = userName) }) {
+                        return LinkResponse.status(503, "Could not save pairing")
+                    }
+                    TvProfiles.byId(existing.id)
+                }
+            }
         } ?: return LinkResponse.status(409, "profile gone")
         if (body.optBoolean("hasAvatar")) sync.fetchAvatarAfterPairing(profile.id, body.optString("avatar").ifBlank { null })
         _paired.tryEmit(TvProfiles.byId(profile.id) ?: profile)

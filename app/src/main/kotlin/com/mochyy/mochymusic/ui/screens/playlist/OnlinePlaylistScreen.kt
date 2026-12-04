@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -120,14 +121,19 @@ fun OnlinePlaylistScreen(
 
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val queueCollectionId by playerConnection.service.queueCollectionId.collectAsState()
 
     val playlist by viewModel.playlist.collectAsState()
-    val songs by viewModel.playlistSongs.collectAsState()
+    val occurrences by viewModel.visibleOccurrences.collectAsState()
+    val songs = remember(occurrences) { occurrences.map { it.song } }
     val dbPlaylist by viewModel.dbPlaylist.collectAsState()
     val relatedItems by viewModel.relatedItems.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val isLoadingMore by viewModel.isLoadingMore.collectAsState()
+    val continuation by viewModel.nextPage.collectAsState()
+    val pageError by viewModel.pageError.collectAsState()
+    val loadError by viewModel.error.collectAsState()
+
 
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -140,31 +146,20 @@ fun OnlinePlaylistScreen(
     var downloadState by remember { mutableIntStateOf(Download.STATE_STOPPED) }
 
     LaunchedEffect(songs) {
-        if (songs.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it.id]?.state == Download.STATE_COMPLETED }) {
-                    Download.STATE_COMPLETED
-                } else if (songs.all {
-                        downloads[it.id]?.state == Download.STATE_QUEUED ||
-                                downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it.id]?.state == Download.STATE_COMPLETED
-                    }
-                ) {
-                    Download.STATE_DOWNLOADING
-                } else {
-                    Download.STATE_STOPPED
-                }
+        if (songs.isEmpty()) {
+            downloadState = Download.STATE_STOPPED
+            return@LaunchedEffect
         }
+        downloadUtil.aggregateDownloadState(songs.map { it.id }).collect { downloadState = it }
     }
 
-    val filteredSongs = remember(songs, query) {
-        if (query.text.isEmpty()) songs.mapIndexed { i, s -> i to s }
-        else songs.mapIndexed { i, s -> i to s }.filter {
-            it.second.title.contains(query.text, true) ||
-                    it.second.artists.fastAny { a -> a.name.contains(query.text, true) }
+    val filteredSongs = remember(occurrences, query.text) {
+        if (query.text.isEmpty()) occurrences
+        else occurrences.filter { (_, song) ->
+            song.title.contains(query.text, true) || song.artists.fastAny { it.name.contains(query.text, true) }
         }
     }
+    val trackCounts = remember(songs) { songs.groupingBy { it.id }.eachCount() }
 
     var inSelectMode by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(
@@ -186,11 +181,8 @@ fun OnlinePlaylistScreen(
     }
 
     LaunchedEffect(filteredSongs) {
-        selection.fastForEachReversed { songId ->
-            if (filteredSongs.find { it.second.id == songId } == null) {
-                selection.remove(songId)
-            }
-        }
+        val visibleKeys = filteredSongs.mapTo(HashSet()) { it.key }
+        selection.retainAll(visibleKeys)
     }
 
     if (isSearching) {
@@ -218,16 +210,18 @@ fun OnlinePlaylistScreen(
             .union(WindowInsets.ime).asPaddingValues(),
         onMoreClick = playlist?.let { currentPlaylist ->
             {
-                menuState.show {
-                    YouTubePlaylistMenu(
-                        playlist = currentPlaylist,
-                        songs = songs,
-                        coroutineScope = coroutineScope,
-                        onDismiss = menuState::dismiss,
-                        onImportedPlaylist = { playlistId ->
-                            navController.navigate("local_playlist/$playlistId")
-                        },
-                    )
+                viewModel.withAllSongs { allSongs ->
+                    menuState.show {
+                        YouTubePlaylistMenu(
+                            playlist = currentPlaylist,
+                            songs = allSongs,
+                            coroutineScope = coroutineScope,
+                            onDismiss = menuState::dismiss,
+                            onImportedPlaylist = { playlistId ->
+                                navController.navigate("local_playlist/$playlistId")
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -252,12 +246,12 @@ fun OnlinePlaylistScreen(
                 onToggleAll = {
                     val selectAll = selection.size != filteredSongs.size
                     selection.clear()
-                    if (selectAll) selection.addAll(filteredSongs.map { it.second.id })
+                    if (selectAll) selection.addAll(filteredSongs.map { it.key })
                 },
                 onMore = {
                     menuState.show {
                         YouTubeSelectionSongMenu(
-                            songSelection = filteredSongs.filter { it.second.id in selection }.map { it.second },
+                            songSelection = filteredSongs.filter { it.key in selection }.map { it.song },
                             onDismiss = menuState::dismiss,
                             clearAction = onExitSelectionMode
                         )
@@ -274,7 +268,7 @@ fun OnlinePlaylistScreen(
         },
     ) {
         val currentPlaylist = playlist
-        if (currentPlaylist == null || songs.isEmpty()) {
+        if (currentPlaylist == null) {
             if (isLoading) {
                 item(key = "loading_header") {
                     Spacer(Modifier.height(com.mochyy.mochymusic.ui.component.detail.playlistCoverHeight() * 0.975f))
@@ -283,13 +277,18 @@ fun OnlinePlaylistScreen(
                     PlaylistTrackBones()
                 }
             }
+            if (loadError != null && !isLoading) {
+                item("playlist_error") {
+                    TextButton(onClick = viewModel::retry) { Text(stringResource(R.string.retry)) }
+                }
+            }
             return@PlaylistDetailScaffold
         }
 
         if (!isSearching) {
             item(key = "playlist_header") {
                 // read here, not at the top of the screen: a new queue then only redraws the header
-                val isThisQueue = queueTitle == currentPlaylist.title
+                val isThisQueue = queueCollectionId == "online_playlist:${currentPlaylist.id}"
                 val isEditableRemote = currentPlaylist.id == "LM" || currentPlaylist.isEditable
                 PlaylistHeader(
                     onSearchClick = { isSearching = true },
@@ -303,29 +302,37 @@ fun OnlinePlaylistScreen(
                         if (isThisQueue) {
                             playerConnection.togglePlayPause()
                         } else {
-                            playerConnection.playQueue(
+                            val page = viewModel.playbackPage()
+                            if (page.songs.isNotEmpty() || page.continuation != null) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
-                                    initialSongs = songs,
-                                    initialContinuation = viewModel.continuation
+                                    initialSongs = page.songs,
+                                    initialContinuation = page.continuation,
+                                    initialConsumedContinuations = page.consumed,
+                                    hideVideos = page.hideVideos,
                                 )
                             )
                         }
                     },
                     onShuffleClick = {
-                        playerConnection.playQueue(
+                        val page = viewModel.playbackPage()
+                        if (page.songs.isNotEmpty() || page.continuation != null) playerConnection.playQueue(
                             YouTubePlaylistQueue(
                                 playlistId = currentPlaylist.id,
                                 playlistTitle = currentPlaylist.title,
-                                initialSongs = songs.shuffled(),
-                                initialContinuation = viewModel.continuation
+                                initialSongs = page.songs.shuffled(),
+                                initialContinuation = page.continuation,
+                                initialConsumedContinuations = page.consumed,
+                                    hideVideos = page.hideVideos,
                             )
                         )
                     },
                     isSaved = if (isEditableRemote) null else dbPlaylist?.playlist?.bookmarkedAt != null,
                     onSaveClick = {
-                        database.toggleSavedPlaylist(currentPlaylist, dbPlaylist, songs, coroutineScope)
+                        viewModel.withAllSongs { allSongs ->
+                            database.toggleSavedPlaylist(currentPlaylist, dbPlaylist, allSongs, coroutineScope)
+                        }
                     },
                 )
             }
@@ -333,11 +340,11 @@ fun OnlinePlaylistScreen(
 
         itemsIndexed(
             items = filteredSongs,
-            key = { _, (index, song) -> "${index}_${song.id}" },
+            key = { _, row -> row.key },
             contentType = { _, _ -> "track" },
-        ) { position, (_, songItem) ->
+        ) { position, (rowKey, songItem) ->
             val onCheckedChange: (Boolean) -> Unit = {
-                if (it) selection.add(songItem.id) else selection.remove(songItem.id)
+                if (it && rowKey !in selection) selection.add(rowKey) else if (!it) selection.remove(rowKey)
             }
 
             SongSwipeBox(
@@ -346,7 +353,10 @@ fun OnlinePlaylistScreen(
                 library = { librarySwipeAction(songItem) },
                 queue = { queueSwipeAction { songItem.toMediaItem() } },
             ) {
-                val active = mediaMetadata?.id == songItem.id
+                val playing = mediaMetadata
+                val active = playing?.id == songItem.id &&
+                    if (!songItem.setVideoId.isNullOrBlank()) songItem.setVideoId == playing?.setVideoId
+                    else trackCounts[songItem.id] == 1
                 PlaylistTrackRow(
                     thumbnailUrl = songItem.thumbnail,
                     songId = songItem.id,
@@ -355,23 +365,28 @@ fun OnlinePlaylistScreen(
                     isActive = active,
                     isPlaying = active && isPlaying,
                     modifier = Modifier.revealOnAppear(
-                        key = "track_${songItem.id}",
+                        key = "track_$rowKey",
                         seenState = revealSeen,
                         delayMillis = minOf(position, 8) * 28,
                     ),
                     onClick = {
                         if (inSelectMode) {
-                            onCheckedChange(songItem.id !in selection)
-                        } else if (songItem.id == mediaMetadata?.id) {
+                            onCheckedChange(rowKey !in selection)
+                        } else if (active) {
                             playerConnection.togglePlayPause()
                         } else {
-                            playerConnection.playQueue(
+                            val page = viewModel.playbackPage()
+                            val queueRows = if (query.text.isEmpty()) page.occurrences else filteredSongs
+                            val start = queueRows.indexOfFirst { it.key == rowKey }
+                            if (start >= 0) playerConnection.playQueue(
                                 YouTubePlaylistQueue(
                                     playlistId = currentPlaylist.id,
                                     playlistTitle = currentPlaylist.title,
-                                    initialSongs = filteredSongs.map { it.second },
-                                    initialContinuation = viewModel.continuation,
-                                    startIndex = position
+                                    initialSongs = queueRows.map { it.song },
+                                    initialContinuation = page.continuation.takeIf { query.text.isEmpty() },
+                                    startIndex = start,
+                                    initialConsumedContinuations = page.consumed,
+                                    hideVideos = page.hideVideos,
                                 )
                             )
                         }
@@ -388,9 +403,9 @@ fun OnlinePlaylistScreen(
                             YouTubeSongMenu(songItem, navController, menuState::dismiss)
                         }
                     },
-                    selected = inSelectMode && songItem.id in selection,
+                    selected = inSelectMode && rowKey in selection,
                     trailing = if (inSelectMode) {
-                        { PlaylistSelectTick(checked = songItem.id in selection) }
+                        { PlaylistSelectTick(checked = rowKey in selection) }
                     } else null,
                 )
             }
@@ -403,7 +418,16 @@ fun OnlinePlaylistScreen(
         }
 
         if (!isSearching) {
-            if (!isLoadingMore && viewModel.continuation == null) {
+            if (!isLoadingMore && (continuation != null || pageError)) {
+                item(key = "load_more_tracks") {
+                    TextButton(onClick = {
+                        if (continuation == null) viewModel.retry() else viewModel.loadMoreSongs()
+                    }) {
+                        Text(stringResource(if (pageError) R.string.retry else R.string.pippo_playlist_load_more))
+                    }
+                }
+            }
+            if (!isLoadingMore && continuation == null && !pageError) {
                 item(key = "end_of_line") {
                     PlaylistEndOfLine(songCount = songs.size, totalSeconds = totalSeconds)
                 }

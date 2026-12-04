@@ -52,11 +52,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
@@ -67,6 +71,11 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resumeWithException
+
+internal interface WebModuleHost : ModuleHost {
+    suspend fun request(request: HttpRequest): HttpResponse
+}
 
 /** where a module came from, for its page and for whether it can be removed */
 sealed interface ModuleOrigin {
@@ -619,7 +628,7 @@ class ModuleRegistry @Inject constructor(
         }
     }
 
-    private fun hostFor(module: MochyModule) = object : ModuleHost {
+    private fun hostFor(module: MochyModule): ModuleHost = object : WebModuleHost {
         private val store = context.getSharedPreferences("module_${module.info.id}", Context.MODE_PRIVATE)
 
         override val storage = object : ModuleStorage {
@@ -627,16 +636,56 @@ class ModuleRegistry @Inject constructor(
             override fun set(key: String, value: String?) = store.edit { if (value == null) remove(key) else putString(key, value) }
         }
 
-        override fun http(request: HttpRequest): HttpResponse {
+        private fun newCall(request: HttpRequest): Call {
             val builder = Request.Builder().url(request.url)
             request.headers.forEach { (k, v) -> builder.header(k, v) }
             val body = request.body?.toRequestBody(request.contentType?.toMediaTypeOrNull())
             // okhttp refuses a body on a get or a head, even an empty one
             val bodiless = request.method == "GET" || request.method == "HEAD"
             builder.method(request.method, if (bodiless) null else body ?: ByteArray(0).toRequestBody())
-            client.newCall(builder.build()).execute().use { response ->
-                return HttpResponse(response.code, response.body.bytes(), response.headers.associate { (name, value) -> name.lowercase() to value })
+            return client.newCall(builder.build())
+        }
+
+        override fun http(request: HttpRequest): HttpResponse =
+            newCall(request).execute().use { it.toModuleResponse() }
+
+        override suspend fun request(request: HttpRequest): HttpResponse =
+            suspendCancellableCoroutine { continuation ->
+                val call = newCall(request)
+                call.timeout().timeout(15, TimeUnit.SECONDS)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = runCatching {
+                            response.use {
+                                if (!continuation.isActive) return
+                                it.toBoundedWebResponse()
+                            }
+                        }
+                        continuation.resumeWith(result)
+                    }
+                })
             }
+
+        private fun Response.toModuleResponse() =
+            HttpResponse(code, body.bytes(), headers.associate { (name, value) -> name.lowercase() to value })
+
+        private fun Response.toBoundedWebResponse(): HttpResponse {
+            val maxBytes = 4 * 1024 * 1024L
+            if (body.contentLength() > maxBytes) throw IOException("Module response exceeds size limit")
+            val source = body.source()
+            val buffer = okio.Buffer()
+            while (true) {
+                val left = maxBytes + 1 - buffer.size
+                val read = source.read(buffer, minOf(left, 8192L))
+                if (read == -1L) break
+                if (buffer.size > maxBytes) throw IOException("Module response exceeds size limit")
+            }
+            return HttpResponse(code, buffer.readByteArray(), headers.associate { (name, value) -> name.lowercase() to value })
         }
 
         override fun log(message: String) {

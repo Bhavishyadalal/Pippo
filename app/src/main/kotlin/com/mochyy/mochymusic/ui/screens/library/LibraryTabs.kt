@@ -5,14 +5,18 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
-import com.mochyy.mochymusic.ui.theme.PippoColors
-import com.mochyy.mochymusic.ui.theme.PippoSize
-import com.mochyy.mochymusic.ui.theme.PippoMotion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.text.style.TextAlign
+import com.mochyy.mochymusic.ui.theme.PippoFilterColors
+import com.mochyy.mochymusic.ui.component.RoundedHighlight
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import com.mochyy.mochymusic.ui.theme.PippoSize
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,12 +27,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,12 +63,8 @@ enum class LibraryTab(val labelRes: Int, val shelf: LibraryShelfKind? = null) {
     Imported(R.string.library_tab_imported),
 }
 
-private val ChipTrack = PippoColors.Surface
-private val Chip = PippoColors.SurfaceRaised
-private val ChipSelected = PippoColors.Accent
-
 private val ChipTrackPadding = 3.dp
-private val ChipGap = 4.dp
+private val ChipGap = 2.dp
 private val ChipRowGap = 6.dp
 
 /** The tabs as small pills in a dark track, the picked one a step lighter. */
@@ -76,14 +76,18 @@ fun LibraryTabChips(
 ) {
     // with a big font or display size the pills that don't fit wrap to a row below, each row with its own track so no empty dark patch is left beside it
     Layout(
-        modifier = modifier,
+        modifier = modifier.selectableGroup(),
         content = {
-            LibraryTab.entries.forEach { _ -> Box(Modifier.background(ChipTrack, RoundedCornerShape(percent = 50))) }
+            LibraryTab.entries.forEach { _ ->
+                val shape = RoundedCornerShape(percent = 50)
+                Box(Modifier.background(PippoFilterColors.track, shape).border(1.dp, PippoFilterColors.border, shape))
+            }
             LibraryTab.entries.forEach { tab -> LibraryTabChip(tab, isSelected = tab == selected, onSelect = onSelect) }
         },
     ) { measurables, constraints ->
         val tracks = measurables.take(LibraryTab.entries.size)
-        val pad = ChipTrackPadding.roundToPx()
+        val desiredPad = ChipTrackPadding.roundToPx()
+        val pad = if (constraints.hasBoundedWidth) minOf(desiredPad, constraints.maxWidth / 2) else desiredPad
         val gap = ChipGap.roundToPx()
         val rowGap = ChipRowGap.roundToPx()
         val room = if (constraints.hasBoundedWidth) (constraints.maxWidth - pad * 2).coerceAtLeast(0) else Constraints.Infinity
@@ -110,7 +114,7 @@ fun LibraryTabChips(
             tracks[index].measure(Constraints.fixed(width, rowHeights[index] + pad * 2))
         }
         val width = trackPlaceables.maxOf { it.width }.coerceIn(constraints.minWidth, constraints.maxWidth)
-        val height = trackPlaceables.sumOf { it.height } + rowGap * (rows.size - 1)
+        val height = (trackPlaceables.sumOf { it.height } + rowGap * (rows.size - 1)).coerceIn(constraints.minHeight, constraints.maxHeight)
 
         layout(width, height) {
             var y = 0
@@ -129,31 +133,40 @@ fun LibraryTabChips(
 
 @Composable
 private fun LibraryTabChip(tab: LibraryTab, isSelected: Boolean, onSelect: (LibraryTab) -> Unit) {
-    val background by animateColorAsState(
-        targetValue = if (isSelected) ChipSelected else Chip,
-        animationSpec = tween(PippoMotion.StateChange),
-        label = "libraryTabChip",
-    )
+    val selectedFill = PippoFilterColors.selected
+    val selectedText = PippoFilterColors.onSelected
+    val inactiveText = PippoFilterColors.inactive
+    // Keep the label and indicator contrast stable during selection. The press
+    // indication fades; selection itself snaps instead of interpolating through
+    // identical foreground/background grey midpoints.
+    val interaction = remember { MutableInteractionSource() }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(background)
-            .clickable(
+            .background(if (isSelected) selectedFill else Color.Transparent)
+            .selectable(
+                selected = isSelected,
                 role = Role.Tab,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = RemoteFocus,
+                interactionSource = interaction,
+                indication = RoundedHighlight(24.dp, color = if (isSelected) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.10f)),
                 onClick = { onSelect(tab) },
             )
             .heightIn(min = PippoSize.TouchTarget)
-            .semantics { selected = isSelected }
-            .padding(horizontal = 14.dp, vertical = 5.dp),
+            .widthIn(min = PippoSize.TouchTarget)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(
             text = stringResource(tab.labelRes),
-            color = if (isSelected) PippoColors.OnAccent else SearchColors.Secondary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = if (isSelected) selectedText else inactiveText,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                // Use one measured weight across states so the tab positions
+                // never jump or wrap differently when selected.
+                fontWeight = FontWeight.SemiBold,
+            ),
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -163,10 +176,8 @@ private fun LibraryTabChip(tab: LibraryTab, isSelected: Boolean, onSelect: (Libr
 fun LibraryCapsLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
-        color = SearchColors.Primary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.4.sp,
+        color = PippoFilterColors.secondary,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp),
         modifier = modifier.padding(horizontal = SearchHorizontalPadding),
     )
 }
@@ -179,16 +190,17 @@ fun LibraryManagePill(text: String, onClick: () -> Unit, modifier: Modifier = Mo
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .clip(RoundedCornerShape(percent = 50))
-                .background(Color(0xFF2E2E31))
-                .clickable(role = Role.Button, onClick = onClick)
-                .heightIn(min = 30.dp)
+                .background(PippoFilterColors.track)
+                .border(1.dp, PippoFilterColors.border, RoundedCornerShape(percent = 50))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = RoundedHighlight(24.dp), role = Role.Button, onClick = onClick)
+                .heightIn(min = PippoSize.TouchTarget)
                 .padding(horizontal = 18.dp, vertical = 6.dp),
         ) {
             Text(
                 text = text,
-                color = SearchColors.Primary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = PippoFilterColors.primary,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                textAlign = TextAlign.Center,
             )
         }
     }
@@ -208,24 +220,25 @@ class LibraryCardEntry(
 /** Cards two to a row, the last one keeping its half width when it is alone. */
 @Composable
 fun LibraryCardGrid(entries: List<LibraryCardEntry>, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = SearchHorizontalPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        entries.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                pair.forEach { entry ->
-                    LibraryCategoryCard(
-                        title = entry.title,
-                        count = entry.count,
-                        covers = entry.covers,
-                        onClick = entry.onClick,
-                        icon = entry.icon,
-                        roundCovers = entry.roundCovers,
-                        modifier = Modifier.weight(1f),
-                    )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = SearchHorizontalPadding)) {
+        // Long translations and accessibility fonts need the whole card width.
+        val columns = if (maxWidth < 280.dp || LocalDensity.current.fontScale > 1.3f) 1 else 2
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            entries.chunked(columns).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { entry ->
+                        LibraryCategoryCard(
+                            title = entry.title,
+                            count = entry.count,
+                            covers = entry.covers,
+                            onClick = entry.onClick,
+                            icon = entry.icon,
+                            roundCovers = entry.roundCovers,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(columns - pair.size) { Spacer(modifier = Modifier.weight(1f)) }
                 }
-                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
             }
         }
     }

@@ -80,6 +80,11 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.core.updater.GithubRelease
 import com.mochyy.mochymusic.core.updater.UpdateChannel
 import com.mochyy.mochymusic.core.updater.UpdateState
+import com.mochyy.mochymusic.core.updater.appUpdateState
+import com.mochyy.mochymusic.core.updater.refreshAppUpdate
+import com.mochyy.mochymusic.core.updater.canInstallPackages
+import com.mochyy.mochymusic.ui.brand.PippoAppBadge
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mochyy.mochymusic.core.updater.canLeaveNightly
 import com.mochyy.mochymusic.core.updater.installedIsNightly
 import com.mochyy.mochymusic.core.updater.saveUpdateChannel
@@ -104,28 +109,13 @@ import com.mochyy.mochymusic.ui.component.RemoteFocus
 
 @Composable
 fun rememberUpdateState(): androidx.compose.runtime.State<UpdateState> {
-    val context = LocalContext.current
-    val state = remember { mutableStateOf<UpdateState>(UpdateState.Checking) }
-    LaunchedEffect(Unit) { state.value = checkUpdate(updateChannel(context), force = false) }
-    return state
+    return appUpdateState.collectAsStateWithLifecycle()
 }
-
-/** asks github (or the shared copy, unless force is set) whether a newer release is out on the channel */
-private suspend fun checkUpdate(channel: UpdateChannel, force: Boolean): UpdateState =
-    getLatestRelease(channel, force).fold(
-        onSuccess = { release ->
-            when {
-                release == null -> UpdateState.UpToDate
-                isNewerThanInstalled(release.version) -> UpdateState.Available(release)
-                else -> UpdateState.UpToDate
-            }
-        },
-        onFailure = { UpdateState.Failed(it.message ?: "Couldn't reach GitHub") },
-    )
 
 /** shows the app version sheet as a PopupSheet, see docs/popup-sheet.skill.md */
 fun PopupSheetState.showUpdateSheet(updateState: UpdateState, onOpenDevSpace: (Int) -> Unit = {}) {
-    showAboutSheet()
+    val popup = this
+    show { UpdateSheetContent(initialState = updateState, popup = popup, onOpenDevSpace = onOpenDevSpace) }
 }
 
 private fun PopupSheetState.showUpdateDetailSheet(release: GithubRelease) {
@@ -137,6 +127,7 @@ private fun PopupSheetState.showUpdateDetailSheet(release: GithubRelease) {
             onBack = popup::dismiss,
             // locks this same sheet during a download, re-showing it locked would push a second copy with fresh state
             onLocked = popup::setLocked,
+            onCredits = { popup.showAboutSheet() },
         )
     }
 }
@@ -174,28 +165,43 @@ private fun ColumnScope.UpdateSheetContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var channel by remember { mutableStateOf(updateChannel(context)) }
-    var state by remember { mutableStateOf(initialState) }
+    val sharedState by rememberUpdateState()
+    var checking by remember { mutableStateOf(false) }
+    val state = if (checking) UpdateState.Checking else sharedState
     // the newest plain release, which decides the badge and whether a nightly may switch back
     var latestRelease by remember { mutableStateOf<GithubRelease?>(null) }
     var previous by remember { mutableStateOf<GithubRelease?>(null) }
 
-    suspend fun refresh(force: Boolean) {
-        state = checkUpdate(channel, force)
-        // a failed check keeps what it knew, so the rows don't vanish when offline
-        getLatestRelease(UpdateChannel.Release).onSuccess { latestRelease = it }
-        getPreviousRelease(channel).onSuccess { previous = it }
+    var refreshRevision by remember { mutableStateOf(0L) }
+    var manualRefresh by remember { mutableStateOf(false) }
+    // Every refresh is owned by its channel and revision. A manual check
+    // replaces the earlier effect rather than launching a competing writer.
+    LaunchedEffect(channel, refreshRevision) {
+        val requestedChannel = channel
+        val revision = refreshRevision
+        checking = true
+        try {
+            refreshAppUpdate(context, force = manualRefresh)
+            if (channel == requestedChannel && refreshRevision == revision) {
+                getLatestRelease(UpdateChannel.Release).onSuccess { latestRelease = it }
+            }
+        } finally {
+            if (channel == requestedChannel && refreshRevision == revision) checking = false
+        }
     }
-    // the shared copy answers instantly when the app already checked on launch, and again after a channel switch
-    LaunchedEffect(channel) { refresh(force = false) }
     val checkAgain: () -> Unit = {
         if (state !is UpdateState.Checking) {
-            state = UpdateState.Checking
-            scope.launch { refresh(force = true) }
+            checking = true
+            manualRefresh = true
+            refreshRevision++
         }
     }
     fun switchTo(target: UpdateChannel) {
         saveUpdateChannel(context, target)
-        state = UpdateState.Checking
+        checking = true
+        previous = null
+        manualRefresh = false
+        refreshRevision++
         channel = target
     }
 
@@ -223,12 +229,7 @@ private fun ColumnScope.UpdateSheetContent(
                     .background(MenuRowSurface),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_mochy_mark),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(38.dp),
-                )
+                PippoAppBadge(Modifier.size(64.dp))
             }
 
             Spacer(Modifier.height(14.dp))
@@ -301,13 +302,13 @@ private fun ColumnScope.UpdateSheetContent(
                 }
                 ActionRow(
                     icon = R.drawable.info,
-                    label = stringResource(R.string.about_app),
+                    label = "View credits",
                     onClick = { popup.showAboutSheet(onOpenDevSpace = onOpenDevSpace) },
                 )
                 ActionRow(
-                    icon = R.drawable.favorite,
-                    label = stringResource(R.string.update_help_us),
-                    onClick = { popup.showSupportSheet() },
+                    icon = R.drawable.info,
+                    label = "GitHub releases",
+                    onClick = { context.openUrl("https://github.com/Bhavishyadalal/Pippo/releases") },
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -322,6 +323,7 @@ private fun ChannelBadge(latestRelease: GithubRelease?) {
         parseFullVersion(latestRelease.version).copy(buildNumber = 0) < parseFullVersion(BuildConfig.VERSION_NAME).copy(buildNumber = 0)
     val label = when {
         installedIsNightly -> "NIGHTLY"
+        BuildConfig.VERSION_NAME.contains("-beta", ignoreCase = true) -> "BETA"
         aheadOfReleases -> return
         else -> StableLabel
     }
@@ -508,6 +510,7 @@ private fun ColumnScope.UpdateDetailContent(
     release: GithubRelease,
     onBack: () -> Unit,
     onLocked: (Boolean) -> Unit,
+    onCredits: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -524,8 +527,10 @@ private fun ColumnScope.UpdateDetailContent(
     }
 
     val startInstall: (java.io.File) -> Unit = { file ->
+        val permissionMissing = !canInstallPackages(context)
         if (!installApk(context, file)) {
-            error = context.getString(R.string.update_allow_unknown_apps)
+            error = if (permissionMissing) context.getString(R.string.update_allow_unknown_apps)
+                else "Android installer could not be opened. Try again."
         }
     }
 
@@ -649,20 +654,18 @@ private fun ColumnScope.UpdateDetailContent(
                 onClick = {
                     if (downloading) return@clickable
                     error = null
-                    if (isDownloaded(context, release)) {
-                        startInstall(apkFileFor(context, release))
-                    } else {
-                        downloading = true
-                        onLocked(true)
-                        progress.floatValue = 0f
-                        scope.launch {
-                            val result = downloadApk(context, release) { progress.floatValue = it }
-                            downloading = false
-                            onLocked(false)
-                            result.fold(
+                    downloading = true
+                    onLocked(true)
+                    progress.floatValue = 0f
+                    scope.launch {
+                        try {
+                            downloadApk(context, release) { progress.floatValue = it }.fold(
                                 onSuccess = { startInstall(it) },
                                 onFailure = { error = it.message ?: context.getString(R.string.update_download_failed) },
                             )
+                        } finally {
+                            downloading = false
+                            onLocked(false)
                         }
                     }
                 },
@@ -704,6 +707,8 @@ private fun ColumnScope.UpdateDetailContent(
     ) {
         Text(text = stringResource(R.string.update_open_web), fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
+    Spacer(modifier = Modifier.height(10.dp))
+    if (!downloading) SheetPrimaryButton("View credits", onCredits)
     }
 }
 
