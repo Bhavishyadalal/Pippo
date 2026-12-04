@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 
 /** Process-owned transfer. A sheet observes rather than owns the network work. */
 data class UpdateTransferState(
@@ -19,9 +21,24 @@ object UpdateTransfer {
     private val mutable = MutableStateFlow(UpdateTransferState())
     val state = mutable.asStateFlow()
     private var job: Job? = null
+    private const val HandoffDurationMs = 10 * 60_000L
     @Volatile private var handoffUntil = 0L
     val installationInProgress: Boolean
         get() = android.os.SystemClock.elapsedRealtime() < handoffUntil
+
+    // Keep the conservative cleanup lease across process recreation. A wall-clock
+    // discontinuity must not leave an indefinitely blocked storage action.
+    private fun handoffPreferences(context: Context) =
+        context.getSharedPreferences("pippo_update_handoff", Context.MODE_PRIVATE)
+
+    internal fun hasInstallerHandoff(context: Context): Boolean =
+        installationInProgress || (handoffPreferences(context).getLong("until", 0L) -
+            System.currentTimeMillis()) in 1L..HandoffDurationMs
+
+    private suspend fun recordHandoff(context: Context, active: Boolean) = withContext(Dispatchers.IO) {
+        val until = if (active) System.currentTimeMillis() + HandoffDurationMs else 0L
+        handoffPreferences(context).edit().putLong("until", until).commit()
+    }
 
     private fun foregroundActivity(context: Context): android.app.Activity? {
         var current: Context = context
@@ -55,11 +72,29 @@ object UpdateTransfer {
                 val error = if (install) {
                     val activity = owner.get()?.let(::foregroundActivity)
                     if (activity == null) app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
-                    else {
-                        if (canInstallPackages(app)) handoffUntil = android.os.SystemClock.elapsedRealtime() + 10 * 60_000L
-                        if (installApk(activity, file)) null
-                        else if (!canInstallPackages(app)) app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
-                        else app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+                    else downloadLock.withLock {
+                        ensureActive()
+                        if (foregroundActivity(activity) == null || !file.isFile) {
+                            app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
+                        } else {
+                            val permitted = canInstallPackages(app)
+                            if (permitted) {
+                                handoffUntil = android.os.SystemClock.elapsedRealtime() + HandoffDurationMs
+                                if (!recordHandoff(app, true)) {
+                                    handoffUntil = 0L
+                                    return@withLock app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+                                }
+                            }
+                            if (foregroundActivity(activity) == null) {
+                                if (permitted) { handoffUntil = 0L; recordHandoff(app, false) }
+                                app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
+                            } else if (installApk(activity, file)) null
+                            else {
+                                if (permitted) { handoffUntil = 0L; recordHandoff(app, false) }
+                                if (!canInstallPackages(app)) app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
+                                else app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+                            }
+                        }
                     }
                 } else null
                 mutable.value = UpdateTransferState(release, progress = 1f, ready = true, error = error)
@@ -75,6 +110,6 @@ object UpdateTransfer {
     fun cancel() { job?.cancel() }
 
     internal fun filesCleared() {
-        mutable.value = mutable.value.copy(ready = false, progress = 0f)
+        mutable.update { if (it.running) it else it.copy(ready = false, progress = 0f) }
     }
 }

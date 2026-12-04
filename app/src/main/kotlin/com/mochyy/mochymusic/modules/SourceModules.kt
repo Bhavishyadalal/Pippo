@@ -368,12 +368,13 @@ class SourceModules @Inject constructor(
             val snapshot = picks.toMap()
             val servers = (module as? ServerListModule)?.servers?.map { it.url }.orEmpty()
             val key = ModuleLookup(module, track, snapshot, servers, moduleSettings(module.info.id), speculative)
-            // Reuse a nearly completed read-ahead lookup, but never let a speculative
-            // rejection or slow job hold up an actual play request.
-            val prepared = if (!speculative && priorityHead)
-                withTimeoutOrNull(150L) { sharedLookups.awaitPending(key.copy(speculative = true)) }
+            // Join an identical active prefetch instead of launching a second network call.
+            // The enclosing ordered route still owns the common deadline. A speculative
+            // admission rejection is not authoritative; a foreground call retries it.
+            val prepared = if (!speculative)
+                withTimeoutOrNull(ModuleTimeoutMs) { sharedLookups.awaitPending(key.copy(speculative = true)) }
                 else null
-            if (prepared is ResolveResult.Found) prepared
+            if (prepared is ResolveResult.Found || prepared is ResolveResult.NotFound) prepared
             else sharedLookups.get(key) {
                 resolveBounded(module, track, snapshot, speculative, priorityHead)
             }
