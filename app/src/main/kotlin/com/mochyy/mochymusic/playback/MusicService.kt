@@ -827,7 +827,9 @@ class MusicService :
     // Each MediaSource (including a duplicate queue entry or Crossmix deck)
     // owns its automatic selection until it becomes the active timeline item.
     private val sourceOwnerIds = java.util.concurrent.atomic.AtomicLong()
-    private class PreparedSelection(val mediaId: String, val stream: CustomStreamResult?, val publish: () -> Unit) {
+    private class PreparedSelection(val item: MediaItem, val stream: CustomStreamResult?,
+        val device: Boolean, val publish: () -> Unit) {
+        val mediaId get() = item.mediaId
         var publishedOccurrence = Long.MIN_VALUE
     }
     private val preparedSelections = java.util.concurrent.ConcurrentHashMap<Long, PreparedSelection>()
@@ -838,9 +840,14 @@ class MusicService :
     private fun publishCurrentPreparedSelection() {
         if (!::player.isInitialized) return
         val item = player.currentMediaItem ?: return
-        val selection = preparedSelections[sourceOwner(item)] ?: return
+        val owner = sourceOwner(item)
+        val selection = if (owner != 0L) preparedSelections[owner]
+            else preparedSelections.values.filter {
+                it.mediaId == item.mediaId && it.item.localConfiguration?.tag === item.localConfiguration?.tag
+            }.singleOrNull()
+        selection ?: return
         if (selection.mediaId != item.mediaId || selection.publishedOccurrence == providerOccurrence ||
-            handoffFor(item.mediaId) != null || manualRouteFor(item.mediaId) != null) return
+            handoffFor(item.mediaId) != null || (!selection.device && manualRouteFor(item.mediaId) != null)) return
         selection.publishedOccurrence = providerOccurrence
         selection.publish()
         if (selection.stream == null) playingStreams.remove(item.mediaId)
@@ -3781,6 +3788,18 @@ class MusicService :
         }
         previousMediaItemIndex = player.currentMediaItemIndex
 
+        mediaItem?.let { item ->
+            val owner = sourceOwner(item)
+            if (owner != 0L && preparedSelections[owner] == null) {
+                // No automatic selection for this new occurrence yet. Avoid
+                // reporting or recovering against a previous copy of the song.
+                resolvedSourceIds.remove(item.mediaId)
+                resolvedStreamSources.remove(item.mediaId)
+                playingStreams.remove(item.mediaId)
+                forgetModuleFacts(item.mediaId)
+                _playingFrom.update { it - item.mediaId }
+            }
+        }
         publishCurrentPreparedSelection()
         mediaItem?.mediaId?.let { announceStreamSource(it) }
         mediaItem?.mediaId?.let { announceMusicVideoAudio(it) }
@@ -5481,6 +5500,7 @@ class MusicService :
             val providerSnapshot = playbackPrioritySnapshot()
             val revision = priorityRevision.value
             var publishSelection: (() -> Unit)? = null
+            var deviceSelection = false
             preparedYouTube.set(null)
             val useCachedAudio = com.mochyy.mochymusic.utils.OfflineMode.isOn ||
                 (::connectivityObserver.isInitialized && !connectivityObserver.networkStatus.value)
@@ -5488,8 +5508,10 @@ class MusicService :
             val stream = try {
                 val device = if (handoff == null && (!forced || useCachedAudio))
                     deviceStream(mediaItem, useCachedAudio) { publishSelection = it } else null
-                if (device != null) device
-                else if (forced) routeStream(mediaItem, preparedYouTube, providerSnapshot, allowOverrides) { publishSelection = it }
+                if (device != null) {
+                    deviceSelection = true
+                    device
+                } else if (forced) routeStream(mediaItem, preparedYouTube, providerSnapshot, allowOverrides) { publishSelection = it }
                 else kotlinx.coroutines.coroutineScope {
                     // A setting change cancels the previous route immediately rather
                     // than finishing its entire timeout and then resolving twice.
@@ -5527,7 +5549,7 @@ class MusicService :
                     val selection = publishSelection
                     if (handoff != null) handoff.stream = stream
                     else if (selection != null) {
-                        val prepared = PreparedSelection(mediaId, stream, selection)
+                        val prepared = PreparedSelection(mediaItem, stream, deviceSelection, selection)
                         preparedSelections[owner] = prepared
                         if (!isCurrentPreparation()) {
                             preparedSelections.remove(owner, prepared)
@@ -7005,9 +7027,10 @@ class MusicService :
                 break
             }
         }
-        val skip = recentFailures(mediaId) + listOfNotNull(failedOverride)
-        // a fresh lookup: a notice from one that never got to play no longer holds
-        if (skip.isEmpty()) decoderNotices.remove(mediaId)
+        // A duplicate upcoming entry must not inherit the active occurrence's
+        // failure exclusions or clear its decoder notice while it prepares.
+        val skip = (if (allowOverrides) recentFailures(mediaId) else emptySet()) + listOfNotNull(failedOverride)
+        if (allowOverrides && skip.isEmpty()) decoderNotices.remove(mediaId)
         val automaticSkip = skip
         while (true) {
             currentCoroutineContext().ensureActive()

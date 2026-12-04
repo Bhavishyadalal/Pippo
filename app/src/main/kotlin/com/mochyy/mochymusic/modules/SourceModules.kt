@@ -449,7 +449,7 @@ class SourceModules @Inject constructor(
         val tier = option?.trim()?.lowercase()?.replace('_', '-') ?: return null
         return when (tier) {
             "hires", "hi-res", "hi-res-lossless", "hi-res lossless", "hires lossless", "24-bit", "24 bit", "max" -> HiResRank
-            "lossless", "flac", "alac", "cd", "cd quality", "16-bit", "16 bit", "hifi", "hi-fi" -> LosslessRank
+            "lossless", "flac", "alac", "cd quality", "cd lossless", "16-bit lossless", "16 bit lossless" -> LosslessRank
             "high" -> HighRank
             "medium" -> MediumRank
             "low" -> LowRank
