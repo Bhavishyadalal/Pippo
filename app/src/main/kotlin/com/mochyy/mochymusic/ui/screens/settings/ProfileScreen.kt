@@ -822,8 +822,14 @@ fun ProfileScreen(navController: NavController) {
                         ListeningTimeCard(totalListeningMs, onViewStats = { navController.navigate("stats") })
                         Spacer(Modifier.height(16.dp))
                         VersionCard(
-                            updateHeadline = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)
-                                ?.let { "Update available: " + it.release.version },
+                            updateHeadline = when (val state = updateState) {
+                                is com.mochyy.mochymusic.core.updater.UpdateState.Available ->
+                                    if (state.release.apkUrl != null) stringResource(R.string.pippo_update_available_version, state.release.version) else stringResource(R.string.pippo_update_incompatible)
+                                com.mochyy.mochymusic.core.updater.UpdateState.Checking -> stringResource(R.string.pippo_update_checking)
+                                com.mochyy.mochymusic.core.updater.UpdateState.UpToDate -> stringResource(R.string.pippo_update_current)
+                                is com.mochyy.mochymusic.core.updater.UpdateState.Failed -> stringResource(R.string.pippo_update_check_failed)
+                            },
+                            updateAvailable = updateState is com.mochyy.mochymusic.core.updater.UpdateState.Available,
                             onCardClick = { zoomOutState.showUpdateSheet(updateState) },
                             onPillClick = { zoomOutState.showUpdateSheet(updateState) },
                         )
@@ -1103,6 +1109,7 @@ private fun TimeValue(value: String, unit: String, k: Float) {
 @Composable
 private fun VersionCard(
     updateHeadline: String?,
+    updateAvailable: Boolean,
     onCardClick: () -> Unit,
     onPillClick: () -> Unit,
 ) {
@@ -1127,11 +1134,11 @@ private fun VersionCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (updateHeadline != null) {
-                    Text(updateHeadline, style = TextStyle(fontFamily = InterFontFamily, fontSize = 12.sp, color = Color(0xFF88FF76)), maxLines = 2)
+                    Text(updateHeadline, style = TextStyle(fontFamily = InterFontFamily, fontSize = 12.sp, color = if (updateAvailable) Color(0xFFC8B5F5) else Color(0xFF9A9A9A)), maxLines = 2)
                 }
             }
             Spacer(Modifier.width(10.dp))
-            VersionCapsule(update = updateHeadline != null, onAbout = onPillClick)
+            VersionCapsule(update = updateAvailable, onAbout = onPillClick)
         }
     }
 }
@@ -1143,7 +1150,7 @@ private fun VersionCard(
  */
 @Composable
 private fun VersionCapsule(update: Boolean, onAbout: () -> Unit) {
-    val shown = if (update) "Update" else stringResource(R.string.profile_capsule_about)
+    val shown = if (update) stringResource(R.string.pippo_update_action) else stringResource(R.string.profile_capsule_about)
 
     // the pop: a quick squash, then a spring that carries past full size and settles
     val pop = remember { Animatable(1f) }

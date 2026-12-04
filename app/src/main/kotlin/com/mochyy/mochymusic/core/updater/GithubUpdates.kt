@@ -98,7 +98,7 @@ private const val ReleaseApi = "https://api.github.com/repos/$GithubOwner/$Githu
 private const val MaxUpdateBytes = 512L * 1024 * 1024
 private const val CacheTtlMillis = 5L * 60 * 1000
 private val releaseLock = Mutex()
-private val downloadLock = Mutex()
+internal val downloadLock = Mutex()
 private var cachedAt = 0L
 private var cachedReleases: List<GithubRelease>? = null
 private val tagPattern = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-(beta|rc)(?:[.-]?(\d+))?)?$""", RegexOption.IGNORE_CASE)
@@ -269,8 +269,10 @@ private suspend fun fetchReleases(): Result<List<GithubRelease>> = withContext(D
 
 suspend fun getLatestRelease(channel: UpdateChannel, force: Boolean = false): Result<GithubRelease?> =
     getReleases(force).map { releases ->
-        releases.filter { channel == UpdateChannel.Nightly || !it.isNightly }
-            .maxByOrNull { orderedVersion(it.tag, it.isNightly) ?: OrderedVersion(FullVersion(), 0, 0) }
+        val eligible = releases.filter { channel == UpdateChannel.Nightly || !it.isNightly }
+        val newest = eligible.maxByOrNull { orderedVersion(it.tag, it.isNightly)!! }
+        eligible.filter { it.apkUrl != null && isNewerRelease(it) }
+            .maxByOrNull { orderedVersion(it.tag, it.isNightly)!! } ?: newest
     }
 
 @Suppress("UNUSED_PARAMETER")
@@ -316,11 +318,12 @@ fun apkFileFor(context: Context, release: GithubRelease): File {
     return File(updateDirectory(context), "pippo-" + release.assetId + "-$digest.apk")
 }
 
-private fun digestOf(file: File): String {
+private suspend fun digestOf(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().buffered().use { input ->
         val bytes = ByteArray(64 * 1024)
         while (true) {
+            currentCoroutineContext().ensureActive()
             val n = input.read(bytes)
             if (n < 0) break
             digest.update(bytes, 0, n)
@@ -348,7 +351,7 @@ private fun versionCodeOf(info: PackageInfo): Long =
     if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
 @Suppress("DEPRECATION")
-private fun verifyApk(context: Context, release: GithubRelease, file: File) {
+private suspend fun verifyApk(context: Context, release: GithubRelease, file: File) {
     require(file.isFile && file.length() == release.apkSizeBytes) { "Incomplete update APK" }
     require(release.apkSha256 != null && digestOf(file) == release.apkSha256) { "APK checksum mismatch" }
     val pm = context.packageManager
@@ -413,6 +416,8 @@ suspend fun downloadApk(context: Context, release: GithubRelease, onProgress: (F
                 }
                 val dir = updateDirectory(context)
                 if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Cannot create update directory")
+                dir.listFiles { file -> file.isFile && file.name.startsWith("download-") }
+                    ?.forEach { it.delete() }
                 val partial = File.createTempFile("download-", ".apk", dir)
                 temp = partial
                 val http = openAssetConnection(url)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,7 +48,9 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.core.updater.GithubRelease
 import com.mochyy.mochymusic.core.updater.downloadApk
 import com.mochyy.mochymusic.core.updater.formatBytes
+import com.mochyy.mochymusic.core.updater.isDownloaded
 import com.mochyy.mochymusic.core.updater.installApk
+import com.mochyy.mochymusic.core.updater.UpdateTransfer
 import com.mochyy.mochymusic.core.updater.canInstallPackages
 import com.mochyy.mochymusic.ui.brand.PippoAppBadge
 import com.mochyy.mochymusic.ui.player.menu.MenuRowSurface
@@ -69,17 +73,13 @@ fun UpdatePromptSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var downloading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val progress = remember { mutableFloatStateOf(0f) }
+    val transfer by UpdateTransfer.state.collectAsStateWithLifecycle()
+    val owned = transfer.release?.assetId == release.assetId && transfer.release?.tag == release.tag
+    val downloading = transfer.running
+    val ready = !downloading && isDownloaded(context, release)
+    val error = transfer.error.takeIf { owned }
+    val progress = if (owned) transfer.progress else 0f
 
-    val startInstall: (java.io.File) -> Unit = { file ->
-        val permissionMissing = !canInstallPackages(context)
-        if (!installApk(context, file)) {
-            error = if (permissionMissing) "Allow installation for Pippo in Android settings, then tap Install here again."
-                else "Android installer could not be opened. Try again."
-        }
-    }
 
     MenuSheetSurface(
         onDismiss = onDismiss,
@@ -87,7 +87,7 @@ fun UpdatePromptSheet(
         wrapHeight = true,
         fullDetent = 0.92f,
 
-        dismissEnabled = !downloading,
+        dismissEnabled = true,
         revealProvider = onReveal,
     ) { _ ->
         Column(
@@ -103,7 +103,7 @@ fun UpdatePromptSheet(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(96.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(18))
                     .background(CardSurface)
             ) {
                 PippoAppBadge(Modifier.size(84.dp))
@@ -191,7 +191,7 @@ fun UpdatePromptSheet(
             Spacer(modifier = Modifier.height(22.dp))
 
             val animatedProgress by animateFloatAsState(
-                targetValue = progress.floatValue,
+                targetValue = progress,
                 animationSpec = tween(durationMillis = 120),
                 label = "promptDownloadProgress",
             )
@@ -201,31 +201,24 @@ fun UpdatePromptSheet(
                 label = when {
                     downloading -> "Downloading… ${(animatedProgress * 100).toInt()}%"
                     release.apkUrl == null -> "No APK in this release"
-                    else -> "Download & install"
+                    ready -> stringResource(R.string.pippo_update_install)
+                    else -> stringResource(R.string.pippo_update_download)
                 },
                 dimmed = release.apkUrl == null,
                 onClick = {
-                    error = null
-                    downloading = true
-                    progress.floatValue = 0f
-                    scope.launch {
-                        try {
-                            downloadApk(context, release) { progress.floatValue = it }.fold(
-                                onSuccess = { startInstall(it) },
-                                onFailure = { error = it.message ?: "Download failed" },
-                            )
-                        } finally {
-                            downloading = false
-                        }
-                    }
+                    UpdateTransfer.start(context, release, install = ready)
                 },
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            if (downloading && owned) {
+                PromptButton(label = stringResource(R.string.pippo_update_cancel), onClick = UpdateTransfer::cancel)
+                Spacer(modifier = Modifier.height(10.dp))
+            }
             PromptButton(
                 enabled = !downloading,
-                label = "View credits",
+                label = stringResource(R.string.pippo_update_credits),
                 dimmed = downloading,
                 onClick = onCredits,
             )
@@ -234,7 +227,7 @@ fun UpdatePromptSheet(
 
             PromptButton(
                 enabled = !downloading,
-                label = "Open GitHub release",
+                label = stringResource(R.string.pippo_update_open_github),
                 dimmed = downloading,
                 onClick = { context.openReleaseUrl(release.htmlUrl) },
             )
@@ -243,7 +236,7 @@ fun UpdatePromptSheet(
 
             PromptButton(
                 enabled = !downloading,
-                label = "Remind me in 24 hours",
+                label = stringResource(R.string.pippo_update_remind),
                 dimmed = downloading,
                 onClick = onSnooze,
             )

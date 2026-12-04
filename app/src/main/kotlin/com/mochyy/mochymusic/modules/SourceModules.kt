@@ -35,7 +35,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,25 +55,35 @@ class SourceModules @Inject constructor(
     private val sharedLookups = SharedLookups<ModuleLookup, ResolveResult>(resolveScope)
     // Count actual executing calls, not their callers' waiting deadlines. A provider
     // that ignores cancellation retains its permit until it really exits.
-    private val resolvePermits = Semaphore(8)
+    // Reserve execution capacity for the first eligible provider of a group.
+    private val resolvePermits = Semaphore(5)
+    private val headPermits = Semaphore(2)
     // A background lookup must never occupy all the real execution slots. Separate
     // sharing keys keep a foreground caller from inheriting a speculative rejection.
-    private val speculativePermits = Semaphore(2)
-    private val foregroundResolvers = AtomicInteger(0)
-    internal val isForegroundResolving: Boolean get() = foregroundResolvers.get() > 0
+    private val speculativePermits = Semaphore(1)
+    private val foregroundResolvers = MutableStateFlow(0)
+    internal val foregroundLookupCount = foregroundResolvers.asStateFlow()
+    internal val isForegroundResolving: Boolean get() = foregroundResolvers.value > 0
+    internal suspend fun <T> foregroundLookup(block: suspend () -> T): T {
+        foregroundResolvers.update { it + 1 }
+        try { return block() } finally { foregroundResolvers.update { it - 1 } }
+    }
 
     private suspend fun resolveBounded(
-        module: SourceModule, track: TrackQuery, picks: Map<String, String>, speculative: Boolean,
+        module: SourceModule, track: TrackQuery, picks: Map<String, String>, speculative: Boolean, priorityHead: Boolean,
     ): ResolveResult {
         if (speculative && (isForegroundResolving || !speculativePermits.tryAcquire())) {
             return ResolveResult.Unavailable("Playback has priority")
         }
         try {
             return withTimeoutOrNull(ModuleTimeoutMs) {
-                resolvePermits.withPermit {
+                if (speculative) {
                     currentCoroutineContext().ensureActive()
-                    if (speculative && isForegroundResolving) ResolveResult.Unavailable("Playback has priority")
+                    if (isForegroundResolving) ResolveResult.Unavailable("Playback has priority")
                     else module.resolve(track, picks)
+                } else (if (priorityHead) headPermits else resolvePermits).withPermit {
+                    currentCoroutineContext().ensureActive()
+                    module.resolve(track, picks)
                 }
             } ?: ResolveResult.Unavailable("Provider lookup timed out")
         } finally {
@@ -215,28 +225,31 @@ class SourceModules @Inject constructor(
         track: TrackQuery?,
         order: List<PlaybackProvider>,
         speculative: Boolean = false,
+        validateYouTube: (suspend () -> Boolean)? = null,
         onUndecodable: (id: String, stream: SourceStream) -> Unit = { _, _ -> },
     ): Route {
         if (speculative && isForegroundResolving) return Route.Exhausted(temporaryFailure = true)
         val candidates = if (speculative) order.take(1) else order
-        val sources = candidates.takeWhile { it.id != YouTubeId }
-        val youtube = sources.size < candidates.size
-        if (track == null || sources.isEmpty()) {
-            return if (youtube) Route.YouTube else Route.Exhausted(temporaryFailure = false)
-        }
-        if (!speculative) foregroundResolvers.incrementAndGet()
+        val sources = candidates.filter { it.id != YouTubeId }
+        if (candidates.isEmpty()) return Route.Exhausted(temporaryFailure = false)
+        if (track == null) return if (candidates.any { it.id == YouTubeId }) Route.YouTube
+            else Route.Exhausted(temporaryFailure = false)
+        if (!speculative) foregroundResolvers.update { it + 1 }
         try {
             val deadline = SystemClock.elapsedRealtime() + ModuleTimeoutMs
             // Detached lookups let the waiting side enforce the deadline even if
             // a provider ignores cancellation. Their execution permits are retained
             // until the underlying work really stops.
-            val lookups = sources.map { provider ->
+            val lookups = sources.mapIndexed { index, provider ->
                 val module = checkNotNull(provider.module)
                 val config = checkNotNull(provider.config)
-                resolveScope.async {
-                    resolve(module, track, speculative) { config.picks }
+                provider.id to resolveScope.async {
+                    resolve(module, track, speculative, priorityHead = index == 0) { config.picks }
                 }
-            }
+            }.toMap()
+            val youtubeLookup = validateYouTube?.takeIf {
+                candidates.any { it.id == YouTubeId } && candidates.last().id != YouTubeId
+            }?.let { validate -> resolveScope.async { validate() } }
             fun stillConfigured(provider: PlaybackProvider): Boolean {
                 val current = module(provider.id) ?: return false
                 return isUsable(provider.id) && current === provider.module &&
@@ -248,9 +261,26 @@ class SourceModules @Inject constructor(
             var temporaryFailure = false
             var undecodable: Pair<String, SourceStream>? = null
             try {
-                for ((index, provider) in sources.withIndex()) {
+                for ((index, provider) in candidates.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    val lookup = lookups[index]
+                    if (provider.id == YouTubeId) {
+                        if (youtubeLookup == null) return Route.YouTube
+                        val left = deadline - SystemClock.elapsedRealtime()
+                        val canPlay = try {
+                            when {
+                                youtubeLookup.isCompleted -> youtubeLookup.await()
+                                left > 0 -> withTimeoutOrNull(left) { youtubeLookup.await() } == true
+                                else -> false
+                            }
+                        } catch (error: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            false
+                        }
+                        if (canPlay) return Route.YouTube
+                        temporaryFailure = true
+                        continue
+                    }
+                    val lookup = checkNotNull(lookups[provider.id])
                     if (!stillConfigured(provider)) {
                         temporaryFailure = true
                         lookup.cancel()
@@ -284,8 +314,8 @@ class SourceModules @Inject constructor(
                     when (result) {
                         is ResolveResult.Found -> {
                             val stream = result.stream
-                            if (stream.url.isBlank()) {
-                                logOutcome(provider, "empty stream URL")
+                            if (!validStreamAddress(stream.url)) {
+                                logOutcome(provider, "invalid stream URL")
                                 continue
                             }
                             if (!TrackMatcher.isCompatible(track, stream.matched)) {
@@ -309,19 +339,27 @@ class SourceModules @Inject constructor(
                     }
                 }
                 undecodable?.let { (id, stream) -> onUndecodable(id, stream) }
-                return if (youtube) Route.YouTube else Route.Exhausted(temporaryFailure)
+                return Route.Exhausted(temporaryFailure)
             } finally {
-                lookups.forEach { it.cancel() }
+                lookups.values.forEach { it.cancel() }
+                youtubeLookup?.cancel()
             }
         } finally {
-            if (!speculative) foregroundResolvers.decrementAndGet()
+            if (!speculative) foregroundResolvers.update { it - 1 }
         }
     }
+
+    private fun validStreamAddress(address: String): Boolean = runCatching {
+        val uri = java.net.URI(address)
+        uri.scheme?.lowercase(java.util.Locale.ROOT) in setOf("http", "https") &&
+            !uri.host.isNullOrBlank() && uri.userInfo == null
+    }.getOrDefault(false)
 
     private suspend fun resolve(
         module: SourceModule,
         track: TrackQuery,
         speculative: Boolean = false,
+        priorityHead: Boolean = false,
         picksFor: () -> Map<String, String>,
     ): Pair<ResolveResult, String?>? = runCatching {
         val picks = picksFor()
@@ -329,10 +367,17 @@ class SourceModules @Inject constructor(
         val result = if (module.signIn == null) {
             val snapshot = picks.toMap()
             val servers = (module as? ServerListModule)?.servers?.map { it.url }.orEmpty()
-            sharedLookups.get(ModuleLookup(module, track, snapshot, servers, moduleSettings(module.info.id), speculative)) {
-                resolveBounded(module, track, snapshot, speculative)
+            val key = ModuleLookup(module, track, snapshot, servers, moduleSettings(module.info.id), speculative)
+            // Reuse a nearly completed read-ahead lookup, but never let a speculative
+            // rejection or slow job hold up an actual play request.
+            val prepared = if (!speculative && priorityHead)
+                withTimeoutOrNull(150L) { sharedLookups.awaitPending(key.copy(speculative = true)) }
+                else null
+            if (prepared is ResolveResult.Found) prepared
+            else sharedLookups.get(key) {
+                resolveBounded(module, track, snapshot, speculative, priorityHead)
             }
-        } else resolveBounded(module, track, picks, speculative)
+        } else resolveBounded(module, track, picks, speculative, priorityHead)
         result to streamQuality(module, picks)
     }.onFailure {
         if (it is CancellationException) {

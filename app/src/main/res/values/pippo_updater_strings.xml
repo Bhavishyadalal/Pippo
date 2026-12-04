@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_update_return_to_app">Return to Pippo and tap Install update.</string>
+    <string name="pippo_update_permission">Allow installation in Android settings, then tap Install update again.</string>
+    <string name="pippo_update_installer_failed">Android installer could not be opened. Try again.</string>
+    <string name="pippo_update_cancelled">Download cancelled</string>
+    <string name="pippo_update_failed">Update failed</string>
+    <string name="pippo_update_credits">View credits</string>
+    <string name="pippo_update_cancel">Cancel download</string>
+    <string name="pippo_update_install">Install update</string>
+    <string name="pippo_update_download">Download update</string>
+    <string name="pippo_update_open_github">Open GitHub release</string>
+    <string name="pippo_update_remind">Remind me in 24 hours</string>
+    <string name="pippo_update_incompatible">New release · no compatible APK</string>
+    <string name="pippo_update_releases">GitHub releases</string>
+    <string name="pippo_update_active_transfer">Current update download</string>
+    <string name="pippo_update_beta_channel">Switch to beta releases</string>
+    <string name="pippo_update_stable_channel">Switch to stable releases</string>
+    <string name="pippo_update_beta_title">Beta releases</string>
+    <string name="pippo_update_beta_tagline">Try upcoming releases</string>
+    <string name="pippo_update_beta_warning">Beta builds may be less stable. You can switch back to stable when a compatible release is available.</string>
+    <string name="pippo_update_channel_question">Change update channel?</string>
+    <string name="pippo_update_checking">Checking for updates</string>
+    <string name="pippo_update_current">Up to date</string>
+    <string name="pippo_update_check_failed">Update check failed</string>
+    <string name="pippo_update_available_version">Update available: %1$s</string>
+    <string name="pippo_update_action">Update</string>
+</resources>
