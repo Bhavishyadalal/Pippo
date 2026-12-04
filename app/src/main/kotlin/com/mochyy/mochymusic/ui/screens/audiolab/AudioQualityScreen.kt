@@ -173,7 +173,7 @@ fun AudioQualityScreen(navController: NavController, modules: ModulesViewModel =
             },
             onReorder = modules::setVisibleOrder,
         )
-        Footnote(stringResource(R.string.quality_provider_automatic_footnote))
+        Footnote(stringResource(R.string.pippo_priority_order_footnote))
 
         Spacer(Modifier.height(24.dp))
         LabSheetTitle(stringResource(R.string.quality_download_order))
