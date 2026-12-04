@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -267,6 +268,9 @@ class SourceModules @Inject constructor(
                 resolveScope.launch {
                     val answer = try {
                         if (provider.id == YouTubeId) {
+                            // Avoid an unnecessary YouTube lookup on a quick preferred-module hit.
+                            // The fallback still starts almost immediately and uses the same deadline.
+                            if (index > 0) delay(YouTubeFallbackHeadStartMs)
                             val playable = validateYouTube?.invoke() ?: true
                             Answer(index, if (playable) Route.YouTube else null, !playable)
                         } else {
@@ -282,10 +286,10 @@ class SourceModules @Inject constructor(
                                         !validStreamAddress(stream.url) || !TrackMatcher.isCompatible(track, stream.matched) ->
                                             Answer(index, null, false)
                                         !DeviceDecoders.canPlay(stream) -> Answer(index, null, false, stream)
-                                        else -> Answer(index, Route.Module(module, stream, response.second), false)
+                                        else -> Answer(index, Route.Module(module, stream, response?.second), false)
                                     }
                                 }
-                                ResolveResult.NotFound -> Answer(index, null, false)
+                                is ResolveResult.NotFound -> Answer(index, null, false)
                                 else -> Answer(index, null, true)
                             }
                         }
@@ -298,6 +302,7 @@ class SourceModules @Inject constructor(
             }
             val pending = candidates.indices.toMutableSet()
             val ready = mutableMapOf<Int, Route>()
+            val readyAt = mutableMapOf<Int, Long>()
             val rejected = mutableMapOf<Int, SourceStream>()
             var firstReadyAt: Long? = null
             var temporaryFailure = false
@@ -312,6 +317,7 @@ class SourceModules @Inject constructor(
                 answer.undecodable?.let { rejected[answer.index] = it }
                 answer.route?.let {
                     ready[answer.index] = it
+                    readyAt[answer.index] = answer.completedAt
                     firstReadyAt = minOf(firstReadyAt ?: answer.completedAt, answer.completedAt)
                 }
             }
@@ -342,7 +348,8 @@ class SourceModules @Inject constructor(
                     ready.entries.removeAll { (index, _) ->
                         (!stillConfigured(index)).also { if (it) temporaryFailure = true }
                     }
-                    if (ready.isEmpty()) firstReadyAt = null
+                    readyAt.keys.retainAll(ready.keys)
+                    firstReadyAt = readyAt.values.minOrNull()
                     val now = SystemClock.elapsedRealtime()
                     val first = ready.keys.minOrNull()
                     var waitUntil = deadline
@@ -374,9 +381,11 @@ class SourceModules @Inject constructor(
                             }
                             val selected = checkNotNull(best)
                             val bestRank = rankOf(checkNotNull(ready[selected]))
-                            val canImprove = downgraded && bestRank != null && target != null && bestRank < target
+                            val qualityBoundary = youtubeIndex.takeIf { it > first && (it in pending || it in ready) }
+                            val canImprove = downgraded && bestRank != null && target != null && bestRank < target &&
+                                pending.any { candidates[it].module != null && (qualityBoundary == null || it < qualityBoundary) }
                             val earlier = pending.filter { it < selected }
-                            if (earlier.isEmpty() && (!canImprove || pending.isEmpty())) return choose(selected)
+                            if (earlier.isEmpty() && !canImprove) return choose(selected)
                             val needsQualityTime = canImprove || earlier.any { index ->
                                 requested[index]?.let { bestRank == null || bestRank < it } == true
                             }
@@ -693,6 +702,7 @@ class SourceModules @Inject constructor(
         private const val ModuleTimeoutMs = 12_000L
         private const val StrictReadyDeadlineMs = 4_500L
         private const val SpeculativeJoinMs = 120L
+        private const val YouTubeFallbackHeadStartMs = 150L
         private const val ReadyProviderGraceMs = 500L
         private const val QualityProviderGraceMs = 3_000L
         private const val UnspecifiedLossyRank = 0

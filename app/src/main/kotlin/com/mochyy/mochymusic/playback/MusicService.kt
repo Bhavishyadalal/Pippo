@@ -1746,7 +1746,7 @@ class MusicService :
             }
         }
         sourceModules.foregroundLookupCount.map { it > 0 }.distinctUntilChanged().collect(scope) { busy ->
-            if (!busy && playerInitialized.value) {
+            if (!busy && playerInitialized.value && readAheadJob?.isActive != true) {
                 readAheadPlan = null
                 schedulePlaybackReadAhead()
             }
