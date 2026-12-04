@@ -24,6 +24,7 @@ import androidx.navigation.NavController
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.CrossmixTestToolsKey
 import com.mochyy.mochymusic.constants.ForcePlaybackKey
+import com.mochyy.mochymusic.constants.StrictProviderPriorityKey
 import com.mochyy.mochymusic.constants.ShowStreamSourceToastKey
 import com.mochyy.mochymusic.constants.ForceYtBackdropBlur1500Key
 import com.mochyy.mochymusic.constants.HapticFocus
@@ -67,6 +68,7 @@ fun ExperimentalSettingsScreen(navController: NavController) {
     val crossmixTools = crossmixTestItems(isVisible = crossmixTestTools)
     val (sourceBanner, onSourceBannerChange) = rememberPreference(ShowStreamSourceToastKey, defaultValue = false)
     val (forcePlayback, onForcePlaybackChange) = rememberPreference(ForcePlaybackKey, defaultValue = false)
+    val (strictPriority, onStrictPriorityChange) = rememberPreference(StrictProviderPriorityKey, defaultValue = false)
     val (readAhead, onReadAheadChange) = rememberPreference(
         com.mochyy.mochymusic.constants.PlaybackReadAheadKey,
         defaultValue = true,
@@ -188,6 +190,18 @@ fun ExperimentalSettingsScreen(navController: NavController) {
                             trailingContent = {
                                 AppSwitch(checked = forcePlayback, onCheckedChange = onForcePlaybackChange)
                             }
+                        )
+                    )
+                    add(
+                        SettingsItem(
+                            title = { Text(stringResource(R.string.pippo_strict_provider_priority)) },
+                            highlightKey = "Strict provider priority",
+                            descriptionText = stringResource(if (strictPriority) R.string.pippo_strict_provider_on else R.string.pippo_strict_provider_off),
+                            detail = stringResource(R.string.pippo_strict_provider_detail),
+                            icon = painterResource(R.drawable.tune),
+                            iconShape = androidx.compose.foundation.shape.CircleShape,
+                            onClick = { onStrictPriorityChange(!strictPriority) },
+                            trailingContent = { AppSwitch(checked = strictPriority, onCheckedChange = onStrictPriorityChange) },
                         )
                     )
                     add(
