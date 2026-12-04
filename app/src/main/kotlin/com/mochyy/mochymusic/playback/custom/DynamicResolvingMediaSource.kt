@@ -39,7 +39,8 @@ class DynamicResolvingMediaSource(
     private val originalMediaItem: MediaItem,
     private val mediaSourceFactoryProvider: (androidx.media3.exoplayer.drm.DrmSessionManager?, CustomStreamResult?) -> MediaSource.Factory,
     private val fetcherAction: suspend (String) -> CustomStreamResult?,
-    private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> }
+    private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> },
+    private val onSourceReleased: () -> Unit = {},
 ) : CompositeMediaSource<Void>() {
 
     private var innerMediaSource: MediaSource? = null
@@ -222,6 +223,7 @@ class DynamicResolvingMediaSource(
         generation++
         playbackHandler = null
         fetchScope.cancel()
+        onSourceReleased()
         innerMediaSource = null
         timeline = null
     }

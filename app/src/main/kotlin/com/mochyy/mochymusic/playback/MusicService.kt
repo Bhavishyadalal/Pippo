@@ -824,6 +824,29 @@ class MusicService :
     @Inject
     lateinit var downloadUtil: DownloadUtil
     private val resolvedStreamSources = java.util.concurrent.ConcurrentHashMap<String, String>()
+    // Each MediaSource (including a duplicate queue entry or Crossmix deck)
+    // owns its automatic selection until it becomes the active timeline item.
+    private val sourceOwnerIds = java.util.concurrent.atomic.AtomicLong()
+    private class PreparedSelection(val mediaId: String, val stream: CustomStreamResult?, val publish: () -> Unit) {
+        var publishedOccurrence = Long.MIN_VALUE
+    }
+    private val preparedSelections = java.util.concurrent.ConcurrentHashMap<Long, PreparedSelection>()
+
+    private fun sourceOwner(item: MediaItem?): Long =
+        item?.mediaMetadata?.extras?.getLong("pippo.internal.source_owner", 0L) ?: 0L
+
+    private fun publishCurrentPreparedSelection() {
+        if (!::player.isInitialized) return
+        val item = player.currentMediaItem ?: return
+        val selection = preparedSelections[sourceOwner(item)] ?: return
+        if (selection.mediaId != item.mediaId || selection.publishedOccurrence == providerOccurrence ||
+            handoffFor(item.mediaId) != null || manualRouteFor(item.mediaId) != null) return
+        selection.publishedOccurrence = providerOccurrence
+        selection.publish()
+        if (selection.stream == null) playingStreams.remove(item.mediaId)
+        else playingStreams[item.mediaId] = selection.stream
+        resolvedStreamSources[item.mediaId] = selection.stream?.source ?: "YouTube Music"
+    }
     // Each actual playback failure has its own monotonic expiry. Lookup misses and
     // timeouts remain local to a resolver attempt; they must not blacklist providers.
     private val failedSources = java.util.concurrent.ConcurrentHashMap<String, Map<String, Long>>()
@@ -3758,6 +3781,7 @@ class MusicService :
         }
         previousMediaItemIndex = player.currentMediaItemIndex
 
+        publishCurrentPreparedSelection()
         mediaItem?.mediaId?.let { announceStreamSource(it) }
         mediaItem?.mediaId?.let { announceMusicVideoAudio(it) }
 
@@ -3885,6 +3909,7 @@ class MusicService :
             val recoveryStartedAt = android.os.SystemClock.elapsedRealtime()
             var deadline = recoveryStartedAt + 25_000L
             var sampledStream: CustomStreamResult? = null
+            var sampledYouTube: CachedYouTube? = null
             var sampledPosition = C.TIME_UNSET
             var lastBufferedMs = C.TIME_UNSET
             var sampleStartedAt = 0L
@@ -3900,11 +3925,14 @@ class MusicService :
                 val stream = playingStreams[mediaId]?.takeIf {
                     it.cacheKey?.startsWith(ModuleCacheKeyPrefix) == true && manualRouteFor(mediaId) == null
                 }
+                val youtube = if (resolvedSourceIds[mediaId] == SourceModules.YouTubeId &&
+                    manualRouteFor(mediaId) == null) cachedYouTube(mediaId) else null
                 val now = android.os.SystemClock.elapsedRealtime()
                 val position = target.contentPosition
                 val bufferedMs = target.totalBufferedDuration
-                if (stream !== sampledStream || position != sampledPosition) {
+                if (stream !== sampledStream || youtube !== sampledYouTube || position != sampledPosition) {
                     sampledStream = stream
+                    sampledYouTube = youtube
                     sampledPosition = position
                     lastBufferedMs = bufferedMs
                     sampleStartedAt = now
@@ -3927,6 +3955,16 @@ class MusicService :
                     providerSwitch.state.value !is ProviderSwitchState.Starting &&
                     !isCrossfading && !crossmixDirector.isTransitioning &&
                     forceFallBack(mediaId, announce = false, stalledStream = stream)
+                ) return@launch
+                // A resolved YouTube URL can also stall on its first audio read.
+                // Do not wait through the full generic watchdog when a second
+                // provider can recover an automatic startup with no progress.
+                if (youtube != null && position <= 0L && now - lastProgressAt >= 7_000L &&
+                    !com.mochyy.mochymusic.utils.OfflineMode.isOn && connectivityObserver.isCurrentlyConnected() &&
+                    !isCrossfading && !crossmixDirector.isTransitioning &&
+                    providerSwitch.state.value !is ProviderSwitchState.Working &&
+                    providerSwitch.state.value !is ProviderSwitchState.Starting &&
+                    forceFallBack(mediaId, includeYouTube = true, announce = false)
                 ) return@launch
             }
             if (!isStillStalled()) return@launch
@@ -4111,6 +4149,7 @@ class MusicService :
         if (player !== this.player || destroying) return
         if (playerInitialized.value) {
             refreshUpcomingPriorityIfSafe()
+            publishCurrentPreparedSelection()
             if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (player.playbackState == Player.STATE_BUFFERING && startupBufferingOccurrence != providerOccurrence) {
@@ -4447,6 +4486,7 @@ class MusicService :
             return
         }
 
+        publishCurrentPreparedSelection()
         val outputErrorCode = audioTrackErrorCode(error)
         val outputError = outputErrorCode != null
         val offloadError = outputErrorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED ||
@@ -5366,12 +5406,19 @@ class MusicService :
             override fun createMediaSource(mediaItem: androidx.media3.common.MediaItem): androidx.media3.exoplayer.source.MediaSource {
                 // The selected YouTube response belongs to this media source, not
                 // to a global media-id slot that a second queue occurrence can consume.
-                val preparedYouTube = java.util.concurrent.atomic.AtomicReference<WarmYouTube?>(null)
+                val owner = sourceOwnerIds.incrementAndGet()
+                val ownedItem = mediaItem.buildUpon().setMediaMetadata(
+                    mediaItem.mediaMetadata.buildUpon().setExtras(android.os.Bundle(mediaItem.mediaMetadata.extras ?: android.os.Bundle()).apply {
+                        putLong("pippo.internal.source_owner", owner)
+                    }).build()
+                ).build()
+                val preparation = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.atomic.AtomicReference<WarmYouTube?>?>(null)
                 return com.mochyy.mochymusic.playback.custom.DynamicResolvingMediaSource(
-                    originalMediaItem = mediaItem,
+                    originalMediaItem = ownedItem,
                     mediaSourceFactoryProvider = { drmManager, stream ->
+                        val holder = preparation.get()
                         val factory = DefaultMediaSourceFactory(
-                            createDataSourceFactory(stream, preparedYouTube = { preparedYouTube.getAndSet(null) }),
+                            createDataSourceFactory(stream, preparedYouTube = { holder?.getAndSet(null) }),
                             androidx.media3.extractor.DefaultExtractorsFactory(),
                         ).setLoadErrorHandlingPolicy(playbackLoadErrors)
                         if (drmManager != null) {
@@ -5380,18 +5427,25 @@ class MusicService :
                         factory
                     },
                     fetcherAction = {
-                        preparedYouTube.set(null)
-                        resolveQueueStream(mediaItem, preparedYouTube)
+                        val holder = java.util.concurrent.atomic.AtomicReference<WarmYouTube?>(null)
+                        preparation.set(holder)
+                        preparedSelections.remove(owner)
+                        resolveQueueStream(ownedItem, holder) { preparation.get() === holder }
                     },
                     onSourceResolved = { mediaId, source ->
-                        if (handoffFor(mediaId) == null) {
-                            resolvedStreamSources[mediaId] = source
-                            Handler(Looper.getMainLooper()).post {
-                                if (player.currentMediaItem?.mediaId == mediaId && handoffFor(mediaId) == null) {
-                                    announceStreamSource(mediaId)
-                                }
+                        val holder = preparation.get()
+                        Handler(Looper.getMainLooper()).post {
+                            if (holder != null && preparation.get() === holder && ::player.isInitialized &&
+                                sourceOwner(player.currentMediaItem) == owner && handoffFor(mediaId) == null) {
+                                publishCurrentPreparedSelection()
+                                resolvedStreamSources[mediaId] = source
+                                announceStreamSource(mediaId)
                             }
                         }
+                    },
+                    onSourceReleased = {
+                        preparation.getAndSet(null)?.set(null)
+                        preparedSelections.remove(owner)
                     }
                 )
             }
@@ -5403,11 +5457,21 @@ class MusicService :
     private suspend fun resolveQueueStream(
         mediaItem: MediaItem,
         preparedYouTube: java.util.concurrent.atomic.AtomicReference<WarmYouTube?>,
+        isCurrentPreparation: () -> Boolean,
     ): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
         val mediaId = mediaItem.mediaId
+        val owner = sourceOwner(mediaItem)
+        fun overrideEligible(): Boolean {
+            if (!::player.isInitialized) return false
+            val current = player.currentMediaItem ?: return false
+            return current.mediaId == mediaId && (sourceOwner(current) == owner || sourceOwner(current) == 0L)
+        }
         while (true) {
-            val handoff = handoffFor(mediaId)
-            val saved = manualRouteFor(mediaId)
+            currentCoroutineContext().ensureActive()
+            if (!isCurrentPreparation()) throw CancellationException("Source preparation released")
+            val allowOverrides = withContext(Dispatchers.Main.immediate) { overrideEligible() }
+            val handoff = if (allowOverrides) handoffFor(mediaId) else null
+            val saved = if (allowOverrides) manualRouteFor(mediaId) else null
             val savedIsUsable = saved != null && sourceModules.isUsable(saved.route.providerId)
             if (saved != null && !savedIsUsable) {
                 manualRoute.compareAndSet(saved, null)
@@ -5423,14 +5487,14 @@ class MusicService :
             // A hand-off must prove the selected provider opens before it can commit.
             val stream = try {
                 val device = if (handoff == null && (!forced || useCachedAudio))
-                    deviceStream(mediaItem, useCachedAudio) else null
+                    deviceStream(mediaItem, useCachedAudio) { publishSelection = it } else null
                 if (device != null) device
-                else if (forced) routeStream(mediaItem, preparedYouTube, providerSnapshot) { publishSelection = it }
+                else if (forced) routeStream(mediaItem, preparedYouTube, providerSnapshot, allowOverrides) { publishSelection = it }
                 else kotlinx.coroutines.coroutineScope {
                     // A setting change cancels the previous route immediately rather
                     // than finishing its entire timeout and then resolving twice.
                     val resolving = async {
-                        routeStream(mediaItem, preparedYouTube, providerSnapshot) { publishSelection = it }
+                        routeStream(mediaItem, preparedYouTube, providerSnapshot, allowOverrides) { publishSelection = it }
                     }
                     val changed = async { priorityRevision.first { it != revision } }
                     try {
@@ -5450,19 +5514,30 @@ class MusicService :
             currentCoroutineContext().ensureActive()
             // A prepare may survive the change of queue occurrence. Resolve it again against
             // the current route instead of leaving its source without a timeline.
-            if (handoffFor(mediaId) !== handoff ||
-                (handoff == null && manualRouteFor(mediaId) !== saved) ||
-                (!forced && providerSnapshot != playbackPrioritySnapshot())
-            ) continue
+            if (!forced && providerSnapshot != playbackPrioritySnapshot()) continue
             val accepted = withContext(Dispatchers.Main.immediate) {
                 currentCoroutineContext().ensureActive()
-                if (handoffFor(mediaId) !== handoff || (handoff == null && manualRouteFor(mediaId) !== saved) ||
+                if (!isCurrentPreparation()) throw CancellationException("Source preparation released")
+                val eligible = overrideEligible()
+                val activeHandoff = if (eligible) handoffFor(mediaId) else null
+                val activeManual = if (eligible) manualRouteFor(mediaId) else null
+                if (activeHandoff !== handoff || (handoff == null && activeManual !== saved) ||
                     (!forced && providerSnapshot != playbackPrioritySnapshot())) false
                 else {
-                    publishSelection?.invoke()
+                    val selection = publishSelection
                     if (handoff != null) handoff.stream = stream
-                    else if (stream == null) playingStreams.remove(mediaId)
-                    else playingStreams[mediaId] = stream
+                    else if (selection != null) {
+                        val prepared = PreparedSelection(mediaId, stream, selection)
+                        preparedSelections[owner] = prepared
+                        if (!isCurrentPreparation()) {
+                            preparedSelections.remove(owner, prepared)
+                            throw CancellationException("Source preparation released")
+                        }
+                        publishCurrentPreparedSelection()
+                    } else if (eligible) {
+                        if (stream == null) playingStreams.remove(mediaId)
+                        else playingStreams[mediaId] = stream
+                    }
                     true
                 }
             }
@@ -6827,7 +6902,9 @@ class MusicService :
      * song played that module's online stream instead, and otherwise it was announced as playing
      * from YouTube Music.
      */
-    private suspend fun deviceStream(mediaItem: MediaItem, useCachedAudio: Boolean): CustomStreamResult? {
+    private suspend fun deviceStream(
+        mediaItem: MediaItem, useCachedAudio: Boolean, publish: (() -> Unit) -> Unit,
+    ): CustomStreamResult? {
         val mediaId = mediaItem.mediaId
         val uri = mediaItem.localConfiguration?.uri
         val file = when {
@@ -6838,18 +6915,22 @@ class MusicService :
             else -> null
         }
         if (file != null) {
-            resolvedSourceIds[mediaId] = PlayingFrom.Device
-            forgetModuleFacts(mediaId)
-            notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "This device"))
+            publish {
+                resolvedSourceIds[mediaId] = PlayingFrom.Device
+                forgetModuleFacts(mediaId)
+                notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "This device"))
+            }
             // announced as "Playing from this device"
             return com.mochyy.mochymusic.playback.custom.CustomStreamResult(streamUrl = file, source = "this device")
         }
         val folderDownload = downloadUtil.isFolderDownload(mediaId)
         val folderFile = if (folderDownload) withContext(Dispatchers.IO) { downloadUtil.folderDownload(mediaId) } else null
         if (folderFile != null || (!folderDownload && isFullyDownloaded(mediaId))) {
-            resolvedSourceIds[mediaId] = PlayingFrom.Downloads
-            forgetModuleFacts(mediaId)
-            notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Downloads, "Your downloads"))
+            publish {
+                resolvedSourceIds[mediaId] = PlayingFrom.Downloads
+                forgetModuleFacts(mediaId)
+                notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Downloads, "Your downloads"))
+            }
             // the same item: the data source finds the download under its media id
             return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
                 streamUrl = folderFile?.uri?.toString() ?: uri?.toString() ?: mediaId,
@@ -6860,9 +6941,11 @@ class MusicService :
         if (useCachedAudio) {
             val key = if (isFullyCached(mediaId)) mediaId else completeModuleCacheKey(playerCache, mediaId)
             if (key != null) {
-                resolvedSourceIds[mediaId] = PlayingFrom.Device
-                forgetModuleFacts(mediaId)
-                notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "Cached audio"))
+                publish {
+                    resolvedSourceIds[mediaId] = PlayingFrom.Device
+                    forgetModuleFacts(mediaId)
+                    notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "Cached audio"))
+                }
                 return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
                     streamUrl = mediaId, source = "cached audio", cacheKey = key,
                 )
@@ -6870,9 +6953,11 @@ class MusicService :
         }
         // on a tv, the linked phone's downloads and song files stream from the phone over the wi-fi
         com.mochyy.mochymusic.link.PhoneFiles.streamUrl(mediaId)?.let { url ->
-            resolvedSourceIds[mediaId] = PlayingFrom.Device
-            forgetModuleFacts(mediaId)
-            notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "Your phone"))
+            publish {
+                resolvedSourceIds[mediaId] = PlayingFrom.Device
+                forgetModuleFacts(mediaId)
+                notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "Your phone"))
+            }
             return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
                 streamUrl = url,
                 source = "your phone",
@@ -6889,6 +6974,7 @@ class MusicService :
         mediaItem: MediaItem,
         preparedYouTube: java.util.concurrent.atomic.AtomicReference<WarmYouTube?>,
         configuration: Pair<List<SourceModules.PlaybackProvider>, Boolean>,
+        allowOverrides: Boolean,
         publish: (() -> Unit) -> Unit,
     ): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
         val mediaId = mediaItem.mediaId
@@ -6897,7 +6983,7 @@ class MusicService :
         if (com.mochyy.mochymusic.utils.OfflineMode.isOn || mediaId.startsWith("LOCAL_")) return null
         val youtubeId = com.mochyy.mochymusic.modules.SourceModules.YouTubeId
         var failedOverride: String? = null
-        while (true) {
+        while (allowOverrides) {
             val handoff = handoffFor(mediaId)
             val saved = manualRouteFor(mediaId)
             val forced = handoff?.route ?: saved?.route ?: break
