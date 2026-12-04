@@ -823,10 +823,9 @@ class MusicService :
     @Inject
     lateinit var downloadUtil: DownloadUtil
     private val resolvedStreamSources = java.util.concurrent.ConcurrentHashMap<String, String>()
-    // Force playback: for each song, the providers that already failed on it, passed over next time
-    private val failedSources = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
-    // when each song's first failure above was, so they're forgotten after FailedSourceMemoryMs
-    private val failedSourcesAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Each actual playback failure has its own monotonic expiry. Lookup misses and
+    // timeouts remain local to a resolver attempt; they must not blacklist providers.
+    private val failedSources = java.util.concurrent.ConcurrentHashMap<String, Map<String, Long>>()
     /** the request headers each source module stream needs, by its cache key */
     private val moduleStreamHeaders = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
     // which provider each song was last handed to (a module id, or "youtube")
@@ -1709,6 +1708,24 @@ class MusicService :
                 schedulePlaybackReadAhead()
             }
 
+        // Prepared results belong to the same eligible order and provider settings.
+        // Do not interrupt an already audible track merely because settings changed.
+        var lastPrioritySnapshot = sourceModules.playbackOrder(emptySet())
+        combine(sourceModules.order, sourceModules.entries, sourceModules.youTubeEnabled) { _, _, _ ->
+            sourceModules.playbackOrder(emptySet())
+        }.distinctUntilChanged().collect(scope) { snapshot ->
+            if (snapshot != lastPrioritySnapshot) {
+                lastPrioritySnapshot = snapshot
+                failedSources.clear()
+                warmedModules.clear()
+                warmYouTube.clear()
+                readAheadPlan = null
+                readAheadJob?.cancel()
+                prefetchJob?.cancel()
+                schedulePlaybackReadAhead()
+            }
+        }
+
         if (dataStore.get(PersistentQueueKey, true)) {
             val restoreGeneration = queueGeneration
             val restoreIntent = queueIntentRevision
@@ -2227,6 +2244,9 @@ class MusicService :
         clearNetworkWait()
         if (!target.playWhenReady || castConnectionHandler?.isCasting?.value == true) return
         retryCount++
+        // Reconnection is a new opportunity for the preferred source.
+        failedSources.remove(mediaId)
+        warmedModules.remove(mediaId)
         if (retryCount > 3) {
             Timber.tag(TAG).d("Retry count > 3, attempting to refresh stream URL")
             songUrlCache.remove(mediaId)
@@ -2268,7 +2288,7 @@ class MusicService :
             warmYouTube.remove(mediaId)
             // Reconsider sources that were passed over after a transient failure.
             failedSources.remove(mediaId)
-            failedSourcesAt.remove(mediaId)
+            warmedModules.remove(mediaId)
             target.prepare()
         }
         return true
@@ -3656,10 +3676,8 @@ class MusicService :
         routeRefreshJob = null
         providerOccurrence++
         manualRoute.set(null)
-        mediaItem?.mediaId?.let { id ->
-            failedSources.remove(id)
-            failedSourcesAt.remove(id)
-        }
+        // Failures belong to the old queue occurrence, not the next play.
+        failedSources.clear()
         providerSwitch.onMediaChanged()
         // A recovery belongs to the old item; it must not prepare or skip a newly selected song.
         retryJob?.cancel()
@@ -5205,11 +5223,25 @@ class MusicService :
         }
         // Slowness alone shouldn't disqualify a stream when it is the only source left.
         if (stalledStream != null && (!hasAlternate || playingStreams[mediaId] !== stalledStream)) return false
-        val skip = failedSources.getOrPut(mediaId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
-        if (!hasAlternate || !skip.add(failed)) return false
+        if (!hasAlternate) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        val duration = when {
+            stalledStream != null -> StalledSourceMemoryMs
+            decoderNotices[mediaId]?.from == failed -> DecoderSourceMemoryMs
+            else -> FailedSourceMemoryMs
+        }
+        var added = false
+        failedSources.compute(mediaId) { _, previous ->
+            val active = previous.orEmpty().filterValues { it > now }
+            if (failed in active) active else {
+                added = true
+                active + (failed to (now + duration))
+            }
+        }
+        if (!added) return false
         // Preserve an explicit choice until an actual alternative is available.
         manualRouteFor(mediaId)?.takeIf { it.route.providerId == failed }?.let { manualRoute.compareAndSet(it, null) }
-        failedSourcesAt.putIfAbsent(mediaId, System.currentTimeMillis())
+        warmedModules.remove(mediaId)
         Timber.tag(TAG).i("Playback: $mediaId stalled or failed from $failed, trying another provider")
         resolvedStreamSources.remove(mediaId)
         songUrlCache.remove(mediaId)
@@ -6148,7 +6180,8 @@ class MusicService :
             }
             val cacheMiB = dataStore.get(MaxSongCacheSizeKey, 1024)
             if (cacheMiB != -1 && cacheMiB * 1024L * 1024 / 2 < PlaybackReadAhead.UpcomingBytes) return@launch
-            fun allowed() = readAheadCanUseNetwork() && dataStore.get(PlaybackReadAheadKey, true)
+            fun allowed() = readAheadCanUseNetwork() && dataStore.get(PlaybackReadAheadKey, true) &&
+                !sourceModules.isForegroundResolving
             withContext(Dispatchers.IO) {
                 // Give the next song first use of the read-ahead budget.
                 // The currently audible track already has Media3's normal buffering.
@@ -6174,24 +6207,26 @@ class MusicService :
         if (onThePhone(id) || manualRouteFor(id) != null || handoffFor(id) != null ||
             id in bypassCacheForQualityChange
         ) return
-        val skip = recentFailures(id)
-        val order = sourceModules.playbackOrder(skip)
+        // The next occurrence gets a fresh priority decision. Warm only the
+        // highest eligible source, never a fallback from a speculative lookup.
+        if (!allowed()) return
+        val order = sourceModules.playbackOrder(emptySet())
         if (order.isEmpty()) return
         val warmed = warmedModules[id]?.takeIf {
-            it.order == order && it.expiresAt > System.currentTimeMillis()
+            it.order == order && it.expiresAt > android.os.SystemClock.elapsedRealtime()
         }
         if (warmed != null && !cacheBytes) return
-        when (val route = warmed?.route ?: sourceModules.route(trackQueryOf(id, item.metadata), order, fastFallback = false)) {
+        when (val route = warmed?.route ?: sourceModules.route(trackQueryOf(id, item.metadata), order, speculative = true)) {
             is SourceModules.Route.Module -> {
                 val stream = route.stream
                 val uri = stream.url.toUri()
                 if (stream.drm != null || uri.scheme !in setOf("http", "https")) return
-                if (order != sourceModules.playbackOrder(skip)) return
+                if (!allowed() || order != sourceModules.playbackOrder(emptySet())) return
                 if (warmed == null && allowed() && id in protectedReadAheadIds && route.module.signIn == null &&
                     order.first().module === route.module
                 ) {
                     // Retain a usable lookup even when byte prefetch loses a cache lock.
-                    warmedModules[id] = WarmedModule(route, order, System.currentTimeMillis() + WarmedModuleLifetimeMs)
+                    warmedModules[id] = WarmedModule(route, order, android.os.SystemClock.elapsedRealtime() + WarmedModuleLifetimeMs)
                 }
                 if (cacheBytes && stream.format == StreamFormat.Progressive && allowed()) {
                     val key = moduleRenditionKey(id, route.module, stream, route.selectedQuality)
@@ -6199,7 +6234,7 @@ class MusicService :
                 }
             }
             SourceModules.Route.YouTube -> {
-                if (order != sourceModules.playbackOrder(skip)) return
+                if (!allowed() || order != sourceModules.playbackOrder(emptySet())) return
                 // Use the normal YouTube resolver and its rendition checks, in case quality changed.
                 if (!cacheBytes) {
                     if (allowed() && YouTube.cookie == null && !playerCache.isCached(id, 0, PrefetchBytes) &&
@@ -6615,18 +6650,12 @@ class MusicService :
         streamFacts.update { all -> if (all[mediaId]?.fromModule == true) all - mediaId else all }
     }
 
-    /**
-     * The providers that failed on [mediaId] lately. They're forgotten after [FailedSourceMemoryMs]:
-     * remembered for good, one slow answer from Monochrome sent the song to YouTube every time
-     * after, until the app was closed.
-     */
+    /** Immutable snapshot of actual playback failures for this occurrence. */
     private fun recentFailures(mediaId: String): Set<String> {
-        val at = failedSourcesAt[mediaId]
-        if (at != null && System.currentTimeMillis() - at > FailedSourceMemoryMs) {
-            failedSources.remove(mediaId)
-            failedSourcesAt.remove(mediaId)
-        }
-        return failedSources[mediaId].orEmpty()
+        val now = android.os.SystemClock.elapsedRealtime()
+        return failedSources.computeIfPresent(mediaId) { _, previous ->
+            previous.filterValues { it > now }.takeIf { it.isNotEmpty() }
+        }?.keys.orEmpty()
     }
 
     /**
@@ -6724,12 +6753,22 @@ class MusicService :
         // a fresh lookup: a notice from one that never got to play no longer holds
         if (skip.isEmpty()) decoderNotices.remove(mediaId)
         var automaticSkip = skip
+        var configuration = sourceModules.playbackOrder(emptySet())
         while (true) {
+            currentCoroutineContext().ensureActive()
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
-            val order = sourceModules.playbackOrder(automaticSkip)
+            val latestConfiguration = sourceModules.playbackOrder(emptySet())
+            if (configuration != latestConfiguration) {
+                configuration = latestConfiguration
+                // Earlier misses belong to the previous settings snapshot.
+                automaticSkip = recentFailures(mediaId) + listOfNotNull(failedOverride)
+            }
+            val order = configuration.filterNot { it.id in automaticSkip }
             val warmed = warmedModules.remove(mediaId)?.takeIf {
                 dataStore.get(PlaybackReadAheadKey, true) && readAheadCanUseNetwork() &&
-                    it.expiresAt > System.currentTimeMillis() && it.order == order
+                    mediaId !in bypassCacheForQualityChange &&
+                    it.expiresAt > android.os.SystemClock.elapsedRealtime() && it.order == order &&
+                    order.firstOrNull()?.module === it.route.module
             }
             val route = when {
                 warmed != null -> warmed.route
@@ -6740,7 +6779,7 @@ class MusicService :
                     }
                 }
             }
-            if (order != sourceModules.playbackOrder(automaticSkip)) continue
+            if (configuration != sourceModules.playbackOrder(emptySet())) continue
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
             when (route) {
                 is SourceModules.Route.Module -> return moduleStream(mediaId, route.module, route.stream, route.selectedQuality)
@@ -6749,9 +6788,11 @@ class MusicService :
                     // selected tier so a catalog miss can fall through even with Force playback off.
                     val canPlay = order.lastOrNull()?.id == youtubeId || canResolveOrderedYouTube(mediaId)
                     if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
-                    if (order != sourceModules.playbackOrder(automaticSkip)) continue
+                    if (configuration != sourceModules.playbackOrder(emptySet())) continue
                     if (canPlay) return youTubeRoute(mediaId)
-                    automaticSkip = automaticSkip + youtubeId
+                    // Earlier modules already had their chance on this exact
+                    // configuration. Do not ask them a second time.
+                    automaticSkip = automaticSkip + order.takeWhile { it.id != youtubeId }.map { it.id } + youtubeId
                 }
                 is SourceModules.Route.Exhausted -> {
                     val retryable = route.temporaryFailure || automaticSkip.any(sourceModules::isUsable)
@@ -7094,7 +7135,6 @@ class MusicService :
                     announceStreamSource(mediaId)
                     setupLoudnessEnhancer()
                     failedSources.remove(mediaId)
-                    failedSourcesAt.remove(mediaId)
                 }
                 return if (success || outcome is ProviderSwitch.HandoffResult.Failed) outcome
                 else ProviderSwitch.HandoffResult.Failed()
@@ -7417,8 +7457,10 @@ class MusicService :
         private const val UpcomingReadAheadSliceMs = 12_000L
         private const val WarmedModuleLifetimeMs = 60_000L
 
-        /** how long a provider that failed on a song is passed over for it (Force playback) */
-        const val FailedSourceMemoryMs = 10L * 60 * 1000
+        /** Bounded per-provider exclusions, not a catalog blacklist. */
+        const val FailedSourceMemoryMs = 90_000L
+        private const val StalledSourceMemoryMs = 30_000L
+        private const val DecoderSourceMemoryMs = 120_000L
         private const val BufferProgressSampleMs = 1_000L
         private const val ModuleNoBufferProgressMs = 5_000L
         private const val ModuleBufferWaitMs = 12_000L
