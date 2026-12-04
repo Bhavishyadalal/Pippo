@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_strict_provider_priority">Strict provider priority</string>
+    <string name="pippo_strict_provider_off">Fast playback · intelligent fallbacks</string>
+    <string name="pippo_strict_provider_on">Strict priority · ordered fallbacks</string>
+    <string name="pippo_strict_provider_detail">Off: prefer your selected order and quality, but accept a ready alternative after a short wait. On: use the highest-priority playable provider; a waiting fallback may be used after the preferred request times out. Slow networks can still delay playback. Applies to automatic streaming, not downloads or manual source selection.</string>
+</resources>

@@ -29,6 +29,8 @@ val Enable26RecapKey = booleanPreferencesKey("enable26Recap")
 val ForceMonthlyRecapKey = booleanPreferencesKey("forceMonthlyRecap")
 /** Shows Crossmix's live status and a "Test on this song" button (Experimental). */
 val CrossmixTestToolsKey = booleanPreferencesKey("crossmixTestTools")
+/** Fast playback by default; experimental ordered provider admission when enabled. */
+val StrictProviderPriorityKey = booleanPreferencesKey("pippoStrictProviderPriority")
 val MiniPlayerOutlineKey = booleanPreferencesKey("miniPlayerOutline")
 val DensityScaleKey = floatPreferencesKey("density_scale_factor")
 val CustomDensityScaleKey = floatPreferencesKey("custom_density_scale_value")
