@@ -107,12 +107,7 @@ fun UpdateNotificationOpener(requests: Int, onOpenDevSpace: (Int) -> Unit = {}) 
     val context = LocalContext.current
     LaunchedEffect(requests) {
         if (requests == 0) return@LaunchedEffect
-        val release = getLatestRelease(updateChannel(context)).getOrNull()
-        val state = if (release != null && isNewerThanInstalled(release.version)) {
-            UpdateState.Available(release)
-        } else {
-            UpdateState.UpToDate
-        }
+        val state = com.mochyy.mochymusic.core.updater.refreshAppUpdate(context)
         popup.showUpdateSheet(state, onOpenDevSpace = { index ->
             popup.dismissAll()
             onOpenDevSpace(index)

@@ -114,6 +114,7 @@ class HomeViewModel @Inject constructor(
 
     val isRefreshing = MutableStateFlow(false)
     val isLoading = MutableStateFlow(false)
+    val homeLoadFailed = MutableStateFlow(false)
     val isRandomizing = MutableStateFlow(false)
 
     private val quickPicksEnum = context.dataStore.data.map {
@@ -1001,7 +1002,13 @@ class HomeViewModel @Inject constructor(
                         if (filteredItems.isEmpty()) null else section.copy(items = filteredItems)
                     }
                     publishDefaultFeed(page.copy(sections = filteredSections), owner)
-                }.onFailure { reportException(it) }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    reportException(error)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (owner == pageGeneration && desiredChip == null) homeLoadFailed.value = true
+                    }
+                }
             }
             launchSecondary {
                 YouTube.explore().onSuccess { page ->
@@ -1057,12 +1064,20 @@ class HomeViewModel @Inject constructor(
             synchronized(refreshLock) { pendingManualRefresh = false }
             loadingHome = true
             try {
-                loadOnce()
+                listeningRefresh.lock()
+                try {
+                    loadOnce()
+                } finally {
+                    listeningRefresh.unlock()
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                homeLoadFailed.value = true
                 reportException(error)
             } finally {
+                keepListening.compareAndSet(null, emptyList())
+                starterSongs.compareAndSet(null, emptyList())
                 loadingHome = false
                 isLoading.value = false
                 synchronized(refreshLock) {
@@ -1073,23 +1088,36 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadOnce() {
+        homeLoadFailed.value = false
         isLoading.value = true
         signals.markRefreshed()
         artistPages.clear()
 
         val owner = withContext(Dispatchers.Main.immediate) {
-            if (desiredChip == null && selectedChip.value == null) invalidatePage()
+            if (desiredChip == null && selectedChip.value == null) {
+                invalidatePage()
+                // Old continuations belong to the previous default feed generation.
+                homePage.value = homePage.value?.copy(continuation = null)
+            }
             pageGeneration
         }
 
-        loadLocalDataPhase()
-        if (homePage.value != null) isLoading.value = false
+        try {
+            loadLocalDataPhase()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            homeLoadFailed.value = true
+            reportException(error)
+        }
+        // A local query failure must not suppress online Home or keep the skeleton forever.
+        keepListening.compareAndSet(null, emptyList())
 
         val offlineMode = context.dataStore.get(OfflineModeKey, false)
         if (!offlineMode) {
             // set the cookie here rather than trusting the account collector to have run first;
             // when it lost that race the account playlists were silently skipped
-            context.dataStore.get(InnerTubeCookieKey, "").takeIf { it.isNotEmpty() }?.let { YouTube.cookie = it }
+            YouTube.cookie = context.dataStore.get(InnerTubeCookieKey, "").takeIf { it.isNotEmpty() }
             loadNetworkDataPhase(owner)
         } else if (starterSongs.value == null) {
             starterSongs.value = emptyList()
@@ -1224,6 +1252,8 @@ class HomeViewModel @Inject constructor(
 
     fun toggleChip(chip: HomePage.Chip?) {
         val nextChip = chip?.takeUnless { it == desiredChip }
+        // Reject an unavailable filter before cancelling the current feed or pagination.
+        if (nextChip != null && context.dataStore.get(OfflineModeKey, false)) return
         invalidatePage()
         desiredChip = nextChip
         val owner = pageGeneration
@@ -1233,10 +1263,6 @@ class HomeViewModel @Inject constructor(
             previousHomePage.value = null
             selectedChip.value = null
             if (previous == null || previous.continuation == null) viewModelScope.launch(Dispatchers.IO) { load() }
-            return
-        }
-        if (context.dataStore.get(OfflineModeKey, false)) {
-            desiredChip = selectedChip.value
             return
         }
         if (selectedChip.value == null && previousHomePage.value == null) previousHomePage.value = homePage.value
@@ -1268,7 +1294,10 @@ class HomeViewModel @Inject constructor(
                     android.widget.Toast.makeText(context, R.string.pippo_home_category_failed, android.widget.Toast.LENGTH_SHORT).show()
                 }
             } finally {
-                if (owner == pageGeneration) desiredChip = selectedChip.value
+                if (owner == pageGeneration) {
+                    desiredChip = selectedChip.value
+                    if (selectedChip.value == null) previousHomePage.value = null
+                }
             }
         }
     }
@@ -1311,6 +1340,7 @@ class HomeViewModel @Inject constructor(
     private suspend fun refreshFromListening() {
         if (!listeningRefresh.tryLock()) return
         try {
+            if (loadingHome) return
             signals.markRefreshed()
             lastLoadAt = SystemClock.elapsedRealtime()
             artistPages.clear()
@@ -1321,6 +1351,11 @@ class HomeViewModel @Inject constructor(
                 launchSafely { loadCategories() }
                 launchSafely { loadArtistVideos() }
             }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            homeLoadFailed.value = true
+            reportException(error)
         } finally {
             listeningRefresh.unlock()
         }
@@ -1356,8 +1391,13 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadAccountPlaylists() {
+        val cookie = context.dataStore.get(InnerTubeCookieKey, "").takeIf { it.isNotEmpty() } ?: return
+        if (YouTube.cookie != cookie) return
         val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
         YouTube.library("FEmusic_liked_playlists").completed().onSuccess {
+            currentCoroutineContext().ensureActive()
+            if (YouTube.cookie != cookie || context.dataStore.get(InnerTubeCookieKey, "") != cookie ||
+                context.dataStore.get(HideYoutubeShortsKey, true) != hideYoutubeShorts) return@onSuccess
             accountPlaylists.value = it.items.filterIsInstance<PlaylistItem>().distinctBy { it.id }
                 .filterNot { it.id == "SE" }
                 .filterYoutubeShorts(hideYoutubeShorts).distinctBy { it.id }
@@ -1413,17 +1453,19 @@ class HomeViewModel @Inject constructor(
                     if (homePage.value == null && desiredChip == null && selectedChip.value == null) homePage.value = cached.copy(sections = filteredHomeSections(cached.sections, true), continuation = null)
                 }
             }
-            homeFeedCache.loadCommunityPlaylists()?.let { communityPlaylists.value = it }
-            homeFeedCache.loadAllTimeHits()?.let { allTimeHits.value = it }
-            homeFeedCache.loadExplorePage()?.let { explorePage.value = it }
+            homeFeedCache.loadCommunityPlaylists()?.let { communityPlaylists.compareAndSet(null, it) }
+            homeFeedCache.loadAllTimeHits()?.let { allTimeHits.compareAndSet(null, it) }
+            homeFeedCache.loadExplorePage()?.let { explorePage.compareAndSet(null, it) }
             if (!context.dataStore.get(HideVideoSongsKey, false)) {
-                homeFeedCache.loadLiveShows()?.let { liveShows.value = it }
-                homeFeedCache.loadMusicVideos()?.let { musicVideos.value = it }
+                homeFeedCache.loadLiveShows()?.let { liveShows.compareAndSet(null, it) }
+                homeFeedCache.loadMusicVideos()?.let { musicVideos.compareAndSet(null, it) }
             }
             homeFeedCache.loadCategories()?.let { cached ->
-                // seeded per kind, so a fresh kind arriving doesn't wipe the cached others
-                cached.groupBy { it.kind }.forEach { (kind, rows) -> categoryParts.putIfAbsent(kind, rows) }
-                if (homeCategories.value == null) homeCategories.value = cached
+                // Use the same monitor as publishCategories; fresh kinds always win.
+                synchronized(this@HomeViewModel) {
+                    cached.groupBy { it.kind }.forEach { (kind, rows) -> categoryParts.putIfAbsent(kind, rows) }
+                    homeCategories.value = HomeRecommender.arrange(categoryParts.toMap())
+                }
             }
         }
 
@@ -1453,21 +1495,24 @@ class HomeViewModel @Inject constructor(
                     val signedInLater = !isFirstCookie
                     isFirstCookie = false
 
+                    // Clear the old profile on a cookie change, before the remote fetch.
+                    accountName.value = "Guest"
+                    accountImageUrl.value = null
+                    if (signedInLater || cookie.isNullOrEmpty()) accountPlaylists.value = null
+                    YouTube.cookie = cookie?.takeIf { it.isNotEmpty() }
                     if (!cookie.isNullOrEmpty()) {
-                        YouTube.cookie = cookie
-
                         YouTube.accountInfo().onSuccess { info ->
-                            accountName.value = info.name
-                            accountImageUrl.value = info.thumbnailUrl
+                            currentCoroutineContext().ensureActive()
+                            if (YouTube.cookie == cookie && context.dataStore.get(InnerTubeCookieKey, "") == cookie) {
+                                accountName.value = info.name
+                                accountImageUrl.value = info.thumbnailUrl
+                            }
                         }.onFailure {
+                            if (it is CancellationException) throw it
                             reportException(it)
                         }
-                        // the first load() fetches these itself, a later sign-in has to do it here
+                        // The first load fetches playlists; a later sign-in must fetch them here.
                         if (signedInLater) loadAccountPlaylists()
-                    } else {
-                        accountName.value = "Guest"
-                        accountImageUrl.value = null
-                        accountPlaylists.value = null
                     }
                 }
         }

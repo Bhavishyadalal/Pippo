@@ -2,7 +2,13 @@
 
 [Project README](../README.md) · [Build guide](OPTIMIZED-APK.md) · [Module guide](../modules/README.md) · [Source archives](../source%20code/README.md)
 
-## Current release — Pippo 0.1.8
+## Latest Android source — Pippo 0.1.9
+
+[Main source](https://github.com/Bhavishyadalal/Pippo/tree/main) · [Stable source](https://github.com/Bhavishyadalal/Pippo/commit/c857732de87af5434fb0a32a0ef6f70c552cb564) · [Beta source](https://github.com/Bhavishyadalal/Pippo/commit/02776788d355d87e6f8eab4edb1097183c806789)
+
+The 0.1.9 source includes Home maintenance, the restored in-app updater and strict streaming provider priority. The current published APK and custom source ZIP remain 0.1.8. No new APK, tests or workflows were run for this promotion.
+
+## Current published release — Pippo 0.1.8
 
 | Topic | Reference |
 | --- | --- |
@@ -17,7 +23,7 @@ The owner updated the published v0.1.8 APK on December 3, 2026. Source commits, 
 
 ## Historical reference — Pippo 0.1.4
 
-The [stable source branch](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.4) contains the 0.1.4 code. Its Android build metadata uses version name `0.1.4` and version code `77`. Published APKs are listed separately. [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases)
+The [preserved historical commit](https://github.com/Bhavishyadalal/Pippo/commit/a2098e0b8fad32fc083c2c60520bf640eccedc9f) contains the 0.1.4 code. Its Android build metadata uses version name `0.1.4` and version code `77`. Published APKs are listed separately. [GitHub Releases](https://github.com/Bhavishyadalal/Pippo/releases)
 
 | Topic | Reference |
 | --- | --- |

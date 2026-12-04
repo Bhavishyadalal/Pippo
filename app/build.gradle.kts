@@ -23,7 +23,7 @@ plugins {
 // Keep beta and stable source trees identical, while packaging the correct channel.
 // Actions checks out the selected ref as a detached HEAD, so use its branch context.
 // Local branch checkouts use Git; an unknown/detached checkout is a beta by default.
-val pippoBaseVersion = "0.1.8"
+val pippoBaseVersion = "0.1.9"
 val pippoBuildBranch = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
     providers.environmentVariable("GITHUB_REF").orNull
         ?.takeIf { it.startsWith("refs/heads/") }

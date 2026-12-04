@@ -502,8 +502,8 @@ fun AllTimeHitsCard(
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 private val HomeSectionGap = 26.dp
-private val HomeMarkWidth = 34.dp
-private val HomeMarkHeight = 34.dp
+private val HomeMarkWidth = 38.dp
+private val HomeMarkHeight = 38.dp
 private val HomeTopBarRise = 16.dp
 
 /**
@@ -724,12 +724,13 @@ private fun HomeScreenContent(
 
     val isLoading: Boolean by viewModel.isLoading.collectAsStateWithLifecycle()
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
+    val homeLoadFailed by viewModel.homeLoadFailed.collectAsStateWithLifecycle()
     // keepListening stays null until the first local load lands, which also covers the moment
     // before load() has flipped isLoading on
     // right after a launch Home shows its bones through the intro and reveals its content after
     val launchHold = rememberLaunchHold()
     ReportLaunchHomeComposed()
-    val isFirstLoad = isLoading || keepListening == null || launchHold
+    val isFirstLoad = keepListening == null || launchHold
     val revealSeen = rememberRevealSeenState()
 
     // the gacha's reel: songs you play most, favourites you've drifted from, recommendations and
@@ -831,14 +832,17 @@ private fun HomeScreenContent(
 
     LaunchedEffect(scrollToTop?.value) {
         if (scrollToTop?.value == true) {
-            lazylistState.animateScrollToItem(0)
-            backStackEntry?.savedStateHandle?.set("scrollToTop", false)
+            try {
+                lazylistState.animateScrollToItem(0)
+            } finally {
+                backStackEntry?.savedStateHandle?.set("scrollToTop", false)
+            }
         }
     }
 
     // Observe the current gate and token, rather than capturing the launch-hold
     // Boolean from the first composition in the long-lived scroll collector.
-    val canAutoPage by rememberUpdatedState(!launchHold && !isFirstLoad && !pagingFailed && !isLoadingMore)
+    val canAutoPage by rememberUpdatedState(!launchHold && !isFirstLoad && !isLoading && !pagingFailed && !isLoadingMore)
     val currentContinuation by rememberUpdatedState(homePage?.continuation)
     LaunchedEffect(lazylistState, viewModel) {
         snapshotFlow {
@@ -1756,6 +1760,18 @@ private fun HomeScreenContent(
                             androidx.compose.material3.TextButton(
                                 onClick = { viewModel.loadMoreYouTubeItems(homePage?.continuation) },
                             ) { Text(stringResource(R.string.pippo_home_page_retry)) }
+                        }
+                    }
+                }
+                if (homeLoadFailed && !isLoading && !launchHold) {
+                    item(key = "home_refresh_retry") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = LocalHomeContentInset.current),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.material3.TextButton(onClick = viewModel::refresh) {
+                                Text(stringResource(R.string.explore_retry))
+                            }
                         }
                     }
                 }

@@ -32,7 +32,7 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
 - **Stable APK:** [Pippo v0.1.8](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.8/Pippo-arm64-gms-release.apk) (40.89 MB; asset updated December 3, 2026).
 - **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
-- **0.1.8 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.8](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.8). The development branch displays `0.1.8-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.8)
+- **Latest source: 0.1.9** on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.9](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The [development branch](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9) displays `0.1.9-beta`. The published APK remains v0.1.8 until a new release is uploaded.
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
 ### Installation and Play Protect
@@ -45,6 +45,14 @@ Android may request a Google Play Protect scan when installing an unfamiliar APK
 - Release: the owner refreshed the v0.1.8 APK on December 3. GitHub asset metadata was verified; the new binary was not independently compiled, inspected or playback-tested by the documentation author.
 - Website: V4.1 is deployed on Vercel with updated release information and live checksum handling.
 - Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
+
+## What changed in 0.1.9 (source)
+
+- Home badge framing, startup branding, Home loading and recommendation carousel maintenance.
+- Restored GitHub release discovery, launch-time checks, About app update indicator, update panels and access to Credits; APK integrity, package identity, version and signing checks before installation.
+- Priority-first streaming resolution: concurrent module lookups with ordered selection, bounded timeouts, priority-aware read-ahead and shorter per-provider failure exclusions.
+
+[Stable source checkpoint](https://github.com/Bhavishyadalal/Pippo/commit/c857732de87af5434fb0a32a0ef6f70c552cb564). These are source changes, not a published 0.1.9 APK. Compilation, hardware playback and updater installation have not been independently validated for this revision. Use only authorized music sources.
 
 ## What changed in 0.1.8
 
@@ -62,7 +70,7 @@ See the [V20 audit implementation record](docs/Pippo_V20_Implementation.md) and 
 - Phone and TV pairing recover from temporary credential storage failures, and delayed sync responses are checked against the current pairing.
 - Downloads verify their target folder, and WebM export reads cache spans one at a time.
 
-[Download the Pippo 0.1.8 source ZIP](source%20code/Pippo-0.1.8-Source.zip) · [Archive details and checksum](source%20code/README.md).
+[Download the historical Pippo 0.1.8 source ZIP](source%20code/Pippo-0.1.8-Source.zip) · [Archive details and checksum](source%20code/README.md).
 
 [Download the offline About App preview](https://raw.githubusercontent.com/Bhavishyadalal/Pippo/refs/heads/stable-0.1.7/docs/previews/Pippo-About-App.html).
 

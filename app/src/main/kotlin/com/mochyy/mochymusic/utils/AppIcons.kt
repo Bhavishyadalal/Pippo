@@ -24,6 +24,7 @@ import com.mochyy.mochymusic.R
 import timber.log.Timber
 
 private const val AdaptiveArtworkScale = 1.5f // 108 dp layer / 72 dp visible viewport
+internal const val BrandBadgeCornerPercent = 18
 
 enum class AppIconFamily(@StringRes val title: Int) {
     Brand(R.string.pippo_master_group_brand),
@@ -42,10 +43,13 @@ class AppIcon private constructor(
     @ColorRes val background: Int?,
     @StringRes val label: Int,
     @StyleRes val splashTheme: Int,
-    // Match the 72 dp launcher viewport after its adaptive layer's inset. The picker,
-    // startup animation and Home badge all use these same framing proportions.
+    // Match the 72 dp launcher viewport after its adaptive layer's inset for the icon picker.
     internal val foregroundScale: Float = .96f,
 ) {
+    // Keep the decorative edge inside the in-app rounded-square viewport.
+    internal val brandForegroundScale: Float
+        get() = if (foregroundScale == AdaptiveArtworkScale) 1.38f else foregroundScale
+
     companion object {
         private fun pin(
             name: String,

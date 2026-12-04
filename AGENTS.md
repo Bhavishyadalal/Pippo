@@ -18,6 +18,6 @@
 
 ## Current branch policy (supersedes historical branch instructions above)
 
-- Owner approved promotion of 0.1.8 to main. Develop on `beta-0.1.8` and synchronize approved changes to `stable-0.1.8`. Main is the approved public release; promote further updates only when the owner authorizes it. Maintain the separately migrated `renamed-pippo-0.1.8` source branch with its namespace and compatibility identifiers intact when explicitly requested. Do not blindly copy the unrenamed tree to the renamed branch. Preserve historical refs and use non-force expected-parent updates.
+- Owner approved promotion of 0.1.9 source to main. Develop on `beta-0.1.9` and synchronize approved changes to `stable-0.1.9`. Main is the approved public source; published APK releases remain separate. Promote further updates only when the owner authorizes it. Maintain the separately migrated `renamed-pippo-0.1.8` source branch with its namespace and compatibility identifiers intact when explicitly requested. Do not blindly copy the unrenamed tree to the renamed branch. Preserve historical refs and use non-force expected-parent updates.
 - Keep the shared Gradle version resolver: numeric `pippoBaseVersion`, unsuffixed for main, exact stable and exact renamed release branches, `-beta` for beta and unknown/detached local checkouts. Actions selects via GITHUB_REF; local named checkouts use Git. Do not change versionCode just to rename a build.
 - No builds, tests, check scripts, APK generation or workflows without explicit owner authorization; keep workflows manual.
