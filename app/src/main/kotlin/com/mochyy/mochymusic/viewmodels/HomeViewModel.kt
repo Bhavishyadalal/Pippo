@@ -501,7 +501,7 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun getQuickPicks() {
+    private suspend fun getQuickPicks(generation: Long, settings: List<Any?>) {
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
         when (quickPicksEnum.first()) {
             QuickPicks.QUICK_PICKS -> {
@@ -511,15 +511,17 @@ class HomeViewModel @Inject constructor(
                     .filterVideoSongs(hideVideoSongs)
                     .filterNot { it.id in NotRecommended }
 
-                quickPicks.value = topSongs.distinctBy { it.id }.take(20)
+                val fresh = topSongs.distinctBy { it.id }.take(20)
+                publishCurrent(generation, settings) { quickPicks.value = fresh }
             }
             QuickPicks.LAST_LISTEN -> {
                 val song = database.recentEvents(1).first().firstOrNull()?.song
                 if (song != null && database.hasRelatedSongs(song.id)) {
                     val hideAi = hidesAi()
-                    quickPicks.value = database.getRelatedSongs(song.id).first().filterVideoSongs(hideVideoSongs)
+                    val fresh = database.getRelatedSongs(song.id).first().filterVideoSongs(hideVideoSongs)
                         .filterNot { it.id in NotRecommended || (hideAi && it.looksAiGenerated()) }.shuffled().take(20)
-                }
+                    publishCurrent(generation, settings) { quickPicks.value = fresh }
+                } else publishCurrent(generation, settings) { quickPicks.value = emptyList() }
             }
         }
     }
@@ -610,7 +612,7 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadRecentlyPlayed() {
+    private suspend fun loadRecentlyPlayed(generation: Long, settings: List<Any?>) {
         val songs = database.recentlyPlayedSongs(limit = 8).first()
         val albums = database.recentlyPlayedAlbums(limit = 6).first()
         val playlists = database.recentlyPlayedPlaylists(limit = 6).first()
@@ -635,21 +637,23 @@ class HomeViewModel @Inject constructor(
             merged.add(0, likedPlaylistEntity)
         }
 
-        recentlyPlayed.value = merged.take(15)
+        publishCurrent(generation, settings) { recentlyPlayed.value = merged.take(15) }
     }
 
-    private suspend fun loadMostPlayedForHome() {
+    private suspend fun loadMostPlayedForHome(generation: Long, settings: List<Any?>) {
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
         val thirtyDaysAgo = System.currentTimeMillis() - 86400000L * 30L
-        mostPlayedSongsForHome.value = database.mostPlayedSongs(fromTimeStamp = thirtyDaysAgo, limit = 20)
+        val fresh = database.mostPlayedSongs(fromTimeStamp = thirtyDaysAgo, limit = 20)
             .first()
             .filterVideoSongs(hideVideoSongs)
             .distinctBy { it.id }
             .take(20)
+        publishCurrent(generation, settings) { mostPlayedSongsForHome.value = fresh }
     }
 
-    private suspend fun loadRecentHistory() {
-        recentHistorySongs.value = database.recentEvents(15).first().map { it.song }
+    private suspend fun loadRecentHistory(generation: Long, settings: List<Any?>) {
+        val fresh = database.recentEvents(15).first().map { it.song }
+        publishCurrent(generation, settings) { recentHistorySongs.value = fresh }
     }
 
     private suspend fun loadAllTimeHits() {
@@ -773,14 +777,16 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadLocalDataPhase() {
+        val generation = settingsGeneration
+        val settings = settingsSnapshot()
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
 
-        getQuickPicks()
-        loadRecentlyPlayed()
-        loadMostPlayedForHome()
-        loadRecentHistory()
+        getQuickPicks(generation, settings)
+        loadRecentlyPlayed(generation, settings)
+        loadMostPlayedForHome(generation, settings)
+        loadRecentHistory(generation, settings)
 
-        forgottenFavorites.value = database.forgottenFavorites().first().distinctBy { it.id }
+        val forgotten = database.forgottenFavorites().first().distinctBy { it.id }
             .filterVideoSongs(hideVideoSongs).shuffled().take(20)
 
         val fromTimeStamp = System.currentTimeMillis() - 86400000L * 7 * 2
@@ -800,7 +806,7 @@ class HomeViewModel @Inject constructor(
             .filter { it.id in matchingPlaylistIds }
             .shuffled().take(3)
 
-        keepListening.value = (keepListeningSongs + keepListeningAlbums + keepListeningArtists + keepListeningPlaylists).shuffled()
+        val listeningItems = (keepListeningSongs + keepListeningAlbums + keepListeningArtists + keepListeningPlaylists).shuffled().toMutableList()
 
         val lastPlayedLikedSongs = context.dataStore.get(LastPlayedLikedSongsTimeKey, 0L)
         if (System.currentTimeMillis() - lastPlayedLikedSongs < 86400000L * 7) {
@@ -810,16 +816,17 @@ class HomeViewModel @Inject constructor(
                 songCount = likedCount,
                 songThumbnails = listOf()
             )
-            val newList = keepListening.value?.toMutableList() ?: mutableListOf()
-            newList.removeAll { it.id == "liked" }
-            newList.add(0, likedPlaylistEntity)
-            keepListening.value = newList
+            listeningItems.removeAll { it.id == "liked" }
+            listeningItems.add(0, likedPlaylistEntity)
         }
 
-        localPlaylists.value = playlists.distinctBy { it.id }
-
-        allLocalItems.value = (quickPicks.value.orEmpty() + forgottenFavorites.value.orEmpty() + keepListening.value.orEmpty())
-            .filter { it is Song || it is Album || it is com.mochyy.mochymusic.db.entities.Playlist }
+        publishCurrent(generation, settings) {
+            forgottenFavorites.value = forgotten
+            keepListening.value = listeningItems
+            localPlaylists.value = playlists.distinctBy { it.id }
+            allLocalItems.value = (quickPicks.value.orEmpty() + forgotten + listeningItems)
+                .filter { it is Song || it is Album || it is com.mochyy.mochymusic.db.entities.Playlist }
+        }
     }
 
     private suspend fun loadSimilarRecommendations() {
@@ -1019,6 +1026,7 @@ class HomeViewModel @Inject constructor(
         val settings = settingsSnapshot()
         val generation = settingsGeneration
         val requestCookie = YouTube.cookie
+        if (requestCookie.orEmpty() != context.dataStore.get(InnerTubeCookieKey, "")) return
         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
         val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
@@ -1110,11 +1118,13 @@ class HomeViewModel @Inject constructor(
         for (request in refreshRequests) {
             synchronized(refreshLock) { pendingManualRefresh = false }
             loadingHome = true
+            val generation = settingsGeneration
+            val settings = settingsSnapshot()
             try {
                 listeningRefresh.lock()
                 try {
                     supervisorScope {
-                        val pass = async { loadOnce() }
+                        val pass = async { loadOnce(generation, settings) }
                         activeHomePass = pass
                         try { pass.await() } finally { activeHomePass = null }
                     }
@@ -1125,59 +1135,65 @@ class HomeViewModel @Inject constructor(
                 // A settings change may cancel just the pass, not the refresh worker.
                 currentCoroutineContext().ensureActive()
             } catch (error: Exception) {
-                homeLoadFailed.value = true
+                publishCurrent(generation, settings) { homeLoadFailed.value = true }
                 reportException(error)
             } finally {
-                keepListening.compareAndSet(null, emptyList())
-                starterSongs.compareAndSet(null, emptyList())
                 loadingHome = false
-                isLoading.value = false
-                synchronized(refreshLock) {
-                    if (!pendingManualRefresh) isRefreshing.value = false
+                // A cancelled older pass must not dismiss the next pass's skeleton.
+                publishCurrent(generation, settings) {
+                    keepListening.compareAndSet(null, emptyList())
+                    starterSongs.compareAndSet(null, emptyList())
+                    isLoading.value = false
+                    synchronized(refreshLock) {
+                        if (!pendingManualRefresh) isRefreshing.value = false
+                    }
                 }
             }
         }
     }
 
-    private suspend fun loadOnce() {
-        homeLoadFailed.value = false
-        isLoading.value = true
-        signals.markRefreshed()
-        clearArtistPages()
-
+    private suspend fun loadOnce(generation: Long, settings: List<Any?>) {
         val owner = withContext(Dispatchers.Main.immediate) {
+            currentCoroutineContext().ensureActive()
+            if (generation != settingsGeneration || settings != settingsSnapshot()) return@withContext null
+            homeLoadFailed.value = false
+            isLoading.value = true
+            signals.markRefreshed()
+            clearArtistPages()
             if (desiredChip == null && selectedChip.value == null) {
                 invalidatePage()
                 // Old continuations belong to the previous default feed generation.
                 homePage.value = homePage.value?.copy(continuation = null)
             }
             pageGeneration
-        }
+        } ?: return
 
         try {
             loadLocalDataPhase()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            homeLoadFailed.value = true
+            publishCurrent(generation, settings) { homeLoadFailed.value = true }
             reportException(error)
         }
         // A local query failure must not suppress online Home or keep the skeleton forever.
-        keepListening.compareAndSet(null, emptyList())
+        publishCurrent(generation, settings) { keepListening.compareAndSet(null, emptyList()) }
 
-        val offlineMode = context.dataStore.get(OfflineModeKey, false)
-        if (!offlineMode) {
-            // set the cookie here rather than trusting the account collector to have run first;
-            // when it lost that race the account playlists were silently skipped
-            withContext(Dispatchers.Main.immediate) {
-                currentCoroutineContext().ensureActive()
+        val proceed = withContext(Dispatchers.Main.immediate) {
+            currentCoroutineContext().ensureActive()
+            if (generation != settingsGeneration || settings != settingsSnapshot()) false
+            else {
                 YouTube.cookie = context.dataStore.get(InnerTubeCookieKey, "").takeIf { it.isNotEmpty() }
+                true
             }
-            loadNetworkDataPhase(owner)
-        } else if (starterSongs.value == null) {
-            starterSongs.value = emptyList()
         }
-        lastLoadAt = SystemClock.elapsedRealtime()
+        if (!proceed) return
+        if (!context.dataStore.get(OfflineModeKey, false)) {
+            loadNetworkDataPhase(owner)
+        } else publishCurrent(generation, settings) {
+            starterSongs.compareAndSet(null, emptyList())
+        }
+        publishCurrent(generation, settings) { lastLoadAt = SystemClock.elapsedRealtime() }
     }
 
     private val _pagingFailed = MutableStateFlow(false)
@@ -1496,6 +1512,8 @@ class HomeViewModel @Inject constructor(
                 if (first) first = false
                 else {
                     settingsGeneration++
+                    isLoading.value = true
+                    homeLoadFailed.value = false
                     activeHomePass?.cancel()
                     clearArtistPages()
                     invalidatePage()
@@ -1514,6 +1532,12 @@ class HomeViewModel @Inject constructor(
                     musicVideos.value = null
                     starterSongs.value = null
                     allYtItems.value = emptyList()
+                    // Drop filtered local rows too; the new pass repopulates them.
+                    quickPicks.value = null
+                    forgottenFavorites.value = null
+                    keepListening.value = null
+                    mostPlayedSongsForHome.value = null
+                    allLocalItems.value = emptyList()
                     accountPlaylists.value = null
                     categoryParts.clear()
                     homeCategories.value = null
