@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_strict_provider_priority">Strikte Anbieterpriorität</string>
+    <string name="pippo_strict_provider_off">Schnelle Wiedergabe · intelligente Ausweichquellen</string>
+    <string name="pippo_strict_provider_on">Strikte Priorität · geordnete Ausweichquellen</string>
+    <string name="pippo_strict_provider_detail">Aus: bevorzugt Reihenfolge und Qualität mit kurzen Wartezeiten. Ein: hält die Reihenfolge ein; ist eine andere Quelle bereit, bleiben einer noch offenen höher priorisierten Suche 4,5 Sekunden ab Beginn. Ohne verfügbare Quelle kann die Suche bis zu 12 Sekunden dauern. Öffnen und Puffern können länger dauern. Nur für automatisches Streaming, nicht für Downloads oder manuelle Auswahl.</string>
+</resources>

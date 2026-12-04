@@ -896,7 +896,10 @@ class MusicService :
     private var artworkAheadJob: Job? = null
     private var readAheadPlan: Pair<Long, List<String>>? = null
     private var priorityRefreshPending = false
-    private var readAheadRetryPending = false
+    private var priorityRefreshJob: Job? = null
+    private val priorityRevision = MutableStateFlow(0L)
+    @Volatile private var readAheadRetryPending = false
+    private var readAheadPlanGeneration = 0L
     private var startupBufferingAt = 0L
     private var startupBufferingOccurrence = -1L
     private var artworkAheadUrl: String? = null
@@ -1103,7 +1106,7 @@ class MusicService :
     private data class WarmYouTubeKey(
         val mediaId: String, val quality: AudioQuality, val studio: Boolean,
         val network: android.net.Network?, val metered: Boolean, val account: Int?,
-        val dataSaver: Boolean, val ip: IpVersion,
+        val dataSaver: Boolean, val ip: IpVersion, val backend: String?,
     )
     private data class WarmYouTube(val key: WarmYouTubeKey, val data: YTPlayerUtils.PlaybackData, val expires: Long)
     private val warmYouTube = java.util.concurrent.ConcurrentHashMap<String, WarmYouTube>()
@@ -1115,6 +1118,7 @@ class MusicService :
         id, audioQuality, studioForVideos, connectivityManager.activeNetwork,
         connectivityManager.isActiveNetworkMetered, YouTube.cookie?.hashCode(),
         DataSaver.isActive(this), ipVersion,
+        dataStore.get(com.mochyy.mochymusic.constants.StreamBackendKey),
     )
 
     private suspend fun fetchYouTube(key: WarmYouTubeKey): Result<YTPlayerUtils.PlaybackData> =
@@ -1731,6 +1735,7 @@ class MusicService :
         }.distinctUntilChanged().collect(scope) { snapshot ->
             if (snapshot != lastPrioritySnapshot) {
                 lastPrioritySnapshot = snapshot
+                priorityRevision.value = priorityRevision.value + 1L
                 providerFallbackAttempts = 0
                 failedSources.clear()
                 warmedModules.clear()
@@ -1740,6 +1745,15 @@ class MusicService :
                 prefetchJob?.cancel()
                 priorityRefreshPending = true
                 refreshUpcomingPriorityIfSafe()
+                priorityRefreshJob?.cancel()
+                if (priorityRefreshPending) priorityRefreshJob = scope.launch {
+                    withTimeoutOrNull(30_000L) {
+                        while (priorityRefreshPending && !destroying) {
+                            delay(100L)
+                            refreshUpcomingPriorityIfSafe()
+                        }
+                    }
+                }
                 schedulePlaybackReadAhead()
             }
         }
@@ -3702,6 +3716,9 @@ class MusicService :
         routeRefreshJob?.cancel()
         routeRefreshJob = null
         providerOccurrence++
+        startupBufferingAt = 0L
+        startupBufferingOccurrence = -1L
+        lastAnnouncedSourceMediaId = null
         manualRoute.set(null)
         // Failures belong to the old queue occurrence, not the next play.
         failedSources.clear()
@@ -4094,7 +4111,7 @@ class MusicService :
         if (player !== this.player || destroying) return
         if (playerInitialized.value) {
             refreshUpcomingPriorityIfSafe()
-            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+            if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (player.playbackState == Player.STATE_BUFFERING && startupBufferingOccurrence != providerOccurrence) {
                     startupBufferingOccurrence = providerOccurrence
@@ -5381,6 +5398,8 @@ class MusicService :
         }
     }
 
+    private class PriorityConfigurationChanged : Exception()
+
     private suspend fun resolveQueueStream(
         mediaItem: MediaItem,
         preparedYouTube: java.util.concurrent.atomic.AtomicReference<WarmYouTube?>,
@@ -5396,14 +5415,38 @@ class MusicService :
             }
             val forced = handoff != null || savedIsUsable
             val providerSnapshot = playbackPrioritySnapshot()
+            val revision = priorityRevision.value
             var publishSelection: (() -> Unit)? = null
             preparedYouTube.set(null)
             val useCachedAudio = com.mochyy.mochymusic.utils.OfflineMode.isOn ||
                 (::connectivityObserver.isInitialized && !connectivityObserver.networkStatus.value)
             // A hand-off must prove the selected provider opens before it can commit.
-            val stream = (if (handoff == null && (!forced || useCachedAudio)) {
-                deviceStream(mediaItem, useCachedAudio)
-            } else null) ?: routeStream(mediaItem, preparedYouTube) { publishSelection = it }
+            val stream = try {
+                val device = if (handoff == null && (!forced || useCachedAudio))
+                    deviceStream(mediaItem, useCachedAudio) else null
+                if (device != null) device
+                else if (forced) routeStream(mediaItem, preparedYouTube, providerSnapshot) { publishSelection = it }
+                else kotlinx.coroutines.coroutineScope {
+                    // A setting change cancels the previous route immediately rather
+                    // than finishing its entire timeout and then resolving twice.
+                    val resolving = async {
+                        routeStream(mediaItem, preparedYouTube, providerSnapshot) { publishSelection = it }
+                    }
+                    val changed = async { priorityRevision.first { it != revision } }
+                    try {
+                        kotlinx.coroutines.selects.select<CustomStreamResult?> {
+                            resolving.onAwait { it }
+                            changed.onAwait { throw PriorityConfigurationChanged() }
+                        }
+                    } finally {
+                        resolving.cancel()
+                        changed.cancel()
+                    }
+                }
+            } catch (_: PriorityConfigurationChanged) {
+                currentCoroutineContext().ensureActive()
+                continue
+            }
             currentCoroutineContext().ensureActive()
             // A prepare may survive the change of queue occurrence. Resolve it again against
             // the current route instead of leaving its source without a timeline.
@@ -6245,6 +6288,8 @@ class MusicService :
         val plan = providerOccurrence to upcomingIds
         if (plan == readAheadPlan) return
         readAheadPlan = plan
+        val planGeneration = ++readAheadPlanGeneration
+        readAheadRetryPending = false
         readAheadJob?.cancel()
         val expired = readAheadAge.filter { (id, age) -> playedSequence - age >= 5 && id !in protectedReadAheadIds }.keys
         readAheadJob = scope.launch {
@@ -6273,7 +6318,10 @@ class MusicService :
                 // Give the next song first use of the read-ahead budget.
                 // The currently audible track already has Media3's normal buffering.
                 for ((index, item) in upcoming.withIndex()) {
-                    if (!allowed()) break
+                    if (!allowed()) {
+                        if (sourceModules.isForegroundResolving) readAheadRetryPending = true
+                        break
+                    }
                     try {
                         withTimeoutOrNull(UpcomingReadAheadSliceMs) { warmUpcomingTrack(item, ::allowed, cacheBytes = index == 0) }
                     } catch (error: Exception) {
@@ -6285,7 +6333,8 @@ class MusicService :
                 // competing full-file transfer, especially on slow unmetered connections.
             }
             } finally {
-                if (readAheadPlan == plan && readAheadRetryPending && isActive && !sourceModules.isForegroundResolving) {
+                if (planGeneration == readAheadPlanGeneration && readAheadPlan == plan &&
+                    readAheadRetryPending && isActive && !sourceModules.isForegroundResolving) {
                     readAheadRetryPending = false
                     readAheadPlan = null
                     scope.launch { schedulePlaybackReadAhead() }
@@ -6839,6 +6888,7 @@ class MusicService :
     private suspend fun routeStream(
         mediaItem: MediaItem,
         preparedYouTube: java.util.concurrent.atomic.AtomicReference<WarmYouTube?>,
+        configuration: Pair<List<SourceModules.PlaybackProvider>, Boolean>,
         publish: (() -> Unit) -> Unit,
     ): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
         val mediaId = mediaItem.mediaId
@@ -6872,17 +6922,11 @@ class MusicService :
         val skip = recentFailures(mediaId) + listOfNotNull(failedOverride)
         // a fresh lookup: a notice from one that never got to play no longer holds
         if (skip.isEmpty()) decoderNotices.remove(mediaId)
-        var automaticSkip = skip
-        var configuration = playbackPrioritySnapshot()
+        val automaticSkip = skip
         while (true) {
             currentCoroutineContext().ensureActive()
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
-            val latestConfiguration = playbackPrioritySnapshot()
-            if (configuration != latestConfiguration) {
-                configuration = latestConfiguration
-                // Earlier misses belong to the previous settings snapshot.
-                automaticSkip = recentFailures(mediaId) + listOfNotNull(failedOverride)
-            }
+            if (configuration != playbackPrioritySnapshot()) throw PriorityConfigurationChanged()
             val order = configuration.first.filterNot { it.id in automaticSkip }
             val track = trackQueryOf(mediaId, mediaItem.metadata)
             preparedYouTube.set(null)
@@ -6899,7 +6943,7 @@ class MusicService :
                 validateYouTube = { canResolveOrderedYouTube(mediaId) { preparedYouTube.set(it) } }) { id, passed ->
                 rejected = id to passed
             }
-            if (configuration != playbackPrioritySnapshot()) continue
+            if (configuration != playbackPrioritySnapshot()) throw PriorityConfigurationChanged()
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
             when (route) {
                 is SourceModules.Route.Module -> {
@@ -6939,10 +6983,16 @@ class MusicService :
     private suspend fun canResolveOrderedYouTube(mediaId: String, onPrepared: (WarmYouTube) -> Unit): Boolean {
         while (true) {
             val key = warmYouTubeKey(mediaId)
-            val cached = cachedYouTube(mediaId) != null || warmYouTube[mediaId]?.let {
-                it.key == key && it.expires > android.os.SystemClock.elapsedRealtime()
-            } == true
-            if (cached && mediaId !in bypassCacheForQualityChange) return true
+            if (mediaId !in bypassCacheForQualityChange) {
+                val warm = warmYouTube[mediaId]?.takeIf {
+                    it.key == key && it.expires > android.os.SystemClock.elapsedRealtime() + 1_000L
+                }
+                if (warm != null) {
+                    onPrepared(warm)
+                    return true
+                }
+                if (cachedYouTube(mediaId)?.let { it.expiresAt > android.os.SystemClock.elapsedRealtime() + 1_000L } == true) return true
+            }
             val data = withTimeoutOrNull(12_000L) { lookupYouTube(key).getOrNull() }
             currentCoroutineContext().ensureActive()
             if (key != warmYouTubeKey(mediaId)) continue

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pippo_strict_provider_priority">Priorité stricte des fournisseurs</string>
+    <string name="pippo_strict_provider_off">Lecture rapide · alternatives intelligentes</string>
+    <string name="pippo_strict_provider_on">Priorité stricte · alternatives ordonnées</string>
+    <string name="pippo_strict_provider_detail">Désactivé : privilégie les sources et la qualité avec des attentes courtes. Activé : respecte l’ordre ; si une autre source est prête, la recherche prioritaire en attente dispose de 4,5 secondes depuis le début. Sans source prête, la recherche peut durer 12 secondes. Ouverture et mise en mémoire tampon peuvent prendre plus de temps. Pour la lecture automatique uniquement, pas les téléchargements ni le choix manuel.</string>
+</resources>

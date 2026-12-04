@@ -69,9 +69,13 @@ class DynamicResolvingMediaSource(
 
         fetchScope.launch {
             val mediaId = originalMediaItem.mediaId
+            val started = android.os.SystemClock.elapsedRealtime()
             try {
                 val result = fetcherAction(mediaId)
                 ensureActive()
+                com.mochyy.mochymusic.utils.PlaybackLogManager.log(
+                    com.mochyy.mochymusic.utils.PlaybackLogLevel.DEBUG, "Media source resolved",
+                    "Preparation: " + (android.os.SystemClock.elapsedRealtime() - started) + " ms")
                 openResolvedStream(gen, mediaId, result)
             } catch (e: Exception) {
                 // A provider may cancel its own request. A live MediaSource still has to
