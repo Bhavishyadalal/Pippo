@@ -19,10 +19,20 @@ private fun updateFiles(context: Context): List<File> = buildList {
 
 fun getDownloadedApkCount(context: Context): Int = updateFiles(context).size
 
-fun clearDownloadedApks(context: Context): Boolean =
-    updateFiles(context).map { it.delete() }.all { it }
+fun clearDownloadedApks(context: Context): Boolean {
+    if (UpdateTransfer.state.value.running || UpdateTransfer.installationInProgress || !downloadLock.tryLock()) return false
+    return try {
+        updateFiles(context).map { it.delete() }.all { it }.also { UpdateTransfer.filesCleared() }
+    }
+    finally { downloadLock.unlock() }
+}
 
 fun autoClearOldApks(context: Context) {
-    val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
-    updateFiles(context).filter { it.lastModified() < cutoff }.forEach { it.delete() }
+    if (UpdateTransfer.state.value.running || UpdateTransfer.installationInProgress || !downloadLock.tryLock()) return
+    try {
+        val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        updateFiles(context).filter { it.lastModified() < cutoff }.forEach { it.delete() }
+        getDownloadedApksDir(context).listFiles { file -> file.isFile && file.name.startsWith("download-") }
+            ?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+    } finally { downloadLock.unlock() }
 }

@@ -134,6 +134,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.navigation.NavHostController
@@ -312,6 +313,7 @@ class MainActivity : ComponentActivity() {
 
     /** Bumped when launched from an update notification; the composition opens the version sheet. */
     private var openUpdateRequests by mutableStateOf(0)
+    private var lastLaunchUpdateCheck = -1L
 
     // the device link's notification asks for its sheet through this
     private var openDevicesRequests by mutableStateOf(0)
@@ -372,7 +374,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastLaunchUpdateCheck < 0 || now - lastLaunchUpdateCheck >= 30_000L) lifecycleScope.launch {
+            lastLaunchUpdateCheck = now
             val result = com.mochyy.mochymusic.core.updater.refreshAppUpdate(applicationContext, force = true)
             val release = (result as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
             if (release != null && getUpdateNotificationsSetting(applicationContext)) {
@@ -1759,7 +1763,9 @@ private fun HomeUpdatePrompt(currentRoute: String?) {
     )
     val (userName) = rememberPreference(com.mochyy.mochymusic.constants.UsernameKey, "")
 
-    val release = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
+    val transfer by com.mochyy.mochymusic.core.updater.UpdateTransfer.state.collectAsStateWithLifecycle()
+    val release = transfer.release.takeIf { transfer.running || transfer.ready }
+        ?: (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
     var dismissed by rememberSaveable(release?.tag) { mutableStateOf(false) }
     val snoozePrefs = remember(context) { context.getSharedPreferences("pippo_update_prompt", android.content.Context.MODE_PRIVATE) }
     val snoozeTag = snoozePrefs.getString("tag", null)

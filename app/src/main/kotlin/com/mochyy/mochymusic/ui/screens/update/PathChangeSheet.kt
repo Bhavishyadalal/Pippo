@@ -100,7 +100,7 @@ private fun PathChangeContent(toNightly: Boolean) {
             // the title over the picture, and the question right where the picture has faded out
             Column(Modifier.heightIn(min = artHeight - PopupSheetHandleHeight).padding(top = 38.dp, bottom = 20.dp)) {
                 Text(
-                    stringResource(if (toNightly) R.string.channel_nightly_title else R.string.channel_release_title),
+                    stringResource(if (toNightly) R.string.pippo_update_beta_title else R.string.channel_release_title),
                     fontSize = 36.sp,
                     lineHeight = 38.sp,
                     fontWeight = FontWeight.Bold,
@@ -109,7 +109,7 @@ private fun PathChangeContent(toNightly: Boolean) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    stringResource(if (toNightly) R.string.channel_nightly_tagline else R.string.channel_release_tagline),
+                    stringResource(if (toNightly) R.string.pippo_update_beta_tagline else R.string.channel_release_tagline),
                     fontSize = 15.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -118,7 +118,7 @@ private fun PathChangeContent(toNightly: Boolean) {
                 )
             }
             Text(
-                stringResource(R.string.channel_nightly_question),
+                stringResource(R.string.pippo_update_channel_question),
                 fontSize = 36.sp,
                 lineHeight = 38.sp,
                 fontWeight = FontWeight.Bold,
@@ -127,7 +127,7 @@ private fun PathChangeContent(toNightly: Boolean) {
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                stringResource(if (toNightly) R.string.channel_nightly_warning else R.string.channel_release_warning),
+                stringResource(if (toNightly) R.string.pippo_update_beta_warning else R.string.channel_release_warning),
                 fontSize = 15.sp,
                 lineHeight = 18.sp,
                 fontWeight = FontWeight.SemiBold,
