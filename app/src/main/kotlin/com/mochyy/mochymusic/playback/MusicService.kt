@@ -4425,16 +4425,14 @@ class MusicService :
         publishPresence()
     }
 
-    private fun getHttpResponseCode(error: PlaybackException): Int? {
-        var cause: Throwable? = error.cause
-        while (cause != null) {
-            if (cause is HttpDataSource.InvalidResponseCodeException) {
-                return cause.responseCode
-            }
-            cause = cause.cause
-        }
-        return null
-    }
+    private fun getHttpResponseCode(error: Throwable): Int? =
+        generateSequence(error) { it.cause?.takeUnless { cause -> cause === it } }
+            .take(16)
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull()?.responseCode
+
+    private fun playbackFailureDetail(error: PlaybackException): String =
+        getHttpResponseCode(error)?.let { "HTTP $it · ${error.errorCodeName}" } ?: error.errorCodeName
 
     private fun isExpiredUrlError(error: PlaybackException): Boolean {
         val responseCode = getHttpResponseCode(error)
@@ -4523,7 +4521,7 @@ class MusicService :
             if (providerHandoffHost.currentTarget() == handoff.target) {
                 if (!outputError) discardFailedRendition(handoff.stream?.cacheKey)
                 handoff.ready.complete(ProviderSwitch.HandoffResult.Failed(
-                    getString(R.string.pc_force_player_error, error.errorCodeName)
+                    getString(R.string.pc_force_player_error, playbackFailureDetail(error))
                 ))
                 return
             }
@@ -4620,16 +4618,26 @@ class MusicService :
 
         val httpCode = getHttpResponseCode(error)
         val badContainer = isContainerParseError(error)
-        val freshLink = httpCode == 401 || isExpiredUrlError(error) || isPageReloadError(error)
+        val freshLink = !onPhone && (httpCode == 401 || isExpiredUrlError(error) || isPageReloadError(error))
+        val missingRendition = !onPhone && httpCode in setOf(404, 410)
         val rangeRejected = isRangeNotSatisfiableError(error)
         val transientRead = !onPhone && isNetworkRelatedError(error)
         val retryCount = mediaId?.let(currentMediaIdRetryCount::get) ?: 0
         // A stale link, rejected range or dropped connection gets a fresh attempt on this source.
-        if (mediaId != null && retryCount == 0 && (freshLink || rangeRejected || transientRead)) {
+        if (mediaId != null && retryCount == 0 && !missingRendition &&
+            (freshLink || rangeRejected || transientRead)) {
             retryStreamRead(mediaId, discardBytes = rangeRejected)
             return
         }
         if (mediaId != null && forceFallBack(mediaId, announce = !decoderNotices.containsKey(mediaId))) return
+
+        // A missing or removed resource is not a transient read. Do not repeatedly
+        // reopen the same rejected URL after eligible provider fallback is exhausted.
+        if (mediaId != null && missingRendition) {
+            markSongAsFailed(mediaId)
+            failStream()
+            return
+        }
 
         if (mediaId != null && hasExceededRetryLimit(mediaId)) {
             markSongAsFailed(mediaId)
@@ -5411,6 +5419,10 @@ class MusicService :
             if (generateSequence<Throwable>(info.exception) { it.cause }.any { it is NoProviderException }) {
                 return C.TIME_UNSET
             }
+            // The service must handle rejected/removed URLs and invalid ranges.
+            // Repeating the identical HTTP request inside Media3 delays recovery
+            // and manual source-switch rollback without fixing the rejection.
+            if (getHttpResponseCode(info.exception) in setOf(401, 403, 404, 410, 416)) return C.TIME_UNSET
             return super.getRetryDelayMsFor(info)
         }
     }
