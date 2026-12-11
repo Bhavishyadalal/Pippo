@@ -1,9 +1,9 @@
 # Pippo source download
 
-[Download Pippo-0.1.8-Source.zip](Pippo-0.1.8-Source.zip) · 22.1 MB
+[Download Pippo-0.1.9-Source.zip](Pippo-0.1.9-Source.zip) · 22.15 MB
 
-This ZIP packages the Android app, module and provider source, Gradle wrapper and build configuration, runtime assets, and licenses from `stable-0.1.8` at [`ceaef5a9`](https://github.com/Bhavishyadalal/Pippo/commit/ceaef5a986688faa2adcc8be293b0b13ae6e337c). It includes the [playback transition hotfix](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52) and excludes historical archives, design mockups, and store screenshots.
+This ZIP packages the Android app, modules, providers, runtime assets, Gradle wrapper and build configuration, and upstream licenses from [stable-0.1.9 at `4f8e80f4`](https://github.com/Bhavishyadalal/Pippo/commit/4f8e80f4d6aeaedb127f8b00e5340ef807ec588c). It excludes historical archives, design mockups, store screenshots, and compiled APKs. The branch-aware Gradle resolver defaults to the beta label when building from a standalone ZIP extraction without Git branch metadata.
 
-**SHA-256** `9e3efb021ffa35dddcb9cdbd9dc0b64ef68e34a6440c76d7193dda54902139e8`
+**SHA-256** `3907df777c4abb4e34bb758885c29b86f5d4442642bc4e1f95e5de7c179e3e80`
 
-[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md) · [Published APK and its separate checksum](https://pippo-listening.vercel.app/download.html)
+[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md) · [Published APK](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9)
