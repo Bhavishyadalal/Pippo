@@ -1,0 +1,23 @@
+test_all_disabled (__main__.PolicyTests.test_all_disabled) ... ok
+test_automatic_bitrate (__main__.PolicyTests.test_automatic_bitrate) ... ok
+test_automatic_lossless (__main__.PolicyTests.test_automatic_lossless) ... ok
+test_bad_recommendations (__main__.PolicyTests.test_bad_recommendations) ... ok
+test_corrupt_config (__main__.PolicyTests.test_corrupt_config) ... ok
+test_disabled_exclusive (__main__.PolicyTests.test_disabled_exclusive) ... ok
+test_duplicate_order (__main__.PolicyTests.test_duplicate_order) ... ok
+test_duration_mismatch (__main__.PolicyTests.test_duration_mismatch) ... ok
+test_exclusive_failure_no_fallback (__main__.PolicyTests.test_exclusive_failure_no_fallback) ... ok
+test_global_quality_reset (__main__.PolicyTests.test_global_quality_reset) ... ok
+test_independent_catalog_and_playback (__main__.PolicyTests.test_independent_catalog_and_playback) ... ok
+test_invalid_catalog_shape (__main__.PolicyTests.test_invalid_catalog_shape) ... ok
+test_legacy_mode (__main__.PolicyTests.test_legacy_mode) ... ok
+test_no_fallback_excluded (__main__.PolicyTests.test_no_fallback_excluded) ... ok
+test_order_and_url_privacy (__main__.PolicyTests.test_order_and_url_privacy) ... ok
+test_override_quality (__main__.PolicyTests.test_override_quality) ... ok
+test_priority (__main__.PolicyTests.test_priority) ... ok
+test_unsupported_quality_is_removed (__main__.PolicyTests.test_unsupported_quality_is_removed) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.002s
+
+OK

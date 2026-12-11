@@ -1,0 +1,74 @@
+{
+  "checks": [
+    "permission decline makes no request",
+    "Saavn ID and full metadata submitted",
+    "fallback source and percent rendered",
+    "fixed order shown",
+    "quick save disabled while active",
+    "cross-tab save status",
+    "M4A estimate honest",
+    "audio tab full metadata",
+    "download job provider stage",
+    "Library source metadata",
+    "compact source card no overflow",
+    "engine order shown",
+    "uninstalled bridge shown accurately",
+    "compact engine list no overflow",
+    "no uncaught errors"
+  ],
+  "errors": [],
+  "requests": [
+    [
+      "player",
+      {
+        "track": {
+          "id": "saavn-dGVzdA",
+          "title": "Original test recording",
+          "sub": "Amber test artist",
+          "dur": "0:45",
+          "thumb": "https://c.saavncdn.com/fixture.jpg",
+          "catalog": "jiosaavn"
+        },
+        "authorized": true
+      }
+    ],
+    [
+      "audio",
+      {
+        "id": "abcdefghijk",
+        "title": "Original recording",
+        "track": {
+          "kind": "video",
+          "id": "abcdefghijk",
+          "title": "Original recording",
+          "channel": "Amber test artist",
+          "duration": "0:45",
+          "seconds": 45,
+          "thumbnail": "https://c.saavncdn.com/fixture.jpg",
+          "videos": [
+            {
+              "id": "18",
+              "height": 360,
+              "width": 640,
+              "fps": 30,
+              "codec": "H.264",
+              "ext": "mp4",
+              "tbr": 100,
+              "hdr": "",
+              "has_audio": true,
+              "size": 1000000,
+              "approx": true
+            }
+          ],
+          "audios": [],
+          "ffmpeg": true
+        },
+        "authorized": true,
+        "mode": "audio",
+        "audio_fmt": "m4a",
+        "label": "M4A audio",
+        "size": 0
+      }
+    ]
+  ]
+}

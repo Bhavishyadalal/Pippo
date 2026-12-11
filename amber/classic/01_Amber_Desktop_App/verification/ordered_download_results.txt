@@ -1,0 +1,24 @@
+test_all_fail_cleanup (__main__.ExportTests.test_all_fail_cleanup) ... ok
+test_cancel_before (__main__.ExportTests.test_cancel_before) ... ok
+test_cancel_during_transfer (__main__.ExportTests.test_cancel_during_transfer) ... ok
+test_concurrent_same_id (__main__.ExportTests.test_concurrent_same_id) ... ok
+test_html_fallback (__main__.ExportTests.test_html_fallback) ... ok
+test_http_fallback (__main__.ExportTests.test_http_fallback) ... ok
+test_invalid_audio_fallback (__main__.ExportTests.test_invalid_audio_fallback) ... ok
+test_missing_primary (__main__.ExportTests.test_missing_primary) ... ok
+test_mp3 (__main__.ExportTests.test_mp3) ... ok
+test_opus (__main__.ExportTests.test_opus) ... ok
+test_primary_and_quality (__main__.ExportTests.test_primary_and_quality) ... ok
+test_progress_stages (__main__.ExportTests.test_progress_stages) ... ok
+test_reject_live_and_bad_ids (__main__.ExportTests.test_reject_live_and_bad_ids) ... ok
+test_reuse_existing (__main__.ExportTests.test_reuse_existing) ... ok
+test_truncated_fallback (__main__.ExportTests.test_truncated_fallback) ... ok
+test_both_routes_delegate (__main__.WiringTests.test_both_routes_delegate) ... ok
+test_incomplete_hidden (__main__.WiringTests.test_incomplete_hidden) ... ok
+test_permission_and_local_rejected (__main__.WiringTests.test_permission_and_local_rejected) ... ok
+test_save_id_and_find (__main__.WiringTests.test_save_id_and_find) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 4.554s
+
+OK

@@ -1,0 +1,78 @@
+{
+  "checks": [
+    "JioSaavn cover rendered",
+    "only fixed providers",
+    "obsolete controls absent",
+    "global quality saved",
+    "per-provider override",
+    "quality reset request",
+    "failed playback falls back to YouTube",
+    "no uncaught page errors"
+  ],
+  "errors": [],
+  "requests": [
+    [
+      "settings",
+      {
+        "quality": "medium"
+      }
+    ],
+    [
+      "settings",
+      {
+        "provider_quality": {
+          "jiosaavn": "low"
+        }
+      }
+    ],
+    [
+      "settings",
+      {
+        "provider_quality": {
+          "jiosaavn": "global"
+        }
+      }
+    ],
+    [
+      "settings",
+      {
+        "quality": "high"
+      }
+    ],
+    [
+      "resolve",
+      {
+        "track": {
+          "id": "saavn-dGVzdA",
+          "title": "One Kiss",
+          "sub": "Calvin Harris, Dua Lipa",
+          "dur": "0:45",
+          "thumb": "https://c.saavncdn.com/fixture-150x150.jpg",
+          "catalog": "jiosaavn"
+        },
+        "refresh": false,
+        "exclude": [],
+        "provider": null
+      }
+    ],
+    [
+      "resolve",
+      {
+        "track": {
+          "id": "saavn-dGVzdA",
+          "title": "One Kiss",
+          "sub": "Calvin Harris, Dua Lipa",
+          "dur": "0:45",
+          "thumb": "https://c.saavncdn.com/fixture-150x150.jpg",
+          "catalog": "jiosaavn",
+          "resolvedArtwork": "https://c.saavncdn.com/fixture-150x150.jpg"
+        },
+        "refresh": true,
+        "exclude": [
+          "jiosaavn"
+        ],
+        "provider": null
+      }
+    ]
+  ]
+}

@@ -1,0 +1,23 @@
+test_invalid_response (__main__.BridgeBoundaryTests.test_invalid_response) ... ok
+test_process_validation (__main__.BridgeBoundaryTests.test_process_validation) ... ok
+test_timeout (__main__.BridgeBoundaryTests.test_timeout) ... ok
+test_classic_fallback (__main__.EngineTests.test_classic_fallback) ... ok
+test_exhausted (__main__.EngineTests.test_exhausted) ... ok
+test_final_fallback (__main__.EngineTests.test_final_fallback) ... ok
+test_innertubex_first (__main__.EngineTests.test_innertubex_first) ... ok
+test_invalid_engine_url (__main__.EngineTests.test_invalid_engine_url) ... ok
+test_live_skips_bridge (__main__.EngineTests.test_live_skips_bridge) ... ok
+test_manual_youtube (__main__.EngineTests.test_manual_youtube) ... ok
+test_no_bridge (__main__.EngineTests.test_no_bridge) ... ok
+test_primary_order (__main__.EngineTests.test_primary_order) ... ok
+test_quality (__main__.EngineTests.test_quality) ... ok
+test_recover_after_classic_failure (__main__.EngineTests.test_recover_after_classic_failure) ... ok
+test_recover_after_inner_failure (__main__.EngineTests.test_recover_after_inner_failure) ... ok
+test_retry_not_cached_as_preferred (__main__.EngineTests.test_retry_not_cached_as_preferred) ... ok
+test_status (__main__.EngineTests.test_status) ... ok
+test_transfer_failure_advances_engine (__main__.ExportEngineTests.test_transfer_failure_advances_engine) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.468s
+
+OK

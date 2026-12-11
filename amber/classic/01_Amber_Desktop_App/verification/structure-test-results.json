@@ -1,0 +1,21 @@
+{
+  "checks": [
+    {
+      "test": "Original UI styles preserved",
+      "pass": true
+    },
+    {
+      "test": "Original native window dimensions preserved",
+      "pass": true
+    }
+  ],
+  "dimensions": {
+    "width": 480,
+    "height": 860,
+    "min_size": [
+      360,
+      600
+    ],
+    "background_color": "#150f1b"
+  }
+}

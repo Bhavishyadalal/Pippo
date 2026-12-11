@@ -1,0 +1,27 @@
+test_art_candidates (__main__.PolicyTests.test_art_candidates) ... ok
+test_artwork_allowlist (__main__.PolicyTests.test_artwork_allowlist) ... ok
+test_bad_recommendations (__main__.PolicyTests.test_bad_recommendations) ... ok
+test_both_fail (__main__.PolicyTests.test_both_fail) ... ok
+test_config_view (__main__.PolicyTests.test_config_view) ... ok
+test_corrupt_config (__main__.PolicyTests.test_corrupt_config) ... ok
+test_default_order (__main__.PolicyTests.test_default_order) ... ok
+test_exception_fallback (__main__.PolicyTests.test_exception_fallback) ... ok
+test_exclude_both (__main__.PolicyTests.test_exclude_both) ... ok
+test_exclude_failed (__main__.PolicyTests.test_exclude_failed) ... ok
+test_fallback (__main__.PolicyTests.test_fallback) ... ok
+test_independent_search_mode (__main__.PolicyTests.test_independent_search_mode) ... ok
+test_live (__main__.PolicyTests.test_live) ... ok
+test_manual (__main__.PolicyTests.test_manual) ... ok
+test_manual_failure (__main__.PolicyTests.test_manual_failure) ... ok
+test_no_fallback_cache (__main__.PolicyTests.test_no_fallback_cache) ... ok
+test_old_configuration (__main__.PolicyTests.test_old_configuration) ... ok
+test_preferred_cache (__main__.PolicyTests.test_preferred_cache) ... ok
+test_quality_override (__main__.PolicyTests.test_quality_override) ... ok
+test_reset_quality (__main__.PolicyTests.test_reset_quality) ... ok
+test_score_mismatch (__main__.PolicyTests.test_score_mismatch) ... ok
+test_unknown_provider (__main__.PolicyTests.test_unknown_provider) ... ok
+
+----------------------------------------------------------------------
+Ran 22 tests in 0.072s
+
+OK

@@ -1,0 +1,16 @@
+{
+  "checks": [
+    "7 provider rows",
+    "boundary controls disabled",
+    "priority buttons persisted",
+    "drag persisted",
+    "quality override persisted",
+    "strict controls disabled",
+    "disabled strict provider warning",
+    "failed save rollback",
+    "reset order",
+    "narrow provider layout no horizontal overflow"
+  ],
+  "page_errors": [],
+  "mocked": true
+}

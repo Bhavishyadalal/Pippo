@@ -1,0 +1,29 @@
+EARLIER RELEASE NOTES — read UX_AND_COEXISTENCE_UPDATE.txt for the current release.
+
+AMBER — CLASSIC UI / RELIABILITY UPDATE
+
+This is a separate branch based on the pre-redesign amber_app.py from your original project ZIP. The static UI markup, every stylesheet, navigation layout, custom cursor default, visual effects, controls and original 480 x 860 window settings are preserved. It does not contain the redesigned sidebar, palette controls or new workspace layout.
+
+WHAT WAS FIXED
+- Failed, timed-out and unreadable API requests now recover instead of leaving controls disabled.
+- Home no longer loads twice on startup or reloads unnecessarily on every visit. Backend shelf requests run concurrently, and successful results are cached with expiry and request coalescing.
+- Clearing a search invalidates pending results, preventing them from reappearing afterward.
+- Queue, likes and history saves are serialized so an older save cannot overwrite newer edits. Failed saves retry automatically, with a bounded retry count and failure feedback.
+- Concurrent config/preferences changes retain independent settings.
+- Resume/retry waits for the existing download worker to release its partial files; cancellation no longer deletes files while that worker is using them. Late cancellations also clean up safely.
+- Audio cache writes validate byte ranges, correctly handle full responses after partial responses, and never commit a final chunk after cancellation. Skip-back can restart a cancelled cache task; duplicate queue entries are removed.
+- Failed refresh, preference, cache and sound-delete operations are not reported as successful.
+- Empty/private playlists render feedback rather than crashing the Download view.
+- Library refresh notices changed track metadata/artwork, even if the file size has not changed.
+- Shuffle uses an unbiased Fisher-Yates shuffle.
+- The existing sound editor keeps keyboard focus inside it and restores focus when closed. Player shortcuts no longer interfere with the editor.
+- Playback progress updates do less repeated rendering work while keeping the same controls and appearance.
+
+USE
+Use 01_Amber_Desktop_App/amber_app.py from this ZIP, or rename the separate amber_app_classic_fixed.py download to amber_app.py in your existing app folder. Keep the original vendor folder and other project files. Run normally using the existing instructions. If using an EXE, rebuild it with the supplied build script; replacing a source file does not update an already-built EXE.
+
+VALIDATION
+20 targeted regression checks passed: 10 isolated production-backend tests, 8 browser UI behavior checks and 2 browser persistence checks. Python compilation and syntax checks for all four embedded script blocks passed. Static UI markup/styles and the main/window configuration match the original exactly. All seven views were compared at the original narrow window size and a larger desktop size using sample media.
+
+LIMITS
+Browser previews and tests use local sample media/responses. The real Windows WebView, VB-Cable routing, OS hotkeys, FFmpeg conversions, live YouTube downloads and real phone pairing still require testing on your PC. This update repairs the tested issues; it does not claim every possible bug is eliminated.

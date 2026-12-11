@@ -1,0 +1,7 @@
+# Optional Amber JVM resolver
+
+This is source integration, not a prebuilt or verified desktop engine. The existing Python app needs no Java to run. For developers with JDK 21 and a Gradle version compatible with Kotlin 2.4.21, run `gradle installDist` in this directory. Confirm dependency resolution and compile errors before distributing. The Python app detects the resulting `build/install/amber-resolver/lib` folder and Java on PATH. The PyInstaller spec includes this folder when built before packaging. Rebuild Amber after adding it; Java is not bundled. No automatic installation or network bootstrap occurs on playback.
+
+The bridge is intentionally direct-audio-only. InnerTubeX uses its published guest API without custom authentication or token providers; Classic direct is a conservative adaptation rather than a full port of Pippo's Android client walk. Unsupported media, failed requests, absent JARs or timeouts fall through to the existing yt-dlp path. Use only recordings you have authorization to access/save, following service terms. No signed URLs or cookies are written to logs.
+
+Upstream: https://github.com/MetrolistGroup/innertubex/tree/v0.11.6 (GPL-3.0); this bridge is GPL-3.0-only. Preserve upstream licenses and provide corresponding source when distributing a combined or linked binary as required by the relevant licenses. Upstream API/Gradle coordinates were checked against the tag, but this bridge could not be compiled in the current environment because dependency downloads/Gradle were unavailable.

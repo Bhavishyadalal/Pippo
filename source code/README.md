@@ -48,6 +48,12 @@ The ZIP contains the complete tracked source from the [stable snapshot](https://
 
 ## Amber Classic and Studio for desktop
 
+[Download the latest Amber Classic and Studio source bundle](Amber-Classic-and-Studio-Multi-Engine-Source.zip) · [Browse both editions and build instructions](../amber/README.md)
+
+**SHA-256** `026d128bf20be58ce97dc33649a5db8f0dd48105e7bb01e2de74b719dab037ba`
+
+### Previous Amber source bundle
+
 [Download both updated Amber editions](Amber_Both_UI_Versions_Music_Sources.zip) with music source settings, playback source and quality badges, and Home and queue recommendations. The ZIP contains both source packages and Windows rebuild instructions.
 
 **SHA-256** `49442ccbd8c82eedf46c825f35dc5f4efdca79215a9ea0223a424e0dcbbc0d39`
