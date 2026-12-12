@@ -75,7 +75,9 @@ class PrecisionSink(
         val hiRes = workable && Util.isEncodingHighResolutionPcm(encoding)
         val target = configuredTarget?.takeIf { workable && it != format.sampleRate }
         val nextResampler = target?.let {
-            resampler?.takeIf { r -> r.inRate == format.sampleRate && r.outRate == it }
+            resampler?.takeIf { r ->
+                r.inRate == format.sampleRate && r.outRate == it && r.channels == format.channelCount
+            }
                 ?: SincResampler.create(format.sampleRate, it, format.channelCount)
         }
         val reworked = nextResampler != null || hiRes

@@ -83,6 +83,8 @@ class CrossmixClockSink(
     }
 
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        // The first timestamp in the next stream can equal the last one in the old stream.
+        lastTimestampUs = Long.MIN_VALUE
         processor.onStreamOffset(outputStreamOffsetUs)
         spectrum?.onStreamOffset(outputStreamOffsetUs)
         super.setOutputStreamOffsetUs(outputStreamOffsetUs)

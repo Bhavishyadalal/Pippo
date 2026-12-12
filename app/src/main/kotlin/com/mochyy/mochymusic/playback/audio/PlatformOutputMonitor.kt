@@ -49,6 +49,9 @@ internal class PlatformOutputMonitor(onRouteChanged: (PlatformOutputMonitor) -> 
             .onFailure { timber.log.Timber.w(it, "Could not remove audio route listener") }
     }
 
+    // Serialize the read and registration retry with attach(). Otherwise a sample
+    // of the retiring track can replace the newly attached track and its listener.
+    @Synchronized
     fun sample(): Sample? {
         val track = current.get() ?: return null
         attach(track)

@@ -153,7 +153,9 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
 
     fun onStreamOffset(offsetUs: Long) {
         // A correction derived from the old stream offset can leave the next track muted.
-        if (offsetUs != streamOffsetUs) clockCorrectionMs = 0.0
+        clockCorrectionMs = 0.0
+        clockValid = false
+        pendingTimestampUs = Long.MIN_VALUE
         streamOffsetUs = offsetUs
     }
 
