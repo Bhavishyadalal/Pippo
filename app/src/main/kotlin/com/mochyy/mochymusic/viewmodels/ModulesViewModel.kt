@@ -30,6 +30,7 @@ import com.mochyy.mochymusic.modules.CatalogModule
 import com.mochyy.mochymusic.modules.ModuleCatalog
 import com.mochyy.mochymusic.modules.ModuleRegistry
 import com.mochyy.mochymusic.modules.SourceModules
+import com.mochyy.mochymusic.modules.web.WebModule
 import com.music.innertube.models.SongItem
 import org.json.JSONObject
 import com.mochyy.mochymusic.playback.custom.WidevineDrm
@@ -449,7 +450,20 @@ class ModulesViewModel @Inject constructor(
                 // decrypted nothing, so the test ends by really decoding the start of the song
                 if (stream != null && licensed) {
                     report(DiagnosticStep("Play", null, "Decoding the start of the song, muted…"))
-                    val outcome = runCatching { checkPlayback(stream) }
+                    val outcome = runCatching {
+                        try {
+                            checkPlayback(stream)
+                        } catch (denied: AudioDenied) {
+                            if (module !is WebModule || !module.rejectRelayStream(stream.url)) throw denied
+                            report(DiagnosticStep("Play", null, "HTTP ${denied.code} · Checking another Relay source…"))
+                            val retry = withContext(Dispatchers.IO) {
+                                module.resolve(track, modules.playbackPicks(id, module))
+                            }
+                            val alternate = (retry as? ResolveResult.Found)?.stream ?: throw denied
+                            report(DiagnosticStep("Stream", true, alternate.qualityLabel))
+                            checkPlayback(alternate)
+                        }
+                    }
                     currentCoroutineContext().ensureActive()
                     report(
                         outcome.fold(
@@ -519,6 +533,9 @@ class ModulesViewModel @Inject constructor(
         _steps.value = list
     }
 
+    private class AudioDenied(val code: Int) :
+        java.io.IOException("Audio server denied playback (HTTP $code)")
+
     /**
      * Plays the stream in a throwaway, muted player until two seconds have been decoded: the
      * whole path playback takes (playlist, segments, DRM sessions, the decoder), nothing faked.
@@ -554,8 +571,11 @@ class ModulesViewModel @Inject constructor(
             val deadline = System.currentTimeMillis() + 20_000
             while (System.currentTimeMillis() < deadline) {
                 error?.let { e ->
-                    android.util.Log.w("ModuleTest", "Test playback failed", e)
-                    throw java.io.IOException(generateSequence<Throwable>(e) { it.cause }.last().message ?: e.errorCodeName)
+                    val causes = generateSequence<Throwable>(e) { it.cause }.take(16).toList()
+                    val status = causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                        .firstOrNull()?.responseCode
+                    if (status != null && (status == 401 || status == 403)) throw AudioDenied(status)
+                    throw java.io.IOException(causes.last().message ?: e.errorCodeName)
                 }
                 if (player.currentPosition >= 2_000) return "Decoded ${player.currentPosition / 1000} s here (${stream.qualityLabel})"
                 kotlinx.coroutines.delay(200)

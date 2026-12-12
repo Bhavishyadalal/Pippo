@@ -253,6 +253,7 @@ import com.mochyy.mochymusic.constants.MaxSongCacheSizeKey
 import com.mochyy.mochymusic.constants.DataSaverKey
 import com.mochyy.mochymusic.constants.DataSaverMobileOnlyKey
 import com.mochyy.mochymusic.modules.SourceModules
+import com.mochyy.mochymusic.modules.web.WebModule
 import com.mochyy.mochymusic.module.StreamFormat
 import com.mochyy.mochymusic.utils.DataSaver
 import com.mochyy.mochymusic.constants.transitionModeOf
@@ -870,6 +871,7 @@ class MusicService :
 
     private class ProviderHandoff(val target: ProviderSwitch.Target, val route: ForcedRoute) {
         val ready = CompletableDeferred<ProviderSwitch.HandoffResult>()
+        var retryRelay = false
         @Volatile var resolvedFrom: PlayingFrom? = null
         @Volatile var facts: StreamFacts? = null
         @Volatile var youtube: YTPlayerUtils.PlaybackData? = null
@@ -4519,6 +4521,10 @@ class MusicService :
 
         providerHandoff?.let { handoff ->
             if (providerHandoffHost.currentTarget() == handoff.target) {
+                if (getHttpResponseCode(error) in setOf(401, 403)) {
+                    val module = sourceModules.module(handoff.route.providerId) as? WebModule
+                    handoff.retryRelay = handoff.stream?.let { module?.rejectRelayStream(it.streamUrl) } == true
+                }
                 if (!outputError) discardFailedRendition(handoff.stream?.cacheKey)
                 handoff.ready.complete(ProviderSwitch.HandoffResult.Failed(
                     getString(R.string.pc_force_player_error, playbackFailureDetail(error))
@@ -4619,6 +4625,13 @@ class MusicService :
         val httpCode = getHttpResponseCode(error)
         val badContainer = isContainerParseError(error)
         val freshLink = !onPhone && (httpCode == 401 || isExpiredUrlError(error) || isPageReloadError(error))
+        if (!onPhone && mediaId != null && (httpCode == 401 || httpCode == 403)) {
+            val module = resolvedSourceIds[mediaId]?.let { sourceModules.module(it) } as? WebModule
+            val stream = playingStreams[mediaId]
+            if (stream != null && module?.rejectRelayStream(stream.streamUrl) == true) {
+                warmedModules.remove(mediaId)
+            }
+        }
         val missingRendition = !onPhone && httpCode in setOf(404, 410)
         val rangeRejected = isRangeNotSatisfiableError(error)
         val transientRead = !onPhone && isNetworkRelatedError(error)
@@ -7422,7 +7435,7 @@ class MusicService :
             ) return ProviderSwitch.HandoffResult.Failed()
             val mediaId = target.mediaId
             val position = player.currentPosition
-            val handoff = ProviderHandoff(target, route)
+            var handoff = ProviderHandoff(target, route)
             providerHandoff = handoff
             var success = false
             try {
@@ -7430,8 +7443,20 @@ class MusicService :
                 val latestSafePosition = route.freshStream?.matched?.durationMs?.takeIf { it > 1_000 }
                     ?.minus(1_000)?.let { position.coerceAtMost(it) } ?: position
                 reload(target, latestSafePosition)
-                val outcome = withTimeoutOrNull(20_000L) { handoff.ready.await() }
-                    ?: ProviderSwitch.HandoffResult.Failed(getString(R.string.pc_force_open_timeout))
+                val outcome = withTimeoutOrNull(20_000L) {
+                    val first = handoff.ready.await()
+                    if (first is ProviderSwitch.HandoffResult.Failed && handoff.retryRelay &&
+                        providerHandoff === handoff && currentTarget() == target &&
+                        sourceModules.isUsable(route.providerId) && !com.mochyy.mochymusic.utils.OfflineMode.isOn
+                    ) {
+                        // Resolve the same selection once more inside the original handoff budget.
+                        // Clearing the preflight stream keeps the rejected URL out of the retry.
+                        handoff = ProviderHandoff(target, route.copy(freshStream = null))
+                        providerHandoff = handoff
+                        reload(target, player.currentPosition.coerceAtLeast(0L))
+                        handoff.ready.await()
+                    } else first
+                } ?: ProviderSwitch.HandoffResult.Failed(getString(R.string.pc_force_open_timeout))
                 success = outcome == ProviderSwitch.HandoffResult.Ready && handoff.stream != null && currentTarget() == target &&
                     player.playerError == null && sourceModules.isUsable(route.providerId) &&
                     !com.mochyy.mochymusic.utils.OfflineMode.isOn
