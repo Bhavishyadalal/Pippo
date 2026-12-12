@@ -709,43 +709,50 @@ class MusicService :
             outputMonitorJob = null
             return
         }
-        val route = lastAudioRoute?.takeIf { it.external && !externalRouteWasMissing } ?: return
+        val route = outputRoute.value.second ?: return
         val mediaId = target.currentMediaItem?.mediaId ?: return
         val monitor = platformOutputs[target] ?: return
         val occurrence = providerOccurrence
         val generation = outputRouteGeneration
         val attempt = occurrence to generation
-        val pauseGeneration = transport.pauseGeneration
         if (outputMonitorJob?.isActive == true) return
         val expected = selection ?: audioOutputs.currentRoute()
         val routeDevice = expected.expected
         val hasPreferredRoute = lastPreferredRouteId != null
-        val compareRoute = hasPreferredRoute || expected.confirmedByPolicy
+        val compareRoute = hasPreferredRoute || (route.external && expected.confirmedByPolicy)
 
         outputMonitorJob = scope.launch {
             var previous: PlatformOutputMonitor.Sample? = null
             var stalled = 0
             var wrongRoute = 0
             var missingOutput = 0
+            var noSelection = 0
             while (player === target && providerOccurrence == occurrence && outputRouteGeneration == generation &&
-                target.isPlaying && transport.pauseGeneration == pauseGeneration
+                target.isPlaying
             ) {
+                val pauseGeneration = transport.pauseGeneration
                 delay(1_000)
-                if (player !== target || providerOccurrence != occurrence || outputRouteGeneration != generation ||
-                    !target.isPlaying || transport.pauseGeneration != pauseGeneration
+                if (destroying || player !== target || providerOccurrence != occurrence ||
+                    outputRouteGeneration != generation || !target.isPlaying
                 ) return@launch
-                if (!target.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) ||
-                    !canRefreshPlatformOutput(target, mediaId) || routeRefreshJob?.isActive == true
+                // An interrupted pause fade may never have changed isPlaying.
+                if (transport.pauseGeneration != pauseGeneration || !canRefreshPlatformOutput(target, mediaId) ||
+                    routeRefreshJob?.isActive == true
                 ) {
+                    noSelection = 0
                     previous = null
                     stalled = 0
                     wrongRoute = 0
                     missingOutput = 0
                     continue
                 }
-                val sample = monitor.sample()
+                // READY and isPlaying do not guarantee that a renderer selected audio.
+                // Allow transient track-group changes before attempting a fresh prepare.
+                val selected = target.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+                noSelection = if (selected) 0 else noSelection + 1
+                val sample = if (selected) monitor.sample() else null
                 // A live AudioTrack can advance even when the platform withholds its route ID.
-                missingOutput = if (sample == null || sample.playState != android.media.AudioTrack.PLAYSTATE_PLAYING) {
+                missingOutput = if (selected && (sample == null || sample.playState != android.media.AudioTrack.PLAYSTATE_PLAYING)) {
                     missingOutput + 1
                 } else 0
                 val prior = previous
@@ -759,8 +766,13 @@ class MusicService :
                     if (sameTrack) wrongRoute + 1 else 1
                 } else 0
                 previous = sample
-                if (!needsOutputRecovery(stalled, wrongRoute, missingOutput)) continue
-                Timber.tag(TAG).w("Audio output unhealthy: stalled=$stalled wrongRoute=$wrongRoute missing=$missingOutput expected=${route.id} actual=$actualRouteId state=${sample?.playState}")
+                if (noSelection < 3 && !needsOutputRecovery(stalled, wrongRoute, missingOutput)) continue
+                val detail = "bluetooth=${route.bluetooth} stalled=$stalled wrongRoute=$wrongRoute " +
+                    "missing=$missingOutput unselected=$noSelection state=${sample?.playState}"
+                Timber.tag(TAG).w("Audio output unhealthy: $detail")
+                com.mochyy.mochymusic.utils.PlaybackLogManager.log(
+                    com.mochyy.mochymusic.utils.PlaybackLogLevel.WARNING, "Audio output recovery", detail,
+                )
 
                 val current = audioOutputs.currentRoute()
                 val preferred = current.preferred
@@ -773,7 +785,20 @@ class MusicService :
                 val index = target.currentMediaItemIndex
                 val position = target.contentPosition.coerceAtLeast(0L)
                 deck.setPreferredAudioDevice(preferred)
-                if (outputRebindAttempt != attempt) {
+                if (!selected && outputReopenAttempt == attempt) {
+                    // Rebinding the hardware cannot fix a source with no selected audio.
+                    if (forceFallBack(mediaId, includeYouTube = true)) {
+                        outputReopenAttempt = null
+                        return@launch
+                    }
+                    outputReopenAttempt = null
+                    lastPlaybackError = PlaybackException(
+                        "No audio track selected", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    )
+                    failStream(allowAutoRecovery = false)
+                    return@launch
+                }
+                if (selected && outputRebindAttempt != attempt && outputReopenAttempt != attempt) {
                     outputRebindAttempt = attempt
                     if (audioOutputs.fallBackToPcm16()) {
                         Timber.tag(TAG).w("Using 16-bit PCM after an unhealthy output")
@@ -800,12 +825,13 @@ class MusicService :
                 }
                 outputReopenAttempt = attempt
                 Timber.tag(TAG).w("Reopening audio output after a stalled or mismatched route")
-                val resume = target.playWhenReady
                 target.stop()
-                if (player !== target || providerOccurrence != occurrence ||
-                    transport.pauseGeneration != pauseGeneration || outputRouteGeneration != generation) return@launch
+                if (destroying || player !== target || providerOccurrence != occurrence ||
+                    target.currentMediaItemIndex != index || target.currentMediaItem?.mediaId != mediaId ||
+                    transport.pauseGeneration != pauseGeneration || outputRouteGeneration != generation ||
+                    !target.playWhenReady || castConnectionHandler?.isCasting?.value == true
+                ) return@launch
                 target.seekTo(index, position)
-                target.playWhenReady = resume
                 target.prepare()
                 return@launch
             }
@@ -1097,7 +1123,8 @@ class MusicService :
 
     private val instantSilenceSkipEnabled = MutableStateFlow(false)
 
-    private var isAudioEffectSessionOpened = false
+    private var openEffectSessionId = C.AUDIO_SESSION_ID_UNSET
+    private var normalizationJob: Job? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private lateinit var hapticAudioProcessor: HapticAudioProcessor
 
@@ -3617,7 +3644,12 @@ class MusicService :
             // the player changed (a crossfade): the old enhancer stays with the outgoing song,
             // at its own gain, until that player is let go
             fadingLoudnessEnhancer?.runCatching { release() }
-            fadingLoudnessEnhancer = loudnessEnhancer
+            if (fadingPlayer != null) {
+                fadingLoudnessEnhancer = loudnessEnhancer
+            } else {
+                fadingLoudnessEnhancer = null
+                releaseLoudnessEnhancer()
+            }
             loudnessEnhancer = null
         }
         if (loudnessEnhancer == null) {
@@ -3632,12 +3664,16 @@ class MusicService :
             }
         }
 
-        scope.launch {
+        normalizationJob?.cancel()
+        val owner = player
+        val occurrence = providerOccurrence
+        val currentMediaId = owner.currentMediaItem?.mediaId
+        val effect = loudnessEnhancer ?: return
+        fun stillCurrent() = !destroying && player === owner && occurrence == providerOccurrence &&
+            owner.currentMediaItem?.mediaId == currentMediaId && owner.audioSessionId == audioSessionId &&
+            loudnessEnhancer === effect
+        normalizationJob = scope.launch {
             try {
-                val currentMediaId = withContext(Dispatchers.Main) {
-                    player.currentMediaItem?.mediaId
-                }
-
                 val normalizeAudio = withContext(Dispatchers.IO) {
                     dataStore.data.map { it[AudioNormalizationKey] ?: true }.first()
                 }
@@ -3657,6 +3693,7 @@ class MusicService :
                     val loudness = format?.loudnessDb ?: format?.perceptualLoudnessDb
 
                     withContext(Dispatchers.Main) {
+                        if (!stillCurrent()) return@withContext
                         if (loudness != null) {
                             val loudnessDb = loudness.toFloat()
                             val targetGain = (-loudnessDb * 100).toInt()
@@ -3680,18 +3717,23 @@ class MusicService :
                     }
                 } else {
                     withContext(Dispatchers.Main) {
+                        if (!stillCurrent()) return@withContext
                         loudnessEnhancer?.enabled = false
                         Timber.tag(TAG).d("setupLoudnessEnhancer: normalization disabled or mediaId unavailable")
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 reportException(e)
-                releaseLoudnessEnhancer()
+                if (stillCurrent()) releaseLoudnessEnhancer()
             }
         }
     }
 
     private fun releaseLoudnessEnhancer() {
+        normalizationJob?.cancel()
+        normalizationJob = null
         try {
             loudnessEnhancer?.release()
             Timber.tag(TAG).d("LoudnessEnhancer released")
@@ -3704,25 +3746,29 @@ class MusicService :
     }
 
     private fun openAudioEffectSession() {
-        if (isAudioEffectSessionOpened) return
-        isAudioEffectSessionOpened = true
+        val session = player.audioSessionId
+        if (session <= 0 || session == openEffectSessionId) return
+        // A sink replacement can change session without a pause or buffering event.
+        closeAudioEffectSession(releaseEffect = false)
+        openEffectSessionId = session
         setupLoudnessEnhancer()
         sendBroadcast(
             Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
                 putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
             },
         )
     }
 
-    private fun closeAudioEffectSession() {
-        if (!isAudioEffectSessionOpened) return
-        isAudioEffectSessionOpened = false
-        releaseLoudnessEnhancer()
+    private fun closeAudioEffectSession(releaseEffect: Boolean = true) {
+        if (releaseEffect) releaseLoudnessEnhancer()
+        val session = openEffectSessionId
+        if (session <= 0) return
+        openEffectSessionId = C.AUDIO_SESSION_ID_UNSET
         sendBroadcast(
             Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
                 putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
             },
         )
@@ -4170,6 +4216,11 @@ class MusicService :
         // effect session or recovery state.
         if (player !== this.player || destroying) return
         if (playerInitialized.value) {
+            // Gapless transitions can stay READY throughout. Reconcile Android's
+            // actual media policy even when no device connection callback fired.
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && !promotingCrossmix &&
+                castConnectionHandler?.isCasting?.value != true
+            ) applyOutputRoute(audioOutputs.refreshMediaRoute())
             refreshUpcomingPriorityIfSafe()
             publishCurrentPreparedSelection()
             if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
@@ -4233,11 +4284,7 @@ class MusicService :
                 }
             }
         }
-        if (events.containsAny(
-                Player.EVENT_PLAYBACK_STATE_CHANGED,
-                Player.EVENT_PLAY_WHEN_READY_CHANGED
-            )
-        ) {
+        if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
             scheduleCrossfade()
             val isBufferingOrReady =
                 player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
@@ -4250,6 +4297,10 @@ class MusicService :
                 closeAudioEffectSession()
             }
         }
+        if (events.containsAny(Player.EVENT_AUDIO_SESSION_ID, Player.EVENT_MEDIA_ITEM_TRANSITION) &&
+            player.playWhenReady && (hasAudioFocus || mixWithOtherApps) &&
+            (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
+        ) openAudioEffectSession()
         if (events.containsAny(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_IS_PLAYING_CHANGED)) scheduleCrossfade()
         if (events.containsAny(EVENT_TIMELINE_CHANGED, EVENT_POSITION_DISCONTINUITY)) {
@@ -5977,7 +6028,7 @@ class MusicService :
             release("network observer") { if (::connectivityObserver.isInitialized) connectivityObserver.unregister() }
             release("call watcher") { callWatcher.stop() }
             release("audio focus") { if (::audioManager.isInitialized) abandonAudioFocus() }
-            release("loudness enhancer") { releaseLoudnessEnhancer() }
+            release("audio effect session") { closeAudioEffectSession() }
 
             val decks = listOfNotNull(secondaryPlayer, fadingPlayer).distinct()
             secondaryPlayer = null
@@ -6780,16 +6831,19 @@ class MusicService :
             timber.log.Timber.e(e, "Failed to swap player in MediaSession")
         }
 
-        if (!skipCurve) {
-            currentMediaMetadata.value = nextPlayer.currentMetadata
-            promotingCrossmix = true
-            try {
-                onMediaItemTransition(nextPlayer.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
-            } finally {
-                promotingCrossmix = false
-            }
+        // Both decks loaded their item before the service became a listener.
+        // A blended skip needs a fresh occurrence and output monitor too.
+        currentMediaMetadata.value = nextPlayer.currentMetadata
+        promotingCrossmix = true
+        try {
+            val reason = if (skipCurve) Player.MEDIA_ITEM_TRANSITION_REASON_SEEK else Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            onMediaItemTransition(nextPlayer.currentMediaItem, reason)
+            if (nextPlayer.playWhenReady && (hasAudioFocus || mixWithOtherApps)) openAudioEffectSession()
+        } finally {
+            promotingCrossmix = false
         }
-        crossfadeJob = scope.launch {
+        // Enter try/finally before a route change can cancel a still-muted deck.
+        crossfadeJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             // however it ends (finished, the new song never started, or called off) the old player goes and the flag comes down:
             // left up, Crossmix said "a plain crossfade is running" with nothing fading and never mixed again
             try {
@@ -6821,7 +6875,10 @@ class MusicService :
             true
         }
         // still silent after the wait: the ramp below would sit at zero heard time forever, so the cleanup takes over now
-        if (started == null) return
+        if (started == null) {
+            incomingFx?.clear()
+            return
+        }
         // the new song in a format the renderer can't mix plays by untouched, so its volume brings it in instead
         val inFx = incomingFx?.takeIf { it.canRender && !it.idle }
         if (inFx == null) incomingFx?.clear()
@@ -6834,12 +6891,24 @@ class MusicService :
         var heardMs = 0L
         var lastClock = android.os.SystemClock.elapsedRealtime()
         var lastPosition = player.currentPosition
+        var noProgressMs = 0L
         while (currentCoroutineContext().isActive && heardMs < durationMs) {
             delay(CrossfadeFrameMs)
             val now = android.os.SystemClock.elapsedRealtime()
             val position = player.currentPosition
             val wallMs = now - lastClock
             val movedMs = position - lastPosition
+            // A frozen incoming clock otherwise leaves volume at zero and prevents
+            // the output watchdog from running for the lifetime of this blend.
+            noProgressMs = if (player.playWhenReady && movedMs == 0L) noProgressMs + wallMs else 0L
+            if (noProgressMs >= 3_000L || player.playerError != null || player.playbackState == Player.STATE_ENDED) {
+                com.mochyy.mochymusic.utils.PlaybackLogManager.log(
+                    com.mochyy.mochymusic.utils.PlaybackLogLevel.WARNING, "Interrupted crossfade",
+                    "No progress for $noProgressMs ms, state=${player.playbackState}",
+                )
+                incomingFx?.clear()
+                return
+            }
             val speed = player.playbackParameters.speed.takeIf { it > 0f } ?: 1f
             heardMs += when {
                 // the ordinary case: as far as the song really got, at the speed it plays at
@@ -7680,6 +7749,7 @@ class MusicService :
             promotingCrossmix = true
             try {
                 onMediaItemTransition(incoming.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+                if (incoming.playWhenReady && (hasAudioFocus || mixWithOtherApps)) openAudioEffectSession()
             } finally {
                 promotingCrossmix = false
             }
