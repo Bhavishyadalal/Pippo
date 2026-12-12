@@ -42,6 +42,12 @@ import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun validStreamAddress(address: String): Boolean = runCatching {
+    val uri = java.net.URI(address)
+    uri.scheme?.lowercase(java.util.Locale.ROOT) in setOf("http", "https") &&
+        !uri.host.isNullOrBlank() && uri.userInfo == null
+}.getOrDefault(false)
+
 @Singleton
 class SourceModules @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -475,12 +481,6 @@ class SourceModules @Inject constructor(
         return labelRank?.takeIf { it < LosslessRank } ?: UnspecifiedLossyRank.takeIf { knownLossy }
     }
 
-    private fun validStreamAddress(address: String): Boolean = runCatching {
-        val uri = java.net.URI(address)
-        uri.scheme?.lowercase(java.util.Locale.ROOT) in setOf("http", "https") &&
-            !uri.host.isNullOrBlank() && uri.userInfo == null
-    }.getOrDefault(false)
-
     private suspend fun resolve(
         module: SourceModule,
         track: TrackQuery,
@@ -499,9 +499,15 @@ class SourceModules @Inject constructor(
             // Give identical read-ahead a short opportunity to finish, but never
             // make real playback wait the entire timeout on speculative work.
             // Download requests do not join playback-only speculation.
-            val prepared = if (reuseSpeculative)
-                withTimeoutOrNull(SpeculativeJoinMs) { sharedLookups.awaitPending(key.copy(speculative = true)) }
-                else null
+            val prepared = if (reuseSpeculative) {
+                try {
+                    withTimeoutOrNull(SpeculativeJoinMs) { sharedLookups.awaitPending(key.copy(speculative = true)) }
+                } catch (_: CancellationException) {
+                    // Read-ahead can be discarded independently of this foreground request.
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
+            } else null
             if (prepared is ResolveResult.Found) prepared
             else {
                 if (reuseSpeculative) sharedLookups.cancelPending(key.copy(speculative = true))
@@ -607,7 +613,7 @@ class SourceModules @Inject constructor(
                             android.util.Log.i(Tag, "$id: ${track.title} did not match ${matched.title}")
                             continue
                         }
-                        if (!accept(id, result.stream)) continue
+                        if (!validStreamAddress(result.stream.url) || !accept(id, result.stream)) continue
                         android.util.Log.i(Tag, "$id: ${track?.title} -> ${result.stream.matched.title} (${result.stream.qualityLabel})")
                         return@withContext Route.Module(module, result.stream, quality)
                     }

@@ -233,7 +233,16 @@ class HomeViewModel @Inject constructor(
         val work = artistPages.computeIfAbsent(id) {
             viewModelScope.async(Dispatchers.IO) { YouTube.artist(id).getOrNull() }
         }
-        val page = work.await()
+        val page = try {
+            work.await()
+        } catch (error: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            artistPages.remove(id, work)
+            return null
+        } catch (error: Exception) {
+            artistPages.remove(id, work)
+            throw error
+        }
         currentCoroutineContext().ensureActive()
         if (page == null) artistPages.remove(id, work)
         return page.takeIf { generation == settingsGeneration && snapshot == settingsSnapshot() }
@@ -1209,14 +1218,19 @@ class HomeViewModel @Inject constructor(
     private var pagingJob: Job? = null
     private val consumedTokens = mutableSetOf<String>()
 
-    private fun invalidatePage() {
+    private var previousTokens = emptySet<String>()
+
+    private fun invalidatePage(resetTokens: Boolean = true) {
         pageGeneration++
         chipJob?.cancel()
         pagingJob?.cancel()
         chipJob = null
         pagingJob = null
         _isLoadingMore.value = false
-        consumedTokens.clear()
+        if (resetTokens) {
+            consumedTokens.clear()
+            previousTokens = emptySet()
+        }
         _pagingFailed.value = false
     }
 
@@ -1332,20 +1346,28 @@ class HomeViewModel @Inject constructor(
         val nextChip = chip?.takeUnless { it == desiredChip }
         // Reject an unavailable filter before cancelling the current feed or pagination.
         if (nextChip != null && context.dataStore.get(OfflineModeKey, false)) return
-        invalidatePage()
+        invalidatePage(resetTokens = false)
         desiredChip = nextChip
         val owner = pageGeneration
         val generation = settingsGeneration
         val settings = settingsSnapshot()
         if (nextChip == null) {
             val previous = previousHomePage.value
-            previous?.let { homePage.value = it }
+            previous?.let {
+                consumedTokens.clear()
+                consumedTokens += previousTokens
+                homePage.value = it
+            }
+            previousTokens = emptySet()
             previousHomePage.value = null
             selectedChip.value = null
             if (previous == null || previous.continuation == null) viewModelScope.launch(Dispatchers.IO) { load() }
             return
         }
-        if (selectedChip.value == null && previousHomePage.value == null) previousHomePage.value = homePage.value
+        if (selectedChip.value == null && previousHomePage.value == null) {
+            previousHomePage.value = homePage.value
+            previousTokens = consumedTokens.toSet()
+        }
         chipJob = viewModelScope.launch {
             try {
                 val next = withContext(Dispatchers.IO) { YouTube.home(params = nextChip.endpoint?.params).getOrThrow() }
@@ -1354,6 +1376,8 @@ class HomeViewModel @Inject constructor(
                 val filtered = filteredHomeSections(next.sections, false)
                 val source = next.copy(chips = homePage.value?.chips, sections = filtered)
                 val preview = source.copy(sections = previewSections(filtered), continuation = null)
+                // A failed filter leaves the visible page and its continuation history intact.
+                consumedTokens.clear()
                 homePage.value = preview
                 selectedChip.value = nextChip
                 val enriched = try {
@@ -1377,7 +1401,10 @@ class HomeViewModel @Inject constructor(
             } finally {
                 if (owner == pageGeneration) {
                     desiredChip = selectedChip.value
-                    if (selectedChip.value == null) previousHomePage.value = null
+                    if (selectedChip.value == null) {
+                        previousHomePage.value = null
+                        previousTokens = emptySet()
+                    }
                 }
             }
         }
