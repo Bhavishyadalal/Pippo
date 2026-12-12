@@ -43,7 +43,6 @@ class PassRouterSink(
     private var lastChannels: IntArray? = null
     private var decidedAt = -1
     private var playing = false
-    private var streamOffsetUs = C.TIME_UNSET
     private var normalReceivedAudio = false
     private var bluetoothDrainStartedMs = C.TIME_UNSET
 
@@ -97,20 +96,24 @@ class PassRouterSink(
             // A Bluetooth track can keep advancing its frame counter after a gapless
             // handover even though the buds are silent. Retire the old track before
             // passing any of the incoming buffer to Android.
+            // Do not stop a paused AudioTrack with outstanding data. play()
+            // restarts the drain budget when the user resumes.
+            if (!playing && !normal.isEnded) return false
             normal.playToEndOfStream()
             val elapsed = clock.elapsedRealtime() - bluetoothDrainStartedMs
             val ended = normal.isEnded
-            if (!ended && !playing) return false
             if (!finishOutputDrain(ended, elapsed)) return false
             normal.flush()
+            if (playing) normal.play()
             normalReceivedAudio = false
             bluetoothDrainStartedMs = C.TIME_UNSET
         }
         // an effect, the switch or the dac changed mid-song: the song carries on wherever it may go now
         if (!prepareActive()) return false
         if (active !== exclusive) {
+            val hasAudio = buffer.hasRemaining()
             val consumed = active.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-            if (consumed) normalReceivedAudio = true
+            if (consumed && hasAudio) normalReceivedAudio = true
             return consumed
         }
         return try {
@@ -223,7 +226,6 @@ class PassRouterSink(
     }
 
     override fun reset() {
-        streamOffsetUs = C.TIME_UNSET
         bluetoothDrainStartedMs = C.TIME_UNSET
         normalReceivedAudio = false
         retiring = null
@@ -276,12 +278,13 @@ class PassRouterSink(
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = normal.setAuxEffectInfo(auxEffectInfo)
     override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) = normal.setPreferredDevice(audioDeviceInfo)
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
-        if (streamOffsetUs != C.TIME_UNSET && streamOffsetUs != outputStreamOffsetUs &&
+        // Both Media3 renderers deliver this at the output boundary. Offsets
+        // can repeat, so use audio actually accepted since the last flush.
+        if (outputStreamOffsetUs != C.TIME_UNSET && bluetoothDrainStartedMs == C.TIME_UNSET &&
             active === normal && retiring == null && normalReceivedAudio && bluetoothOutput()
         ) {
             bluetoothDrainStartedMs = clock.elapsedRealtime()
         }
-        streamOffsetUs = outputStreamOffsetUs
         normal.setOutputStreamOffsetUs(outputStreamOffsetUs)
     }
     override fun enableTunnelingV21() = normal.enableTunnelingV21()
