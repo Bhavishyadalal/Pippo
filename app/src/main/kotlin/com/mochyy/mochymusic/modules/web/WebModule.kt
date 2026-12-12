@@ -126,7 +126,7 @@ internal class WebModule(
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private data class LookupKey(val track: TrackQuery, val tier: String, val atmos: Boolean)
-    private data class DirectStream(val url: String, val fetchedAt: Long)
+    private data class DirectStream(val stream: SourceStream, val fetchedAt: Long)
 
     // Relay resolves a catalog match before the phone actually opens its audio.
     // A rejection applies only to this module, recording, tier and mix.
@@ -139,7 +139,7 @@ internal class WebModule(
         // Search-only providers have no relay token. Forget just the matching
         // short-lived links so the next resolve asks for a fresh search result.
         val removed = synchronized(matches) {
-            val keys = matches.snapshot().filterValues { it.direct?.url == url }.keys
+            val keys = matches.snapshot().filterValues { it.direct?.stream?.url == url }.keys
             keys.forEach { matches.remove(it) }
             keys.isNotEmpty()
         }
@@ -354,10 +354,11 @@ internal class WebModule(
                 durationMs = duration,
                 isrc = t.string("isrc"),
             )
-            val direct = t.string("streamURL")?.takeIf(::validStreamAddress)?.let {
-                DirectStream(it, android.os.SystemClock.elapsedRealtime())
+            val immersive = t.marksAtmos()
+            val direct = t.string("streamURL")?.takeIf { !t.isEncrypted() && validStreamAddress(it) }?.let {
+                DirectStream(streamOf(it, t, immersive), android.os.SystemClock.elapsedRealtime())
             }
-            Recording(track, t.marksAtmos(), direct)
+            Recording(track, immersive, direct)
         }
     }
 
@@ -369,14 +370,14 @@ internal class WebModule(
         val direct = recording.direct
         if (allowDirect && direct != null && rejection == null &&
             android.os.SystemClock.elapsedRealtime() - direct.fetchedAt < DirectStreamMemoryMs) {
-            return streamOf(direct.url, JsonObject(emptyMap()), rowIsAtmos)
+            return direct.stream
         }
         val exclude = rejection?.let { "&rejectedRoute=${it.token}" }.orEmpty()
         val response = request("stream/${enc(track.id)}?${paramsFor(tier, atmos)}$exclude")
         if (response == null || !response.ok) return null
         val answer = runCatching { json.parseToJsonElement(response.text) as? JsonObject }.getOrNull() ?: return null
         // a locked stream would need keys mochy doesn't have
-        if ((answer["encrypted"] as? JsonPrimitive)?.let { it.booleanOrNull ?: (it.contentOrNull !in setOf(null, "", "false", "none")) } == true) return null
+        if (answer.isEncrypted()) return null
         val url = answer.string("url")?.takeIf(::validStreamAddress) ?: return null
         if (siteName == "flac-relay.onrender.com") {
             val route = answer.string("relayRoute")?.takeIf { RelayRoutePattern.matches(it) }
@@ -386,21 +387,29 @@ internal class WebModule(
         return streamOf(url, answer, rowIsAtmos)
     }
 
+    private fun JsonObject.isEncrypted(): Boolean {
+        val flag = this["encrypted"] ?: return false
+        return flag !is JsonPrimitive || flag.contentOrNull.orEmpty().trim().lowercase() !in setOf("", "false", "none", "0")
+    }
+
     private fun streamOf(url: String, answer: JsonObject, rowIsAtmos: Boolean): SourceStream {
         val stated = listOfNotNull(answer.string("manifest"), answer.string("mediaType"), answer.string("format")).joinToString(" ").lowercase()
+        val path = java.net.URI(url).path.orEmpty().lowercase()
         val format = when {
-            "hls" in stated || "m3u8" in stated || ".m3u8" in url -> StreamFormat.Hls
-            "dash" in stated || "mpd" in stated || ".mpd" in url -> StreamFormat.Dash
+            "hls" in stated || "m3u8" in stated || path.endsWith(".m3u8") -> StreamFormat.Hls
+            "dash" in stated || "mpd" in stated || path.endsWith(".mpd") -> StreamFormat.Dash
             else -> StreamFormat.Progressive
         }
-        val named = codecName(answer.string("codec") ?: answer.string("fileCodec") ?: answer.string("format") ?: url.substringBefore('?').substringAfterLast('.', ""))
+        val named = listOfNotNull(
+            answer.string("codec"), answer.string("fileCodec"), answer.string("format"), path.substringAfterLast('.', "")
+        ).firstNotNullOfOrNull(::codecName)
         // an atmos dash stream often names no codec at all, only its mix says what it is
         val codec = if ((rowIsAtmos || answer.marksAtmos()) && (named == null || named == "E-AC-3")) AtmosCodec else named
         // some services only write "24-bit 96 kHz" in their quality text, and the decoder check needs the rate
         val qualityText = listOfNotNull(answer.string("quality"), answer.string("streamQuality"), answer.string("audioQuality")).joinToString(" ")
-        val rate = (answer["sampleRate"] as? JsonPrimitive)?.doubleOrNull?.let { if (it < 1000) (it * 1000).toInt() else it.toInt() }
+        val rate = (answer["sampleRate"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 }?.let { if (it < 1000) (it * 1000).toInt() else it.toInt() }
             ?: KhzLabel.find(qualityText)?.groupValues?.get(1)?.toDoubleOrNull()?.let { (it * 1000).toInt() }
-        val bits = (answer["bitDepth"] as? JsonPrimitive)?.doubleOrNull?.toInt()
+        val bits = (answer["bitDepth"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it in 1.0..64.0 }?.toInt()
             ?: BitsLabel.find(qualityText)?.groupValues?.get(1)?.toIntOrNull()
         val quality = listOfNotNull(answer.string("quality"), answer.string("audioQuality")).firstOrNull { it.isNotBlank() }
         val label = quality ?: listOfNotNull(codec, bits?.let { "$it-bit" }, rate?.let { "${it / 1000.0} kHz".replace(".0 ", " ") }).joinToString(" · ").ifEmpty { "Stream" }

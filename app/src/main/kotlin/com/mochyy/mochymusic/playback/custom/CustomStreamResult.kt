@@ -17,4 +17,6 @@ data class CustomStreamResult(
     val cacheKey: String? = null,
     /** Per-source headers for adaptive manifests and same-origin segment requests. */
     val requestHeaders: Map<String, String> = emptyMap(),
+    /** Committed Media3 download. Folder documents use their content URI instead. */
+    val downloadToken: String? = null,
 )
