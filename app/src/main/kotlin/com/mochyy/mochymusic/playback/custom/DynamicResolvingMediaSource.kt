@@ -7,15 +7,12 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.upstream.Allocator
-import androidx.media3.exoplayer.source.MediaSourceEventListener
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.CompositeMediaSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.drm.MediaDrmCallback
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -38,13 +35,12 @@ import java.io.IOException
 class DynamicResolvingMediaSource(
     private val originalMediaItem: MediaItem,
     private val mediaSourceFactoryProvider: (androidx.media3.exoplayer.drm.DrmSessionManager?, CustomStreamResult?) -> MediaSource.Factory,
-    private val fetcherAction: suspend (String) -> CustomStreamResult?,
+    private val createFetcher: () -> (suspend () -> CustomStreamResult?),
     private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> },
     private val onSourceReleased: () -> Unit = {},
 ) : CompositeMediaSource<Void>() {
 
     private var innerMediaSource: MediaSource? = null
-    private var timeline: Timeline? = null
     private var fetchError: IOException? = null
     private var fetchScope = CoroutineScope(Dispatchers.IO + Job())
 
@@ -68,11 +64,14 @@ class DynamicResolvingMediaSource(
         fetchScope = CoroutineScope(Dispatchers.IO + Job())
         fetchError = null
 
+        // Reserve this preparation on the playback thread. A cancelled IO worker
+        // must never replace the holder of a newer preparation of the same item.
+        val fetch = createFetcher()
         fetchScope.launch {
             val mediaId = originalMediaItem.mediaId
             val started = android.os.SystemClock.elapsedRealtime()
             try {
-                val result = fetcherAction(mediaId)
+                val result = fetch()
                 ensureActive()
                 com.mochyy.mochymusic.utils.PlaybackLogManager.log(
                     com.mochyy.mochymusic.utils.PlaybackLogLevel.DEBUG, "Media source resolved",
@@ -214,8 +213,18 @@ class DynamicResolvingMediaSource(
     }
 
     override fun onChildSourceInfoRefreshed(id: Void?, mediaSource: MediaSource, timeline: Timeline) {
-        this.timeline = timeline
-        refreshSourceInfo(timeline)
+        if (mediaSource !== innerMediaSource) return
+        // Queue copies, retries and secondary decks must start from the original
+        // item. Keep the resolved URL, cache key and DRM configuration in the child.
+        refreshSourceInfo(object : ForwardingTimeline(timeline) {
+            override fun getWindow(
+                windowIndex: Int,
+                window: Timeline.Window,
+                defaultPositionProjectionUs: Long,
+            ): Timeline.Window = super.getWindow(windowIndex, window, defaultPositionProjectionUs).also {
+                it.mediaItem = originalMediaItem
+            }
+        })
     }
 
     override fun releaseSourceInternal() {
@@ -225,7 +234,6 @@ class DynamicResolvingMediaSource(
         fetchScope.cancel()
         onSourceReleased()
         innerMediaSource = null
-        timeline = null
     }
 
     private fun hexStringToByteArray(s: String): ByteArray {

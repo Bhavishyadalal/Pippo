@@ -48,6 +48,15 @@ internal fun validStreamAddress(address: String): Boolean = runCatching {
         !uri.host.isNullOrBlank() && uri.userInfo == null
 }.getOrDefault(false)
 
+// The bundled Apple Music client rewrites a licensed HLS playlist locally.
+// Keep this exception out of the web-module and progressive download validators.
+private const val ApplePlaylistPrefix = "data:application/vnd.apple.mpegurl;base64,"
+
+internal fun validPlaybackStream(module: SourceModule, stream: SourceStream): Boolean =
+    (module is AppleMusicModule && stream.format == StreamFormat.Hls &&
+        stream.url.startsWith(ApplePlaylistPrefix) && stream.url.length > ApplePlaylistPrefix.length) ||
+        validStreamAddress(stream.url)
+
 @Singleton
 class SourceModules @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -309,7 +318,7 @@ class SourceModules @Inject constructor(
                                 is ResolveResult.Found -> {
                                     val stream = result.stream
                                     when {
-                                        !validStreamAddress(stream.url) || !TrackMatcher.isCompatible(track, stream.matched) ->
+                                        !validPlaybackStream(module, stream) || !TrackMatcher.isCompatible(track, stream.matched) ->
                                             Answer(index, null, false)
                                         !DeviceDecoders.canPlay(stream) -> Answer(index, null, false, stream)
                                         else -> Answer(index, Route.Module(module, stream, response?.second), false)
@@ -683,6 +692,7 @@ class SourceModules @Inject constructor(
         val picks = playbackPicks(module.info.id, module, option)
         return when (val result = module.resolve(track, picks)) {
             is ResolveResult.Found -> when {
+                !validPlaybackStream(module, result.stream) -> PlaybackLookup.Unavailable("Invalid audio stream address")
                 !TrackMatcher.isCompatible(track, result.stream.matched) -> PlaybackLookup.WrongRecording
                 !DeviceDecoders.canPlay(result.stream) -> PlaybackLookup.UnsupportedAudio
                 else -> PlaybackLookup.Found(result.stream, streamQuality(module, picks))

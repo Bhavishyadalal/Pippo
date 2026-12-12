@@ -34,9 +34,42 @@ object UpdateTransfer {
         installationInProgress || (handoffPreferences(context).getLong("until", 0L) -
             System.currentTimeMillis()) in 1L..HandoffDurationMs
 
-    private suspend fun recordHandoff(context: Context, active: Boolean) = withContext(Dispatchers.IO) {
-        val until = if (active) System.currentTimeMillis() + HandoffDurationMs else 0L
-        handoffPreferences(context).edit().putLong("until", until).commit()
+    // Called on Main while holding downloadLock. A cancelled, backgrounded
+    // or failed launch must not leave a new ten-minute cleanup block behind.
+    private suspend fun handOff(activity: android.app.Activity, file: java.io.File): String? {
+        val app = activity.applicationContext
+        if (!canInstallPackages(app)) {
+            requestInstallPermission(activity)
+            return app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
+        }
+        val prefs = handoffPreferences(app)
+        val previous = withContext(Dispatchers.IO) { prefs.getLong("until", 0L) }
+        val previousElapsed = handoffUntil
+        var launched = false
+        try {
+            val recorded = withContext(Dispatchers.IO) {
+                prefs.edit().putLong("until", System.currentTimeMillis() + HandoffDurationMs).commit()
+            }
+            currentCoroutineContext().ensureActive()
+            if (!recorded) return app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+            if (foregroundActivity(activity) == null || !file.isFile) {
+                return app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
+            }
+            handoffUntil = android.os.SystemClock.elapsedRealtime() + HandoffDurationMs
+            launched = installApk(activity, file)
+            return when {
+                launched -> null
+                !canInstallPackages(app) -> app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
+                else -> app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
+            }
+        } finally {
+            if (!launched) {
+                handoffUntil = previousElapsed
+                withContext(NonCancellable + Dispatchers.IO) {
+                    prefs.edit().putLong("until", previous).commit()
+                }
+            }
+        }
     }
 
     private fun foregroundActivity(context: Context): android.app.Activity? {
@@ -76,28 +109,11 @@ object UpdateTransfer {
                         ensureActive()
                         if (foregroundActivity(activity) == null || !file.isFile) {
                             app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
-                        } else {
-                            val permitted = canInstallPackages(app)
-                            if (permitted) {
-                                handoffUntil = android.os.SystemClock.elapsedRealtime() + HandoffDurationMs
-                                if (!recordHandoff(app, true)) {
-                                    handoffUntil = 0L
-                                    return@withLock app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
-                                }
-                            }
-                            if (foregroundActivity(activity) == null) {
-                                if (permitted) { handoffUntil = 0L; recordHandoff(app, false) }
-                                app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
-                            } else if (installApk(activity, file)) null
-                            else {
-                                if (permitted) { handoffUntil = 0L; recordHandoff(app, false) }
-                                if (!canInstallPackages(app)) app.getString(com.mochyy.mochymusic.R.string.pippo_update_permission)
-                                else app.getString(com.mochyy.mochymusic.R.string.pippo_update_installer_failed)
-                            }
-                        }
+                        } else handOff(activity, file)
                     }
                 } else null
-                mutable.value = UpdateTransferState(release, progress = 1f, ready = true, error = error)
+                val ready = isDownloaded(app, release)
+                mutable.value = UpdateTransferState(release, progress = if (ready) 1f else 0f, ready = ready, error = error)
             } catch (cancelled: CancellationException) {
                 mutable.value = UpdateTransferState(release, error = app.getString(com.mochyy.mochymusic.R.string.pippo_update_cancelled))
                 throw cancelled
