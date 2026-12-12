@@ -530,7 +530,7 @@ private fun ColumnScope.UpdateDetailContent(
 
     val transfer by UpdateTransfer.state.collectAsStateWithLifecycle()
     val owned = transfer.release?.assetId == release.assetId && transfer.release?.tag == release.tag
-    val downloading = transfer.running
+    val downloading = transfer.running && owned
     val ready = !downloading && isDownloaded(context, release)
     val error = transfer.error.takeIf { owned }
     val progress = if (owned) transfer.progress else 0f
@@ -661,7 +661,7 @@ private fun ColumnScope.UpdateDetailContent(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = RemoteFocus,
                 onClick = {
-                    if (downloading) return@clickable
+                    if (transfer.running) return@clickable
                     UpdateTransfer.start(context, release, install = ready)
                 },
             )
@@ -676,6 +676,7 @@ private fun ColumnScope.UpdateDetailContent(
         Text(
             text = when {
                 downloading -> stringResource(R.string.update_downloading_progress, (animatedProgress * 100).toInt())
+                transfer.running -> stringResource(R.string.pippo_update_other_active)
                 release.apkUrl == null -> stringResource(R.string.update_no_apk)
                 ready -> stringResource(R.string.pippo_update_install)
                  else -> stringResource(R.string.pippo_update_download)
@@ -704,7 +705,7 @@ private fun ColumnScope.UpdateDetailContent(
         Text(text = stringResource(R.string.update_open_web), fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
     Spacer(modifier = Modifier.height(10.dp))
-    if (downloading && owned) SheetPrimaryButton(stringResource(R.string.pippo_update_cancel), UpdateTransfer::cancel)
+    if (downloading) SheetPrimaryButton(stringResource(R.string.pippo_update_cancel), UpdateTransfer::cancel)
     if (!downloading) SheetPrimaryButton(stringResource(R.string.pippo_update_credits), onCredits)
     }
 }

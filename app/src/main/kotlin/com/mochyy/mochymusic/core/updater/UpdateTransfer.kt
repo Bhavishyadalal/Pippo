@@ -4,7 +4,6 @@ import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 
 /** Process-owned transfer. A sheet observes rather than owns the network work. */
@@ -58,7 +57,8 @@ object UpdateTransfer {
 
     // Main-thread UI actions only. Reverify even a previously completed file.
     fun start(context: Context, release: GithubRelease, install: Boolean = false) {
-        if (job?.isActive == true || release.apkUrl == null) return
+        // A cancelling job still owns its progress and terminal state until it completes.
+        if (job?.isCompleted == false || mutable.value.running || release.apkUrl == null) return
         val app = context.applicationContext
         val owner = java.lang.ref.WeakReference(context)
         mutable.value = UpdateTransferState(release, running = true)
@@ -109,7 +109,11 @@ object UpdateTransfer {
 
     fun cancel() { job?.cancel() }
 
-    internal fun filesCleared() {
-        mutable.update { if (it.running) it else it.copy(ready = false, progress = 0f) }
+    internal fun filesCleared(context: Context) {
+        val previous = mutable.value
+        val release = previous.release ?: return
+        if (!previous.running && previous.ready && !isDownloaded(context, release)) {
+            mutable.compareAndSet(previous, previous.copy(ready = false, progress = 0f))
+        }
     }
 }

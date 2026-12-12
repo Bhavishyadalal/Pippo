@@ -871,7 +871,7 @@ class MusicService :
 
     private class ProviderHandoff(val target: ProviderSwitch.Target, val route: ForcedRoute) {
         val ready = CompletableDeferred<ProviderSwitch.HandoffResult>()
-        var retryRelay = false
+        var retryWebStream = false
         @Volatile var resolvedFrom: PlayingFrom? = null
         @Volatile var facts: StreamFacts? = null
         @Volatile var youtube: YTPlayerUtils.PlaybackData? = null
@@ -3754,6 +3754,7 @@ class MusicService :
         manualRoute.set(null)
         // Failures belong to the old queue occurrence, not the next play.
         failedSources.clear()
+        currentMediaIdRetryCount.clear()
         providerFallbackAttempts = 0
         providerSwitch.onMediaChanged()
         // A recovery belongs to the old item; it must not prepare or skip a newly selected song.
@@ -4523,7 +4524,7 @@ class MusicService :
             if (providerHandoffHost.currentTarget() == handoff.target) {
                 if (getHttpResponseCode(error) in setOf(401, 403)) {
                     val module = sourceModules.module(handoff.route.providerId) as? WebModule
-                    handoff.retryRelay = handoff.stream?.let { module?.rejectRelayStream(it.streamUrl) } == true
+                    handoff.retryWebStream = handoff.stream?.let { module?.rejectWebStream(it.streamUrl) } == true
                 }
                 if (!outputError) discardFailedRendition(handoff.stream?.cacheKey)
                 handoff.ready.complete(ProviderSwitch.HandoffResult.Failed(
@@ -4628,7 +4629,7 @@ class MusicService :
         if (!onPhone && mediaId != null && (httpCode == 401 || httpCode == 403)) {
             val module = resolvedSourceIds[mediaId]?.let { sourceModules.module(it) } as? WebModule
             val stream = playingStreams[mediaId]
-            if (stream != null && module?.rejectRelayStream(stream.streamUrl) == true) {
+            if (stream != null && module?.rejectWebStream(stream.streamUrl) == true) {
                 warmedModules.remove(mediaId)
             }
         }
@@ -4642,7 +4643,11 @@ class MusicService :
             retryStreamRead(mediaId, discardBytes = rangeRejected)
             return
         }
-        if (mediaId != null && forceFallBack(mediaId, announce = !decoderNotices.containsKey(mediaId))) return
+        if (mediaId != null && forceFallBack(
+                mediaId,
+                includeYouTube = missingRendition || (retryCount > 0 && httpCode in setOf(401, 403)),
+                announce = !decoderNotices.containsKey(mediaId),
+            )) return
 
         // A missing or removed resource is not a transient read. Do not repeatedly
         // reopen the same rejected URL after eligible provider fallback is exhausted.
@@ -7056,12 +7061,12 @@ class MusicService :
         // failure exclusions or clear its decoder notice while it prepares.
         val skip = (if (allowOverrides) recentFailures(mediaId) else emptySet()) + listOfNotNull(failedOverride)
         if (allowOverrides && skip.isEmpty()) decoderNotices.remove(mediaId)
-        val automaticSkip = skip
+        var order = configuration.first.filterNot { it.id in skip }
+        var earlierTemporaryFailure = false
         while (true) {
             currentCoroutineContext().ensureActive()
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return null
             if (configuration != playbackPrioritySnapshot()) throw PriorityConfigurationChanged()
-            val order = configuration.first.filterNot { it.id in automaticSkip }
             val track = trackQueryOf(mediaId, mediaItem.metadata)
             preparedYouTube.set(null)
             val warmed = warmedModules.remove(mediaId)?.takeIf {
@@ -7102,9 +7107,18 @@ class MusicService :
                     return null
                 }
                 is SourceModules.Route.Exhausted -> {
-                    val retryable = route.temporaryFailure || automaticSkip.any(sourceModules::isUsable)
+                    // Fast mode only queried through YouTube. Exhaust that group before
+                    // asking the remaining providers, without retrying the failed prefix.
+                    val boundary = order.indexOfFirst { it.id == youtubeId }
+                    if (!configuration.second && track != null && boundary >= 0 && boundary < order.lastIndex) {
+                        earlierTemporaryFailure = earlierTemporaryFailure || route.temporaryFailure
+                        order = order.drop(boundary + 1)
+                        continue
+                    }
+                    val temporary = earlierTemporaryFailure || route.temporaryFailure
+                    val retryable = temporary || skip.any(sourceModules::isUsable)
                     val reason = when {
-                        route.temporaryFailure -> getString(R.string.pippo_provider_temporarily_unavailable)
+                        temporary -> getString(R.string.pippo_provider_temporarily_unavailable)
                         !sourceModules.isEnabled(youtubeId) -> "none of your providers have it, and YouTube Music is off"
                         else -> "every provider failed on it"
                     }
@@ -7445,7 +7459,7 @@ class MusicService :
                 reload(target, latestSafePosition)
                 val outcome = withTimeoutOrNull(20_000L) {
                     val first = handoff.ready.await()
-                    if (first is ProviderSwitch.HandoffResult.Failed && handoff.retryRelay &&
+                    if (first is ProviderSwitch.HandoffResult.Failed && handoff.retryWebStream &&
                         providerHandoff === handoff && currentTarget() == target &&
                         sourceModules.isUsable(route.providerId) && !com.mochyy.mochymusic.utils.OfflineMode.isOn
                     ) {

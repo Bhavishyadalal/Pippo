@@ -31,6 +31,7 @@ import com.mochyy.mochymusic.module.TrackMetadata
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.modules.DeviceDecoders
 import com.mochyy.mochymusic.modules.WebModuleHost
+import com.mochyy.mochymusic.modules.validStreamAddress
 import com.mochyy.mochymusic.modules.skin.ModuleSkin
 import com.mochyy.mochymusic.modules.skin.SkinGlass
 import com.mochyy.mochymusic.modules.skin.SkinParser
@@ -47,7 +48,6 @@ import kotlinx.serialization.json.doubleOrNull
 import java.io.File
 import java.net.URI
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 
 internal class WebModule(
     val base: String,
@@ -135,8 +135,15 @@ internal class WebModule(
     private val relayRoutes = android.util.LruCache<String, RelayRoute>(32)
     private val rejections = android.util.LruCache<String, Rejection>(32)
 
-    internal fun rejectRelayStream(url: String): Boolean {
-        val route = relayRoutes.get(url) ?: return false
+    internal fun rejectWebStream(url: String): Boolean {
+        // Search-only providers have no relay token. Forget just the matching
+        // short-lived links so the next resolve asks for a fresh search result.
+        val removed = synchronized(matches) {
+            val keys = matches.snapshot().filterValues { it.direct?.url == url }.keys
+            keys.forEach { matches.remove(it) }
+            keys.isNotEmpty()
+        }
+        val route = relayRoutes.get(url) ?: return removed
         val now = android.os.SystemClock.elapsedRealtime()
         synchronized(rejections) {
             val previous = rejections.get(route.key)
@@ -146,14 +153,11 @@ internal class WebModule(
         return true
     }
 
-    private val matches = ConcurrentHashMap<LookupKey, CatalogTrack>()
-    private val misses = ConcurrentHashMap<LookupKey, Long>()
-
-    // a search answer may already carry each song's stream, then there's no second request; keyed by what was asked too
-    private val directStreams = ConcurrentHashMap<String, DirectStream>()
-
-    // the songs that are an atmos mix, tidal lists those as songs of their own
-    private val atmosRows = ConcurrentHashMap.newKeySet<String>()
+    // Keep only selected recordings. Mix flags and search-provided links belong to
+    // that exact query and tier, never to an unrelated search with the same song ID.
+    private data class Recording(val track: CatalogTrack, val immersive: Boolean, val direct: DirectStream?)
+    private val matches = android.util.LruCache<LookupKey, Recording>(128)
+    private val misses = android.util.LruCache<LookupKey, Long>(128)
 
     override fun attach(host: ModuleHost) {
         this.host = host
@@ -174,12 +178,14 @@ internal class WebModule(
     override suspend fun verifyAccount(): AccountState {
         val response = request("manifest.json")
         return if (response?.ok == true) {
-            WebModuleManifest.parse(response.text)
-                ?.takeIf { WebModuleManifest.idFor(base, it) == info.id }
-                ?.let { checked ->
-                    host.storage.set(downloadPolicyKey, checked.downloadsAllowed.toString())
-                    downloadsAllowed = checked.downloadsAllowed
-                }
+            val checked = WebModuleManifest.parse(response.text)
+            if (checked == null || WebModuleManifest.idFor(base, checked) != info.id) {
+                val reason = "$siteName returned an invalid or mismatched module manifest"
+                markUnreachable(reason)
+                return AccountState.Expired(reason)
+            }
+            host.storage.set(downloadPolicyKey, checked.downloadsAllowed.toString())
+            downloadsAllowed = checked.downloadsAllowed
             host.storage.set("unreachable", null)
             AccountState.SignedIn("$NO_ACCOUNT_LABEL · $siteName answers")
         } else {
@@ -190,9 +196,8 @@ internal class WebModule(
     }
 
     override fun signOut() {
-        matches.clear()
-        misses.clear()
-        directStreams.clear()
+        matches.evictAll()
+        misses.evictAll()
         relayRoutes.evictAll()
         rejections.evictAll()
     }
@@ -219,16 +224,17 @@ internal class WebModule(
         val tier = picks[ChoiceQuality]?.takeIf { it in TidalNames } ?: OptionLossless
         // the atmos mix only when this phone can decode it, otherwise the stereo one plays instead of silence
         val atmos = wantsPlayableAtmos(picks)
-        val asked = "$tier|$atmos"
         val key = LookupKey(track, tier, atmos)
-        val missedAt = misses[key]
-        if (missedAt != null && System.currentTimeMillis() - missedAt < MissMemoryMs) {
+        val missedAt = misses.get(key)
+        if (missedAt != null && android.os.SystemClock.elapsedRealtime() - missedAt < MissMemoryMs) {
             report(DiagnosticStep("Find the song", false, "Not on ${info.name}"))
             return ResolveResult.NotFound("Not on ${info.name}")
         }
 
         report(DiagnosticStep("Find the song", null, "Searching ${info.name}…"))
-        val found = matches[key] ?: run {
+        val recording = matches.get(key)?.takeUnless { cached ->
+            cached.direct?.let { android.os.SystemClock.elapsedRealtime() - it.fetchedAt >= DirectStreamMemoryMs } == true
+        } ?: run {
             val query = "${track.artists.firstOrNull().orEmpty()} ${TrackMatcher.core(track.title)}".trim()
             val response = request("search?q=${enc(query)}&${paramsFor(tier, atmos)}") ?: run {
                 report(DiagnosticStep("Find the song", false, "$siteName didn't answer"))
@@ -240,36 +246,40 @@ internal class WebModule(
                 return ResolveResult.Unavailable("$siteName answered ${response.code}")
             }
             host.storage.set("unreachable", null)
-            val tracks = tracksIn(response.text, asked)
+            val tracks = tracksIn(response.text)
             if (tracks == null) {
                 val reason = "$siteName returned an unreadable search response"
                 report(DiagnosticStep("Find the song", false, reason))
                 return ResolveResult.Unavailable(reason)
             }
-            val best = pick(TrackMatcher.ranked(track, tracks), atmos)
+            val rows = tracks.associateBy { it.track }
+            val ranked = TrackMatcher.ranked(track, tracks.map { it.track }).mapNotNull { rows[it.track] }
+            val best = ranked.firstOrNull { it.immersive == atmos } ?: ranked.firstOrNull()
             if (best == null) {
-                misses[key] = System.currentTimeMillis()
+                misses.put(key, android.os.SystemClock.elapsedRealtime())
                 report(DiagnosticStep("Find the song", false, "No matching recording of “${track.title}”"))
                 return ResolveResult.NotFound("No matching recording on ${info.name}")
             }
-            matches[key] = best
+            misses.remove(key)
+            matches.put(key, best)
             best
         }
+        val found = recording.track
         report(DiagnosticStep("Find the song", true, "${found.title} · ${found.artist}"))
 
         report(DiagnosticStep("Stream", null, "Asking for the stream…"))
-        val asTiered = streamFor(found, tier, atmos)
+        val asTiered = streamFor(recording, tier, atmos, allowDirect = true)
         // Some tracks lack a Hi-Res stream, and some phones cannot decode the one offered.
         // Try the same recording in standard lossless before giving up on this provider.
         val needsLosslessFallback = tier == OptionHiRes &&
             (asTiered == null || !DeviceDecoders.canPlay(asTiered)) &&
             qualityValue(tier) != qualityValue(OptionLossless)
         val stream = if (needsLosslessFallback) {
-            val lossless = streamFor(found, OptionLossless, atmos)
+            val lossless = streamFor(recording, OptionLossless, atmos, allowDirect = false)
             lossless?.takeIf { DeviceDecoders.canPlay(it) } ?: asTiered ?: lossless
         } else asTiered
         if (stream == null) {
-            matches.remove(key, found)
+            synchronized(matches) { if (matches.get(key) === recording) matches.remove(key) }
             report(DiagnosticStep("Stream", false, "$siteName gave no stream Pippo can play"))
             return ResolveResult.Unavailable("$siteName gave no stream Pippo can play")
         }
@@ -286,13 +296,6 @@ internal class WebModule(
                 ),
             ),
         )
-    }
-
-    // tidal lists the atmos mix as its own song: take it when atmos is wanted, keep to the stereo one otherwise
-    private fun pick(ranked: List<TrackMatcher.Scored>, atmos: Boolean): CatalogTrack? {
-        val (immersive, stereo) = ranked.partition { it.track.id in atmosRows }
-        val preferred = if (atmos) immersive + stereo else stereo + immersive
-        return preferred.firstOrNull()?.track
     }
 
     // the service's own settings as people set them (or their defaults), then the picked quality and mix in the words the service declared for them
@@ -335,7 +338,7 @@ internal class WebModule(
         }
     }
 
-    private fun tracksIn(text: String, asked: String): List<CatalogTrack>? {
+    private fun tracksIn(text: String): List<Recording>? {
         val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return null
         val tracks = root["tracks"] as? JsonArray ?: return null
         return tracks.mapNotNull { element ->
@@ -343,39 +346,38 @@ internal class WebModule(
             val id = t.string("id") ?: return@mapNotNull null
             // seconds, though a few services send milliseconds
             val duration = (t["duration"] as? JsonPrimitive)?.doubleOrNull?.let { if (it > 10_000) it.toLong() else (it * 1000).toLong() }
-            CatalogTrack(
+            val track = CatalogTrack(
                 id = id,
                 title = t.string("title") ?: return@mapNotNull null,
                 artist = t.string("artist").orEmpty(),
                 album = t.string("album"),
                 durationMs = duration,
                 isrc = t.string("isrc"),
-            ).also { track ->
-                t.string("streamURL")?.let { url ->
-                    directStreams["$asked|${track.id}"] = DirectStream(url, android.os.SystemClock.elapsedRealtime())
-                }
-                if (t.marksAtmos()) atmosRows += track.id
+            )
+            val direct = t.string("streamURL")?.takeIf(::validStreamAddress)?.let {
+                DirectStream(it, android.os.SystemClock.elapsedRealtime())
             }
+            Recording(track, t.marksAtmos(), direct)
         }
     }
 
-    private suspend fun streamFor(track: CatalogTrack, tier: String, atmos: Boolean): SourceStream? {
-        val rowIsAtmos = track.id in atmosRows
+    private suspend fun streamFor(recording: Recording, tier: String, atmos: Boolean, allowDirect: Boolean): SourceStream? {
+        val track = recording.track
+        val rowIsAtmos = recording.immersive
         val key = "$tier|$atmos|${track.id}"
-        directStreams[key]?.let { direct ->
-            if (android.os.SystemClock.elapsedRealtime() - direct.fetchedAt < DirectStreamMemoryMs) {
-                return streamOf(direct.url, JsonObject(emptyMap()), rowIsAtmos)
-            }
-            directStreams.remove(key, direct)
-        }
         val rejection = rejections.get(key)?.takeIf { it.until > android.os.SystemClock.elapsedRealtime() }
+        val direct = recording.direct
+        if (allowDirect && direct != null && rejection == null &&
+            android.os.SystemClock.elapsedRealtime() - direct.fetchedAt < DirectStreamMemoryMs) {
+            return streamOf(direct.url, JsonObject(emptyMap()), rowIsAtmos)
+        }
         val exclude = rejection?.let { "&rejectedRoute=${it.token}" }.orEmpty()
         val response = request("stream/${enc(track.id)}?${paramsFor(tier, atmos)}$exclude")
         if (response == null || !response.ok) return null
         val answer = runCatching { json.parseToJsonElement(response.text) as? JsonObject }.getOrNull() ?: return null
         // a locked stream would need keys mochy doesn't have
         if ((answer["encrypted"] as? JsonPrimitive)?.let { it.booleanOrNull ?: (it.contentOrNull !in setOf(null, "", "false", "none")) } == true) return null
-        val url = answer.string("url")?.takeIf { it.startsWith("http") } ?: return null
+        val url = answer.string("url")?.takeIf(::validStreamAddress) ?: return null
         if (siteName == "flac-relay.onrender.com") {
             val route = answer.string("relayRoute")?.takeIf { RelayRoutePattern.matches(it) }
             if (rejection != null && (url == rejection.url || route == rejection.token)) return null

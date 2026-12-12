@@ -454,8 +454,8 @@ class ModulesViewModel @Inject constructor(
                         try {
                             checkPlayback(stream)
                         } catch (denied: AudioDenied) {
-                            if (module !is WebModule || !module.rejectRelayStream(stream.url)) throw denied
-                            report(DiagnosticStep("Play", null, "HTTP ${denied.code} · Checking another Relay source…"))
+                            if (module !is WebModule || !module.rejectWebStream(stream.url)) throw denied
+                            report(DiagnosticStep("Play", null, "HTTP ${denied.code} · Requesting a fresh stream…"))
                             val retry = withContext(Dispatchers.IO) {
                                 module.resolve(track, modules.playbackPicks(id, module))
                             }

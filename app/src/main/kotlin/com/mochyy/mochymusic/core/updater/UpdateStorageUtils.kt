@@ -26,7 +26,7 @@ fun clearDownloadedApks(context: Context): Boolean {
     if (cleanupBlocked(context) || !downloadLock.tryLock()) return false
     return try {
         if (cleanupBlocked(context)) return false
-        updateFiles(context).map { it.delete() || !it.exists() }.all { it }.also { UpdateTransfer.filesCleared() }
+        updateFiles(context).map { it.delete() || !it.exists() }.all { it }.also { UpdateTransfer.filesCleared(context) }
     }
     finally { downloadLock.unlock() }
 }
@@ -39,6 +39,7 @@ fun autoClearOldApks(context: Context) {
         updateFiles(context).filter { it.lastModified() < cutoff }.forEach { it.delete() }
         getDownloadedApksDir(context).listFiles { file -> file.isFile && file.name.startsWith("download-") }
             ?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        UpdateTransfer.filesCleared(context)
     } finally { downloadLock.unlock() }
 }
 
