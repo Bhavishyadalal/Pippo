@@ -128,6 +128,24 @@ internal class WebModule(
     private data class LookupKey(val track: TrackQuery, val tier: String, val atmos: Boolean)
     private data class DirectStream(val url: String, val fetchedAt: Long)
 
+    // Relay resolves a catalog match before the phone actually opens its audio.
+    // A rejection applies only to this module, recording, tier and mix.
+    private data class RelayRoute(val key: String, val token: String)
+    private data class Rejection(val token: String, val url: String, val until: Long)
+    private val relayRoutes = android.util.LruCache<String, RelayRoute>(32)
+    private val rejections = android.util.LruCache<String, Rejection>(32)
+
+    internal fun rejectRelayStream(url: String): Boolean {
+        val route = relayRoutes.get(url) ?: return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(rejections) {
+            val previous = rejections.get(route.key)
+            if (previous != null && previous.until > now) return false
+            rejections.put(route.key, Rejection(route.token, url, now + 60_000L))
+        }
+        return true
+    }
+
     private val matches = ConcurrentHashMap<LookupKey, CatalogTrack>()
     private val misses = ConcurrentHashMap<LookupKey, Long>()
 
@@ -175,6 +193,8 @@ internal class WebModule(
         matches.clear()
         misses.clear()
         directStreams.clear()
+        relayRoutes.evictAll()
+        rejections.evictAll()
     }
 
     // ---- songs ----------------------------------------------------------------------------------
@@ -348,12 +368,19 @@ internal class WebModule(
             }
             directStreams.remove(key, direct)
         }
-        val response = request("stream/${enc(track.id)}?${paramsFor(tier, atmos)}")
+        val rejection = rejections.get(key)?.takeIf { it.until > android.os.SystemClock.elapsedRealtime() }
+        val exclude = rejection?.let { "&rejectedRoute=${it.token}" }.orEmpty()
+        val response = request("stream/${enc(track.id)}?${paramsFor(tier, atmos)}$exclude")
         if (response == null || !response.ok) return null
         val answer = runCatching { json.parseToJsonElement(response.text) as? JsonObject }.getOrNull() ?: return null
         // a locked stream would need keys mochy doesn't have
         if ((answer["encrypted"] as? JsonPrimitive)?.let { it.booleanOrNull ?: (it.contentOrNull !in setOf(null, "", "false", "none")) } == true) return null
         val url = answer.string("url")?.takeIf { it.startsWith("http") } ?: return null
+        if (siteName == "flac-relay.onrender.com") {
+            val route = answer.string("relayRoute")?.takeIf { RelayRoutePattern.matches(it) }
+            if (rejection != null && (url == rejection.url || route == rejection.token)) return null
+            if (route != null) relayRoutes.put(url, RelayRoute(key, route))
+        }
         return streamOf(url, answer, rowIsAtmos)
     }
 
@@ -468,6 +495,7 @@ internal class WebModule(
     private fun enc(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
 
     private companion object {
+        private val RelayRoutePattern = Regex("[a-f0-9]{32}")
         const val DirectStreamMemoryMs = 60_000L
         const val MissMemoryMs = 30L * 60 * 1000
         const val UnreachableRetryMs = 10L * 60 * 1000
