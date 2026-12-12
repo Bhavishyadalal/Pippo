@@ -301,12 +301,12 @@ suspend fun refreshAppUpdate(context: Context, force: Boolean = false): UpdateSt
             },
             onFailure = { UpdateState.Failed(it.message ?: "Couldn't reach GitHub") },
         )
-        if (updateChannel(context) == channel) {
-            sharedUpdateState.value = result
-            checkedChannel = channel
-            checkedAt = SystemClock.elapsedRealtime()
-            if (result !is UpdateState.Failed) saveUpdateAvailableState(context, result is UpdateState.Available)
-        }
+        // Notification and download workers also consume the return value directly.
+        if (updateChannel(context) != channel) return@withLock UpdateState.Checking
+        sharedUpdateState.value = result
+        checkedChannel = channel
+        checkedAt = SystemClock.elapsedRealtime()
+        if (result !is UpdateState.Failed) saveUpdateAvailableState(context, result is UpdateState.Available)
         result
     }
 }

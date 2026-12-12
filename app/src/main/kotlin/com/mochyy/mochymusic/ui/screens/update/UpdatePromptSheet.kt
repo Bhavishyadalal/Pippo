@@ -75,7 +75,7 @@ fun UpdatePromptSheet(
 
     val transfer by UpdateTransfer.state.collectAsStateWithLifecycle()
     val owned = transfer.release?.assetId == release.assetId && transfer.release?.tag == release.tag
-    val downloading = transfer.running
+    val downloading = transfer.running && owned
     val ready = !downloading && isDownloaded(context, release)
     val error = transfer.error.takeIf { owned }
     val progress = if (owned) transfer.progress else 0f
@@ -196,15 +196,16 @@ fun UpdatePromptSheet(
                 label = "promptDownloadProgress",
             )
             PromptButton(
-                enabled = !downloading && release.apkUrl != null,
+                enabled = !transfer.running && release.apkUrl != null,
                 progress = animatedProgress,
                 label = when {
-                    downloading -> "Downloading… ${(animatedProgress * 100).toInt()}%"
+                    downloading -> stringResource(R.string.update_downloading_progress, (animatedProgress * 100).toInt())
+                    transfer.running -> stringResource(R.string.pippo_update_other_active)
                     release.apkUrl == null -> "No APK in this release"
                     ready -> stringResource(R.string.pippo_update_install)
                     else -> stringResource(R.string.pippo_update_download)
                 },
-                dimmed = release.apkUrl == null,
+                dimmed = release.apkUrl == null || (transfer.running && !owned),
                 onClick = {
                     UpdateTransfer.start(context, release, install = ready)
                 },
@@ -212,7 +213,7 @@ fun UpdatePromptSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (downloading && owned) {
+            if (downloading) {
                 PromptButton(label = stringResource(R.string.pippo_update_cancel), onClick = UpdateTransfer::cancel)
                 Spacer(modifier = Modifier.height(10.dp))
             }
