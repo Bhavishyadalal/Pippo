@@ -8,6 +8,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.Downloader
@@ -18,6 +19,21 @@ import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
+
+internal class DownloadRenditionChanged : IOException("The resolved file changed while resuming a download")
+
+internal fun isDownloadContentType(contentType: String?): Boolean {
+    val mime = contentType.orEmpty().substringBefore(';').trim().lowercase()
+    return !mime.startsWith("text/") && !mime.endsWith("+json") &&
+        mime !in setOf("application/json", "application/xml", "application/vnd.apple.mpegurl",
+            "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "application/dash+xml")
+}
+
+private fun IOException.rejectedDownload(): Boolean =
+    generateSequence<Throwable>(this) { it.cause }.take(12).any {
+        it is HttpDataSource.InvalidContentTypeException || (it is HttpDataSource.InvalidResponseCodeException &&
+            it.responseCode in setOf(401, 403, 404, 410, 416))
+    }
 
 /** Tracks documents owned by Pippo. Only their addresses and sizes are held in app storage. */
 internal class FolderDownloads(private val context: Context) {
@@ -158,13 +174,14 @@ internal class FolderDownloads(private val context: Context) {
 
     fun downloader(
         request: DownloadRequest,
-        cached: Downloader,
+        createCached: () -> Downloader,
         sourceFactory: DataSource.Factory,
         destination: () -> Uri?,
-        clearStream: () -> Unit,
+        clearStream: (retrySameProvider: Boolean, rejected: Boolean) -> Unit,
     ): Downloader = object : Downloader {
         private val attempt = request.data.downloadPolicy()?.attemptId
         @Volatile private var cancelled = false
+        @Volatile private var cached = createCached()
         private var furthestByte = 0L
         private var attempts = 0
 
@@ -199,7 +216,22 @@ internal class FolderDownloads(private val context: Context) {
                 if (hasDocument(request.id)) {
                     throw StorageFailure(IOException("Choose a download folder to repair this file"))
                 }
-                cached.download(progressListener)
+                try {
+                    cached.download(progressListener)
+                } catch (error: IOException) {
+                    checkActive()
+                    val rejected = error.rejectedDownload()
+                    if (rejected || error is DownloadRenditionChanged) {
+                        // Media3's CacheWriter retains its next position. Replace it
+                        // together with the rejected spans before retrying from zero.
+                        attempts++
+                        clearStream(attempts == 1, rejected)
+                        if (attempts >= MaxAttempts) throw TransferFailure(error)
+                        cached = createCached()
+                        checkActive()
+                    }
+                    throw error
+                }
                 return
             }
             try {
@@ -228,7 +260,8 @@ internal class FolderDownloads(private val context: Context) {
                 }
                 checkActive()
                 if (error is IOException) {
-                    clearStream()
+                    val rejected = error.rejectedDownload()
+                    clearStream(attempts == 1 && rejected, rejected)
                     // Each direct retry starts from zero. Cap attempts even if Media3 sees progress.
                     if (attempts >= MaxAttempts) throw TransferFailure(error)
                 }
@@ -281,14 +314,6 @@ internal class FolderDownloads(private val context: Context) {
             val spec = DataSpec.Builder().setUri(request.uri).setKey(request.customCacheKey ?: request.id).build()
             val length = source.open(spec)
             checkActive()
-            val mime = source.responseHeaders.entries
-                .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
-                ?.value?.firstOrNull()?.substringBefore(';')?.trim()?.lowercase()
-            if (mime?.startsWith("text/") == true || mime == "application/json" ||
-                mime == "application/vnd.apple.mpegurl" || mime == "application/x-mpegurl" || mime == "application/dash+xml"
-            ) {
-                throw IOException("The provider did not send an audio file")
-            }
             val input = BufferedInputStream(object : InputStream() {
                 private val singleByte = ByteArray(1)
                 override fun read(): Int = if (read(singleByte, 0, 1) < 0) -1 else singleByte[0].toInt() and 0xff
@@ -388,21 +413,39 @@ internal fun downloadAudioExtension(head: ByteArray, read: Int): String? {
     }
 }
 
+internal data class SavedDownload(val token: String, val cacheKey: String, val length: Long) {
+    fun request(spec: DataSpec): DataSpec {
+        val remaining = length - spec.position
+        if (remaining < 0) throw IOException("Read past the saved audio file")
+        val builder = spec.buildUpon().setKey(cacheKey).setCustomData(this)
+        if (remaining > 0 && (spec.length == C.LENGTH_UNSET.toLong() || spec.length > remaining)) {
+            builder.setLength(remaining)
+        }
+        return builder.build()
+    }
+}
+
 /** Keeps content-provider reads out of both audio caches and preserves scheme-less cache requests. */
 internal class DownloadPlaybackDataSource(
     private val content: DataSource,
     private val cached: DataSource,
+    private val downloaded: DataSource,
 ) : DataSource {
     private var active: DataSource? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         content.addTransferListener(transferListener)
         cached.addTransferListener(transferListener)
+        downloaded.addTransferListener(transferListener)
     }
 
     override fun open(dataSpec: DataSpec): Long {
         check(active == null)
-        val source = if (dataSpec.uri.scheme == "content") content else cached
+        val source = when {
+            dataSpec.uri.scheme == "content" -> content
+            dataSpec.customData is SavedDownload -> downloaded
+            else -> cached
+        }
         active = source
         return source.open(dataSpec)
     }

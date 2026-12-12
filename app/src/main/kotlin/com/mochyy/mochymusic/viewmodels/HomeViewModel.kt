@@ -1068,7 +1068,10 @@ class HomeViewModel @Inject constructor(
                     reportException(error)
                     withContext(Dispatchers.Main.immediate) {
                         if (owner == pageGeneration && desiredChip == null &&
-                            generation == settingsGeneration && settings == settingsSnapshot()) homeLoadFailed.value = true
+                            generation == settingsGeneration && settings == settingsSnapshot()) {
+                            restoreContinuation()
+                            homeLoadFailed.value = true
+                        }
                     }
                 }
             }
@@ -1170,9 +1173,10 @@ class HomeViewModel @Inject constructor(
             signals.markRefreshed()
             clearArtistPages()
             if (desiredChip == null && selectedChip.value == null) {
-                invalidatePage()
-                // Old continuations belong to the previous default feed generation.
-                homePage.value = homePage.value?.copy(continuation = null)
+                invalidatePage(resetTokens = false)
+                // Keep the old page usable if refresh fails. Retire its history
+                // only when we actually publish a new feed.
+                deferContinuation(homePage.value)
             }
             pageGeneration
         } ?: return
@@ -1220,7 +1224,22 @@ class HomeViewModel @Inject constructor(
 
     private var previousTokens = emptySet<String>()
 
+    // A preview cannot be paged until enrichment finishes, but a different
+    // filter may interrupt that work and then fail or restore this same page.
+    private var deferredContinuation: String? = null
+
+    private fun deferContinuation(page: HomePage?, token: String? = page?.continuation) {
+        deferredContinuation = token
+        homePage.value = if (page?.continuation == null) page else page.copy(continuation = null)
+    }
+
+    private fun restoreContinuation() {
+        deferredContinuation?.let { token -> homePage.value = homePage.value?.copy(continuation = token) }
+        deferredContinuation = null
+    }
+
     private fun invalidatePage(resetTokens: Boolean = true) {
+        if (resetTokens) deferredContinuation = null else restoreContinuation()
         pageGeneration++
         chipJob?.cancel()
         pagingJob?.cancel()
@@ -1265,7 +1284,8 @@ class HomeViewModel @Inject constructor(
                 generation != settingsGeneration || settings != settingsSnapshot() ||
                 feedCookie != YouTube.cookie || feedCookie.orEmpty() != context.dataStore.get(InnerTubeCookieKey, "")) false
             else {
-                homePage.value = preview
+                consumedTokens.clear()
+                deferContinuation(preview, source.continuation)
                 isLoading.value = false
                 true
             }
@@ -1284,6 +1304,7 @@ class HomeViewModel @Inject constructor(
             if (pageGeneration == owner && homePage.value == preview && desiredChip == null &&
                 generation == settingsGeneration && settings == settingsSnapshot() &&
                 feedCookie == YouTube.cookie && feedCookie.orEmpty() == context.dataStore.get(InnerTubeCookieKey, "")) {
+                deferredContinuation = null
                 homePage.value = enriched
                 true
             } else false
@@ -1300,6 +1321,8 @@ class HomeViewModel @Inject constructor(
             context.dataStore.get(OfflineModeKey, false)) return
         val owner = pageGeneration
         val defaultFeed = selectedChip.value == null
+        val feedCookie = YouTube.cookie
+        if (feedCookie.orEmpty() != context.dataStore.get(InnerTubeCookieKey, "")) return
         val generation = settingsGeneration
         val settings = settingsSnapshot()
         _pagingFailed.value = false
@@ -1322,7 +1345,7 @@ class HomeViewModel @Inject constructor(
                         previewSections(filtered)
                     }
                     currentCoroutineContext().ensureActive()
-                    if (owner != pageGeneration || homePage.value != page ||
+                    if (owner != pageGeneration || homePage.value != page || feedCookie != YouTube.cookie ||
                         generation != settingsGeneration || settings != settingsSnapshot()) return@launch
                     token = next.continuation?.takeUnless { it in consumedTokens || it in visited }
                     if (resolved.isNotEmpty() || token == null || it == 3) {
@@ -1345,7 +1368,9 @@ class HomeViewModel @Inject constructor(
     fun toggleChip(chip: HomePage.Chip?) {
         val nextChip = chip?.takeUnless { it == desiredChip }
         // Reject an unavailable filter before cancelling the current feed or pagination.
-        if (nextChip != null && context.dataStore.get(OfflineModeKey, false)) return
+        val feedCookie = YouTube.cookie
+        if (nextChip != null && (context.dataStore.get(OfflineModeKey, false) ||
+                feedCookie.orEmpty() != context.dataStore.get(InnerTubeCookieKey, ""))) return
         invalidatePage(resetTokens = false)
         desiredChip = nextChip
         val owner = pageGeneration
@@ -1368,17 +1393,21 @@ class HomeViewModel @Inject constructor(
             previousHomePage.value = homePage.value
             previousTokens = consumedTokens.toSet()
         }
+        // Hold the visible feed's token while this filter is pending so the
+        // scroll collector can request it again if the filter fails.
+        deferContinuation(homePage.value)
         chipJob = viewModelScope.launch {
             try {
                 val next = withContext(Dispatchers.IO) { YouTube.home(params = nextChip.endpoint?.params).getOrThrow() }
                 currentCoroutineContext().ensureActive()
-                if (owner != pageGeneration || generation != settingsGeneration || settings != settingsSnapshot()) return@launch
+                if (owner != pageGeneration || feedCookie != YouTube.cookie ||
+                    generation != settingsGeneration || settings != settingsSnapshot()) return@launch
                 val filtered = filteredHomeSections(next.sections, false)
                 val source = next.copy(chips = homePage.value?.chips, sections = filtered)
                 val preview = source.copy(sections = previewSections(filtered), continuation = null)
                 // A failed filter leaves the visible page and its continuation history intact.
                 consumedTokens.clear()
-                homePage.value = preview
+                deferContinuation(preview, source.continuation)
                 selectedChip.value = nextChip
                 val enriched = try {
                     withContext(Dispatchers.IO) { source.copy(sections = songVersionsOf(filtered)) }
@@ -1389,8 +1418,11 @@ class HomeViewModel @Inject constructor(
                     preview.copy(continuation = source.continuation)
                 }
                 currentCoroutineContext().ensureActive()
-                if (owner == pageGeneration && homePage.value == preview &&
-                    generation == settingsGeneration && settings == settingsSnapshot()) homePage.value = enriched
+                if (owner == pageGeneration && homePage.value == preview && feedCookie == YouTube.cookie &&
+                    generation == settingsGeneration && settings == settingsSnapshot()) {
+                    deferredContinuation = null
+                    homePage.value = enriched
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1401,6 +1433,7 @@ class HomeViewModel @Inject constructor(
             } finally {
                 if (owner == pageGeneration) {
                     desiredChip = selectedChip.value
+                    restoreContinuation()
                     if (selectedChip.value == null) {
                         previousHomePage.value = null
                         previousTokens = emptySet()

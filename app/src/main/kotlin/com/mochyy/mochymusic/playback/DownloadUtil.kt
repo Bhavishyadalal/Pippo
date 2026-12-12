@@ -115,7 +115,7 @@ constructor(
         val expiresAt: Long,
         val headers: Map<String, String>,
         val quality: DownloadQuality,
-        val itag: Int,
+        val identity: String,
     )
 
     private val songUrlCache = java.util.concurrent.ConcurrentHashMap<String, YouTubeDownload>()
@@ -125,6 +125,7 @@ constructor(
 
     /** a module's file for each song being downloaded from one, looked up once since the download opens it more than once */
     private class ModuleDownload(
+        val selection: DownloadSelection,
         val providerId: String,
         val url: String,
         val headers: Map<String, String>,
@@ -280,8 +281,27 @@ constructor(
                         }
                     })
                     .followAppProxy()
+                    .addNetworkInterceptor { chain ->
+                        val original = chain.call().request()
+                        val request = chain.request()
+                        val origin = original.url
+                        if (origin.scheme == request.url.scheme && origin.host == request.url.host &&
+                            origin.port == request.url.port
+                        ) chain.proceed(request)
+                        else {
+                            // A signed redirect is self-contained. Keep byte ranges,
+                            // but never forward provider credentials to another origin.
+                            val safe = request.newBuilder()
+                            original.headers.names().forEach { name ->
+                                if (!name.equals("Range", true) && !name.equals("Accept-Encoding", true) &&
+                                    !name.equals("User-Agent", true) && !name.equals("Accept", true)
+                                ) safe.removeHeader(name)
+                            }
+                            chain.proceed(safe.build())
+                        }
+                    }
                     .build(),
-            ),
+            ).setContentTypePredicate { isDownloadContentType(it) },
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
             if (OfflineMode.isOn) throw com.music.innertube.OfflineModeException()
@@ -320,7 +340,7 @@ constructor(
             // only while it still works. This used to keep the url's lifetime instead of when it ends,
             // and compare the wrong way round, so a dead url was reused for every retry of a download
             songUrlCache[mediaId]?.takeIf { it.quality == quality && it.expiresAt > System.currentTimeMillis() }?.let {
-                rememberDownloadStream(mediaId, "youtube:${it.itag}", dataSpec.position)
+                rememberDownloadStream(mediaId, it.identity, dataSpec.position)
                 return@Factory dataSpec
                     .withUri(it.url.toUri())
                     .withRequestHeaders(dataSpec.httpRequestHeaders + it.headers)
@@ -335,10 +355,10 @@ constructor(
             }.getOrThrow()
             val format = playbackData.format
 
-            // Picking up part way with a fresh url that gives another format would glue two files
-            // together. Fail instead: the failed download is wiped (see forgetStream), so trying
-            // again starts the whole song over in one format.
-            rememberDownloadStream(mediaId, "youtube:${format.itag}", dataSpec.position)
+            // Signed URLs may change while the bytes stay the same. A new
+            // format or revision needs a fresh writer starting at byte zero.
+            val identity = "youtube:${format.itag}:${format.lastModified}:${format.contentLength}:${format.mimeType}"
+            rememberDownloadStream(mediaId, identity, dataSpec.position)
 
             database.query {
                 upsert(
@@ -375,16 +395,16 @@ constructor(
                 }
             }
 
-            val streamUrl = playbackData.streamUrl.let {
-                "${it}&range=0-${format.contentLength ?: 10000000}"
-            }
+            // Media3 sets the Range header from the actual resume position. A second
+            // zero-based query range also truncated files with no reported size.
+            val streamUrl = playbackData.streamUrl
 
             songUrlCache[mediaId] = YouTubeDownload(
                 url = streamUrl,
                 expiresAt = System.currentTimeMillis() + playbackData.streamExpiresInSeconds * 1000L,
                 headers = playbackData.streamHeaders,
                 quality = quality,
-                itag = format.itag,
+                identity = identity,
             )
             dataSpec
                 .withUri(streamUrl.toUri())
@@ -417,7 +437,7 @@ constructor(
             if (policy != null) selections[request.id] = DownloadSelection(policy.quality, policy.providerId)
             folderDownloads.downloader(
                 request,
-                cachedDownloadFactory.createDownloader(request),
+                { cachedDownloadFactory.createDownloader(request) },
                 dataSourceFactory,
                 destination = {
                     val folder = if (policy != null) policy.folder else
@@ -427,7 +447,7 @@ constructor(
                         downloadCache.removeResource(request.customCacheKey ?: request.id)
                     }
                 },
-                clearStream = { forgetStream(request.id) },
+                clearStream = { retrySameProvider, rejected -> forgetStream(request.id, retrySameProvider, rejected) },
             )
         }.apply {
             maxParallelDownloads = 3
@@ -523,10 +543,6 @@ constructor(
                         // A removal acknowledgement must not release a replacement queued behind it.
                         val replacement = pendingDownloadRequests.remove(id)
                         downloads.update { it - id }
-                        if (replacement != null && replacements.contains(id)) {
-                            scheduleReplacement(replacement)
-                            return
-                        }
                         unavailableLossless.update { it - id }
                         _providerFailures.update { it - id }
                         _folderFailures.update { it - id }
@@ -534,6 +550,10 @@ constructor(
                         moduleDownloads.remove(id)
                         failedProviders.remove(id)
                         selections.remove(id)
+                        if (replacement != null && replacements.contains(id)) {
+                            scheduleReplacement(replacement)
+                            return
+                        }
                         scope.launch {
                             repairLock.withLock {
                                 if (downloads.value[id] == null && withContext(Dispatchers.Main.immediate) { id !in pendingDownloadRequests }) {
@@ -622,41 +642,56 @@ constructor(
         if (folderDownloads.isDirectTransfer(mediaId)) return
         val previous = downloadCache.getContentMetadata(mediaId).get(streamIdentityKey, "")
         val hasPartialBytes = position > 0L || downloadCache.getCachedSpans(mediaId).any { it.isCached }
-        if (hasPartialBytes && previous != identity) {
-            // Old downloads without an identity also need a clean retry; their bytes cannot be
-            // safely attributed to the newly resolved stream. The failed-download path clears them.
-            throw java.io.IOException("Stream changed while resuming $mediaId; retry the download from the start")
-        }
-        if (previous != identity) {
+        // Signed URLs may contain credentials. Migrate matching legacy identities
+        // in place and never persist a new URL as the resume fingerprint.
+        val fingerprint = "sha256:" + android.util.Base64.encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()),
+            android.util.Base64.NO_WRAP,
+        )
+        if (hasPartialBytes && previous != fingerprint && previous != identity) throw DownloadRenditionChanged()
+        if (previous != fingerprint) {
             downloadCache.applyContentMetadataMutations(
                 mediaId,
-                ContentMetadataMutations().set(streamIdentityKey, identity),
+                ContentMetadataMutations().set(streamIdentityKey, fingerprint),
             )
         }
     }
 
     // a failed download retries with a fresh stream from the next provider down, and drops its bytes so two formats never get glued together
-    private fun forgetStream(mediaId: String) {
+    private fun forgetStream(mediaId: String, retrySameProvider: Boolean = false, rejected: Boolean = false) {
         songUrlCache.remove(mediaId)
-        moduleDownloads.remove(mediaId)?.let { failed -> failedProviders.merge(mediaId, setOf(failed.providerId)) { a, b -> a + b } }
+        moduleDownloads.remove(mediaId)?.let { failed ->
+            if (rejected) {
+                (sourceModules.module(failed.providerId) as? com.mochyy.mochymusic.modules.web.WebModule)
+                    ?.rejectWebStream(failed.url)
+            }
+            if (!retrySameProvider) failedProviders.merge(mediaId, setOf(failed.providerId)) { a, b -> a + b }
+        }
         runCatching { downloadCache.removeResource(mediaId) }
     }
 
     /** the first module in the download order with a whole file of [mediaId]; null when youtube comes first or nothing else has it */
     private fun moduleDownload(mediaId: String, selection: DownloadSelection): ModuleDownload? {
         if (selection.providerId == SourceModules.YouTubeId) return null
-        moduleDownloads[mediaId]?.let { return it }
-        val song = runBlocking(Dispatchers.IO) { database.song(mediaId).first() } ?: return null
-        val track = TrackQuery(
-            title = song.song.title,
-            artists = song.artists.map { it.name },
-            album = song.song.albumName ?: song.album?.title,
-            durationMs = song.song.duration.takeIf { it > 0 }?.times(1000L),
-        )
+        moduleDownloads[mediaId]?.takeIf { it.selection == selection }?.let { return it }
+        val song = runBlocking(Dispatchers.IO) { database.song(mediaId).first() }
+        val track = song?.let {
+            TrackQuery(
+                title = it.song.title,
+                artists = it.artists.map { artist -> artist.name },
+                album = it.song.albumName ?: it.album?.title,
+                durationMs = it.song.duration.takeIf { seconds -> seconds > 0 }?.times(1000L),
+            )
+        }
         val failed = if (selection.providerId == null) failedProviders[mediaId].orEmpty() else emptySet()
         val route = runBlocking(Dispatchers.IO) {
             sourceModules.downloadRoute(track, failed, selection.quality, selection.providerId)
         }
+        // An exhausted automatic order must not bypass the configured route.
+        // The caller reports lossless and explicit-provider failures separately.
+        if (route is SourceModules.Route.Exhausted && selection.providerId == null &&
+            selection.quality != DownloadQuality.LOSSLESS
+        ) throw java.io.IOException("No enabled download provider has this track")
         val (module, stream) = route as? SourceModules.Route.Module ?: return null
         val (mimeType, codecs) = savedFormatOf(stream.codec)
 
@@ -677,7 +712,7 @@ constructor(
                 ),
             )
         }
-        return ModuleDownload(module.info.id, stream.url, stream.headers).also { moduleDownloads[mediaId] = it }
+        return ModuleDownload(selection, module.info.id, stream.url, stream.headers).also { moduleDownloads[mediaId] = it }
     }
 
     // the saved file as the format badges read it, a mime type and a codec, from the codec the module named
@@ -1040,16 +1075,29 @@ constructor(
         if (download.state != Download.STATE_COMPLETED) return false
         val id = download.request.id
         if (isFolderDownload(id)) return folderDownloads.saved(id, verifyUnknownLength = true) != null
+        return cachedFile(download) != null
+    }
+
+    internal fun cachedDownload(id: String): SavedDownload? {
+        val download = downloads.value[id] ?: return null
+        if (download.state != Download.STATE_COMPLETED || isFolderDownload(id)) return null
+        return cachedFile(download)?.takeIf { downloads.value[id] === download }
+    }
+
+    private fun cachedFile(download: Download): SavedDownload? {
         val cacheKey = download.request.customCacheKey ?: download.request.uri.toString()
         val length = download.contentLength.takeIf { it > 0 }
             ?: ContentMetadata.getContentLength(downloadCache.getContentMetadata(cacheKey)).takeIf { it > 0 }
             ?: download.bytesDownloaded
-        if (length <= 0 || !downloadCache.isCached(cacheKey, 0, length)) return false
-        return hasReadableDownloadCoverage(length, downloadCache.getCachedSpans(cacheKey).asSequence().map { span ->
+        if (length <= 0 || !downloadCache.isCached(cacheKey, 0, length)) return null
+        val readable = hasReadableDownloadCoverage(length, downloadCache.getCachedSpans(cacheKey).asSequence().map { span ->
             val file = span.file
             val readableLength = if (file?.isFile == true && file.canRead()) minOf(span.length, file.length()) else 0L
             span.position to readableLength
         })
+        if (!readable) return null
+        val token = download.ownership().id ?: "legacy:${download.startTimeMs}"
+        return SavedDownload(token, cacheKey, length)
     }
 
     internal fun needsPlaylistRepair(download: Download?): Boolean = when (download?.state) {

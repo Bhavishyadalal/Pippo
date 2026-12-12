@@ -9,6 +9,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import com.mochyy.mochymusic.module.StreamFormat
+import com.mochyy.mochymusic.module.TrackMatcher
+import com.mochyy.mochymusic.modules.validPlaybackStream
+import com.mochyy.mochymusic.utils.followAppProxy
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.DiagnosticStep
 import com.mochyy.mochymusic.module.ItemListModule
@@ -433,6 +440,11 @@ class ModulesViewModel @Inject constructor(
                         }
                 }
                 val stream = (result as? ResolveResult.Found)?.stream
+                if (stream != null && (!validPlaybackStream(module, stream) ||
+                        !TrackMatcher.isCompatible(track, stream.matched))) {
+                    report(DiagnosticStep("Play", false, "Invalid stream or mismatched recording"))
+                    return@launch
+                }
                 val drm = stream?.drm as? StreamDrm.Widevine
                 var licensed = stream != null && drm == null
                 if (drm != null) {
@@ -457,9 +469,9 @@ class ModulesViewModel @Inject constructor(
                             if (module !is WebModule || !module.rejectWebStream(stream.url)) throw denied
                             report(DiagnosticStep("Play", null, "HTTP ${denied.code} · Requesting a fresh stream…"))
                             val retry = withContext(Dispatchers.IO) {
-                                module.resolve(track, modules.playbackPicks(id, module))
+                                modules.lookupForPlayback(module, track)
                             }
-                            val alternate = (retry as? ResolveResult.Found)?.stream ?: throw denied
+                            val alternate = (retry as? SourceModules.PlaybackLookup.Found)?.stream ?: throw denied
                             report(DiagnosticStep("Stream", true, alternate.qualityLabel))
                             checkPlayback(alternate)
                         }
@@ -543,14 +555,35 @@ class ModulesViewModel @Inject constructor(
     @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun checkPlayback(stream: com.mochyy.mochymusic.module.SourceStream): String {
         val drm = stream.drm as? StreamDrm.Widevine
+        val origin = stream.url.toHttpUrlOrNull()
+        val http = OkHttpClient.Builder().followAppProxy().addNetworkInterceptor { chain ->
+            val request = chain.request()
+            // Add provider headers only on the original origin, including on
+            // manifest and segment requests. Redirects may point elsewhere.
+            if (origin != null && request.url.scheme == origin.scheme &&
+                request.url.host == origin.host && request.url.port == origin.port
+            ) {
+                val builder = request.newBuilder()
+                stream.headers.forEach { (name, value) -> builder.header(name, value) }
+                chain.proceed(builder.build())
+            } else chain.proceed(request)
+        }.build()
         val factory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-            androidx.media3.datasource.DefaultDataSource.Factory(context)
+            androidx.media3.datasource.DefaultDataSource.Factory(
+                context, androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(http)
+            )
         )
         if (drm != null) factory.setDrmSessionManagerProvider { WidevineDrm.sessionManager(drm.license) }
         val player = androidx.media3.exoplayer.ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
         var error: androidx.media3.common.PlaybackException? = null
         try {
             player.volume = 0f
+            var audioAdvanced = false
+            player.addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                    audioAdvanced = true
+                }
+            })
             player.addListener(object : androidx.media3.common.Player.Listener {
                 override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
                     error = e
@@ -559,7 +592,8 @@ class ModulesViewModel @Inject constructor(
             val item = androidx.media3.common.MediaItem.Builder()
                 .setUri(stream.url)
                 .apply {
-                    if (stream.format == com.mochyy.mochymusic.module.StreamFormat.Hls) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    if (stream.format == StreamFormat.Hls) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    if (stream.format == StreamFormat.Dash) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
                     if (drm != null) setDrmConfiguration(
                         androidx.media3.common.MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID).setMultiSession(true).build()
                     )
@@ -568,16 +602,20 @@ class ModulesViewModel @Inject constructor(
             player.setMediaItem(item)
             player.prepare()
             player.play()
-            val deadline = System.currentTimeMillis() + 20_000
-            while (System.currentTimeMillis() < deadline) {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 20_000
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
                 error?.let { e ->
                     val causes = generateSequence<Throwable>(e) { it.cause }.take(16).toList()
                     val status = causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                         .firstOrNull()?.responseCode
                     if (status != null && (status == 401 || status == 403)) throw AudioDenied(status)
-                    throw java.io.IOException(causes.last().message ?: e.errorCodeName)
+                    throw java.io.IOException(status?.let { "Audio server responded with HTTP $it" } ?: e.errorCodeName)
                 }
-                if (player.currentPosition >= 2_000) return "Decoded ${player.currentPosition / 1000} s here (${stream.qualityLabel})"
+                val ended = player.playbackState == androidx.media3.common.Player.STATE_ENDED
+                if (audioAdvanced && player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) &&
+                    (player.currentPosition >= 2_000 || ended)
+                ) return "Audio output started (${stream.qualityLabel})"
+                if (ended) throw java.io.IOException("Stream ended without audio output")
                 kotlinx.coroutines.delay(200)
             }
             throw java.io.IOException("Didn't start playing within 20 s")
