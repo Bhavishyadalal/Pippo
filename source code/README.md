@@ -1,9 +1,15 @@
 # Pippo source download
 
-[Download Pippo-0.1.9-Source.zip](Pippo-0.1.9-Source.zip) · 22.15 MB
+## Current source — Pippo 2.0.0
 
-This ZIP packages the Android app, modules, providers, runtime assets, Gradle wrapper and build configuration, and upstream licenses from [stable-0.1.9 at `4f8e80f4`](https://github.com/Bhavishyadalal/Pippo/commit/4f8e80f4d6aeaedb127f8b00e5340ef807ec588c). It excludes historical archives, design mockups, store screenshots, and compiled APKs. The branch-aware Gradle resolver defaults to the beta label when building from a standalone ZIP extraction without Git branch metadata.
+[Download complete main branch source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/main.zip) · [Stable 2.0.0 branch ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-2.0.0.zip) · [Beta 2.0.0 branch ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/beta-2.0.0.zip)
 
-**SHA-256** `3907df777c4abb4e34bb758885c29b86f5d4442642bc4e1f95e5de7c179e3e80`
+GitHub generates these ZIP archives directly from the selected branch. They include the repository tree at the current branch head and do not require a separate build. The main branch is synchronized with stable-2.0.0.
 
-[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md) · [Published APK](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9)
+**Release:** [Pippo 2.0.0](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0) · **Build:** 85 · **APK:** [ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v2.0.0/Pippo-arm64-gms-release.apk)
+
+## Historical custom source snapshot
+
+The older `Pippo-0.1.9-Source.zip` file in this folder is preserved as a historical snapshot and is not the v2.0.0 source. Use the branch ZIP links above for current code.
+
+[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md) · [Published release](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0)
