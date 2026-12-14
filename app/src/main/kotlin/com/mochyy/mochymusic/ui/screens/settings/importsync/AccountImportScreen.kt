@@ -141,12 +141,12 @@ private val SpotifyFindQueriesJs = """
 /** the phone site has no library, so once signed in the view switches to the desktop site, see docs/notes/settings.md */
 private fun openSpotifyLibraryWhenSignedIn(view: WebView) {
     if (view.isDesktopSite()) {
-        if (view.url?.startsWith(SpotifyPlayerOrigin) == true) view.evaluateJavascript(SpotifyFindQueriesJs, null)
+        if (isPlayerPage(view.url, AccountService.SPOTIFY.playerOrigins)) view.evaluateJavascript(SpotifyFindQueriesJs, null)
         return
     }
     val host = view.url?.let(Uri::parse)?.host ?: return
     // still on the login, captcha or another site's sign-in page: let it finish first
-    if (!host.endsWith("spotify.com") || host == "accounts.spotify.com" || host == "challenge.spotify.com") return
+    if ((host != "spotify.com" && !host.endsWith(".spotify.com")) || host == "accounts.spotify.com" || host == "challenge.spotify.com") return
     val cookies = CookieManager.getInstance().getCookie(SpotifyPlayerOrigin).orEmpty()
     if (cookies.split(';').none { it.substringBefore('=').trim() == SpotifySignedInCookie }) return
     Timber.tag("SignInWeb").d("Spotify signed in, opening the desktop library")
@@ -166,6 +166,7 @@ internal fun AccountService.onSignInTick(
         }
 
         AccountService.APPLE_MUSIC -> {
+            if (!isPlayerPage(view.url, playerOrigins)) return
             view.evaluateJavascript(AppleAutoSignInJs, null)
             view.evaluateJavascript(ApplePageProbeJs, onApplePageProbe)
             onCookies(CookieManager.getInstance().getCookie("https://music.apple.com"))

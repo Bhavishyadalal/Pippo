@@ -2,7 +2,10 @@
 
 package com.mochyy.mochymusic.utils.potoken
 
+import android.os.SystemClock
 import android.webkit.CookieManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import com.mochyy.mochymusic.utils.cipher.CipherDeobfuscator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -25,7 +28,7 @@ class PoTokenGenerator {
     }
 
     private val webViewSupported by lazy { runCatching { CookieManager.getInstance() }.isSuccess }
-    private var webViewBadImpl = false
+    @Volatile private var webViewBadImpl = false
 
     /**
      * After a failed mint we stop trying for a while. A cold start costs up to 45 seconds, and
@@ -35,13 +38,13 @@ class PoTokenGenerator {
     private var mintCooldownUntilMs = 0L
 
     private val webPoTokenGenLock = Mutex()
-    private var webPoTokenSessionId: String? = null
-    private var webPoTokenStreamingPot: String? = null
-    private var webPoTokenGenerator: PoTokenWebView? = null
+    private class SessionReplacedException : Exception("Token session changed")
+    private class Session(val id: String, val engine: PoTokenWebView, val token: String)
 
-    /** True once a session token has been minted, so diagnostics can show the real state. */
+    @Volatile private var session: Session? = null
+
     val hasSessionToken: Boolean
-        get() = webPoTokenStreamingPot != null && webPoTokenGenerator?.isExpired == false
+        get() = session?.engine?.isExpired == false
 
     /**
      * Boot the BotGuard engine ahead of playback.
@@ -64,43 +67,52 @@ class PoTokenGenerator {
      */
     suspend fun poTokenFor(videoId: String, sessionId: String): PoTokenResult? {
         if (!webViewSupported || webViewBadImpl) return null
-        if (System.currentTimeMillis() < mintCooldownUntilMs) {
+        if (SystemClock.elapsedRealtime() < mintCooldownUntilMs) {
             Timber.tag(TAG).d("Skipping poToken mint - cooling down after a failure")
             return null
         }
         return try {
-            getWebClientPoToken(videoId, sessionId, forceRecreate = false)
+            getWebClientPoToken(videoId, sessionId, retryFor = null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SessionReplacedException) {
+            Timber.tag(TAG).d("Discarding request for a replaced session")
+            null
         } catch (e: BadWebViewException) {
-            Timber.tag(TAG).e(e, "Could not obtain poToken because WebView is broken")
+            Timber.tag(TAG).e("Could not obtain poToken because WebView is broken")
             webViewBadImpl = true
             null
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "poToken generation failed: ${e.javaClass.simpleName}: ${e.message}")
+            Timber.tag(TAG).e("Token generation failed (%s)", e.javaClass.simpleName)
             startMintCooldown()
             null
         }
     }
 
     private fun startMintCooldown() {
-        mintCooldownUntilMs = System.currentTimeMillis() + MINT_COOLDOWN_MS
+        mintCooldownUntilMs = SystemClock.elapsedRealtime() + MINT_COOLDOWN_MS
     }
 
+    @androidx.annotation.WorkerThread
     fun getWebClientPoToken(videoId: String, sessionId: String): PoTokenResult? {
-        Timber.tag(TAG).d("getWebClientPoToken called: videoId=$videoId, sessionId=$sessionId")
-        Timber.tag(TAG).d("WebView state: supported=$webViewSupported, badImpl=$webViewBadImpl")
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            Timber.tag(TAG).w("Refusing a blocking playback request on the UI thread")
+            return null
+        }
         if (!webViewSupported || webViewBadImpl) {
             Timber.tag(TAG).d("WebView not available: supported=$webViewSupported, badImpl=$webViewBadImpl")
             return null
         }
 
         return try {
-            Timber.tag(TAG).d("Calling runBlocking to generate poToken...")
-            runBlocking { getWebClientPoToken(videoId, sessionId, forceRecreate = false) }
+            runBlocking { getWebClientPoToken(videoId, sessionId, retryFor = null) }
+        } catch (replaced: SessionReplacedException) {
+            Timber.tag(TAG).d("Discarding request for a replaced session")
+            null
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "poToken generation exception: ${e.javaClass.simpleName}: ${e.message}")
             when (e) {
                 is BadWebViewException -> {
-                    Timber.tag(TAG).e(e, "Could not obtain poToken because WebView is broken")
+                    Timber.tag(TAG).e("Could not obtain poToken because WebView is broken")
                     webViewBadImpl = true
                     null
                 }
@@ -109,61 +121,51 @@ class PoTokenGenerator {
         }
     }
 
-    private suspend fun getWebClientPoToken(videoId: String, sessionId: String, forceRecreate: Boolean): PoTokenResult {
-        Timber.tag(TAG).d("Web poToken requested: videoId=$videoId, sessionId=$sessionId")
-
-        val (poTokenGenerator, streamingPot, hasBeenRecreated) =
-            webPoTokenGenLock.withLock {
-                val shouldRecreate =
-                    forceRecreate ||
-                        webPoTokenGenerator == null ||
-                        webPoTokenGenerator!!.isExpired ||
-                        webPoTokenStreamingPot == null ||
-                        webPoTokenSessionId != sessionId
-
-                if (shouldRecreate) {
-                    Timber.tag(TAG).d("Creating new PoTokenWebView (forceRecreate=$forceRecreate)")
-                    webPoTokenSessionId = sessionId
-
-                    withContext(Dispatchers.Main) {
-                        webPoTokenGenerator?.close()
-                    }
-
-                    webPoTokenGenerator = null
-                    webPoTokenStreamingPot = null
-
-                    val generator = PoTokenWebView.getNewPoTokenGenerator(CipherDeobfuscator.appContext)
-                    webPoTokenStreamingPot = try {
-                        generator.generatePoToken(webPoTokenSessionId!!)
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) { runCatching { generator.close() } }
-                        throw e
-                    }
-                    webPoTokenGenerator = generator
-                    Timber.tag(TAG).d("Streaming poToken generated for sessionId=${webPoTokenSessionId?.take(20)}...")
-                }
-
-                Triple(webPoTokenGenerator!!, webPoTokenStreamingPot!!, shouldRecreate)
-            }
-
-        val playerPot = try {
-            poTokenGenerator.generatePoToken(videoId)
-        } catch (throwable: Throwable) {
-            if (hasBeenRecreated) {
-
-                throw throwable
+    private suspend fun getWebClientPoToken(
+        videoId: String,
+        sessionId: String,
+        retryFor: Session?,
+    ): PoTokenResult {
+        var created = false
+        val current = webPoTokenGenLock.withLock {
+            val previous = session
+            if (retryFor != null && previous?.id != sessionId) throw SessionReplacedException()
+            if (previous != null && previous !== retryFor &&
+                previous.id == sessionId && !previous.engine.isExpired
+            ) {
+                previous
             } else {
-
-                Timber.tag(TAG).e(throwable, "Failed to obtain poToken, retrying")
-                return getWebClientPoToken(videoId = videoId, sessionId = sessionId, forceRecreate = true)
+                session = null
+                if (previous != null) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) { previous.engine.close() }
+                }
+                val engine = PoTokenWebView.getNewPoTokenGenerator(CipherDeobfuscator.appContext)
+                val token = try {
+                    engine.generatePoToken(sessionId)
+                } catch (failure: Throwable) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) { engine.close() }
+                    throw failure
+                }
+                created = true
+                Session(sessionId, engine, token).also { session = it }
             }
         }
 
-        Timber.tag(TAG).d("poToken generated: session=${streamingPot.take(20)}... video=${playerPot.take(20)}...")
+        val playerPot = try {
+            current.engine.generatePoToken(videoId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A newer request may already have rotated the session while this one was waiting.
+            if (session !== current) throw SessionReplacedException()
+            if (created || retryFor != null) throw e
+            Timber.tag(TAG).w("Token request failed (%s), retrying once", e.javaClass.simpleName)
+            return getWebClientPoToken(videoId, sessionId, retryFor = current)
+        }
 
-        // Session token in the player request, video token on the stream url - see PoTokenResult.
+        if (session !== current) throw SessionReplacedException()
         return PoTokenResult(
-            playerRequestPoToken = streamingPot,
+            playerRequestPoToken = current.token,
             streamingDataPoToken = playerPot,
         )
     }

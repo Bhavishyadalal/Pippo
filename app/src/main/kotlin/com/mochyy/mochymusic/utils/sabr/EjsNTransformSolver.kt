@@ -12,17 +12,20 @@ import com.mochyy.mochymusic.utils.cipher.CipherDeobfuscator
 import com.mochyy.mochymusic.utils.cipher.PlayerJsFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.mochyy.mochymusic.utils.WebViewRequests
+import com.mochyy.mochymusic.utils.openPlaybackView
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 object EjsNTransformSolver {
     private const val TAG = "mochy_EjsNSolver"
 
+    private val access = Mutex()
     private var solverWebView: SolverWebView? = null
 
     suspend fun transformNParamInUrl(url: String): String {
@@ -32,28 +35,28 @@ object EjsNTransformSolver {
             return url
         }
         val nValue = Uri.decode(nMatch.groupValues[1])
-        Timber.tag(TAG).d("SABR n-param: $nValue")
 
-        return withContext(NonCancellable) {
+        return access.withLock {
             val solver = getOrCreateSolver()
             if (solver == null) {
-                return@withContext url
+                return@withLock url
             }
 
             if (!solver.nFunctionAvailable) {
                 Timber.tag(TAG).e("EJS n-solver not available")
-                return@withContext url
+                return@withLock url
             }
 
             try {
                 val transformed = solver.transformN(nValue)
-                Timber.tag(TAG).d("SABR n-param transformed: $nValue -> $transformed")
                 url.replaceFirst(
                     Regex("([?&])n=[^&]+"),
                     "$1n=${Uri.encode(transformed)}"
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                Timber.tag(TAG).e(e, "SABR n-transform failed: ${e.message}")
+                Timber.tag(TAG).e("Playback transform failed (%s)", e.javaClass.simpleName)
                 url
             }
         }
@@ -62,42 +65,33 @@ object EjsNTransformSolver {
     private suspend fun getOrCreateSolver(): SolverWebView? {
         solverWebView?.let { return it }
 
-        return withContext(NonCancellable) {
-            solverWebView?.let { return@withContext it }
-
-            val result = PlayerJsFetcher.getPlayerJs(forceRefresh = false)
-            if (result == null) {
-                Timber.tag(TAG).e("Failed to get player JS for EJS solver")
-                return@withContext null
-            }
-            val (playerJs, hash) = result
-            Timber.tag(TAG).d("Creating EJS n-solver (player hash=$hash, ${playerJs.length} chars)")
-
-            try {
-                val sv = SolverWebView.create(CipherDeobfuscator.appContext, playerJs)
-                solverWebView = sv
-                sv
-            } catch (e: Exception) {
-                Timber.tag(TAG).e(e, "Failed to create EJS solver: ${e.message}")
-                null
-            }
+        val result = PlayerJsFetcher.getPlayerJs(forceRefresh = false) ?: return null
+        return try {
+            SolverWebView.create(CipherDeobfuscator.appContext, result.first).also { solverWebView = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Timber.tag(TAG).e("Could not initialize playback WebView (%s)", error.javaClass.simpleName)
+            null
         }
     }
 
     suspend fun close() {
-        withContext(Dispatchers.Main) {
-            solverWebView?.close()
+        access.withLock {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                solverWebView?.close()
+                solverWebView = null
+            }
         }
-        solverWebView = null
     }
 
     class SolverWebView private constructor(
         context: Context,
         private val playerJs: String,
-        private val initContinuation: Continuation<SolverWebView>,
     ) {
         private val webView = WebView(context)
-        private var nContinuation: Continuation<String>? = null
+        private val ready = CompletableDeferred<Unit>()
+        private val requests = WebViewRequests()
 
         @Volatile
         var nFunctionAvailable: Boolean = false
@@ -118,28 +112,31 @@ object EjsNTransformSolver {
                 override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                     val msg = m.message()
                     if (msg.contains("Uncaught")) {
-                        Timber.tag(TAG).e("EJS WebView error: $msg at ${m.sourceId()}:${m.lineNumber()}")
+                        Timber.tag(TAG).e("EJS WebView error at line %d", m.lineNumber())
                     }
-                    return super.onConsoleMessage(m)
+                    return true
                 }
             }
         }
 
-        private fun loadSolverAndPlayer() {
-            val cacheDir = File(webView.context.cacheDir, "ejs_solver")
-            cacheDir.mkdirs()
+        private suspend fun loadSolverAndPlayer() {
+            val context = webView.context
+            val cacheDir = File(context.cacheDir, "ejs_solver")
+            withContext(Dispatchers.IO) {
+                cacheDir.mkdirs()
 
-            val assetManager = webView.context.assets
-            for (file in listOf("meriyah.js", "astring.js", "yt.solver.core.js")) {
-                assetManager.open("solver/$file").use { input ->
-                    File(cacheDir, file).outputStream().use { output ->
-                        input.copyTo(output)
+                val assetManager = context.assets
+                for (file in listOf("meriyah.js", "astring.js", "yt.solver.core.js")) {
+                    assetManager.open("solver/$file").use { input ->
+                        File(cacheDir, file).outputStream().use { output ->
+                            input.copyTo(output)
+                        }
                     }
                 }
-            }
 
-            File(cacheDir, "player.js").writeText(playerJs)
-            Timber.tag(TAG).d("EJS solver assets written (${playerJs.length} chars)")
+                File(cacheDir, "player.js").writeText(playerJs)
+                Timber.tag(TAG).d("EJS solver assets written (${playerJs.length} chars)")
+            }
 
             val html = """<!DOCTYPE html>
 <html><head>
@@ -194,20 +191,20 @@ function initSolver() {
     }
 }
 
-function transformN(nValue) {
+function transformN(requestId, nValue) {
     try {
         if (!_nSolver) {
-            EjsBridge.onNError('N solver not available');
+            EjsBridge.onNError(requestId, 'N solver not available');
             return;
         }
         var result = _nSolver(nValue);
         if (result === undefined || result === null) {
-            EjsBridge.onNError('N solver returned null/undefined');
+            EjsBridge.onNError(requestId, 'N solver returned null/undefined');
             return;
         }
-        EjsBridge.onNResult(String(result));
+        EjsBridge.onNResult(requestId, String(result));
     } catch(e) {
-        EjsBridge.onNError(e.toString() + '\n' + (e.stack || ''));
+        EjsBridge.onNError(requestId, e.toString() + '\n' + (e.stack || ''));
     }
 }
 </script>
@@ -221,20 +218,19 @@ function transformN(nValue) {
 
         @JavascriptInterface
         fun onLog(message: String) {
-            Timber.tag(TAG).d(message)
+            Timber.tag(TAG).d("Playback script progress")
         }
 
         @JavascriptInterface
         fun onSolverReady(nAvailable: String) {
             nFunctionAvailable = nAvailable == "true"
             Timber.tag(TAG).d("EJS solver ready: n=$nFunctionAvailable")
-            initContinuation.resume(this)
+            ready.complete(Unit)
         }
 
         @JavascriptInterface
         fun onSolverError(error: String) {
-            Timber.tag(TAG).e("EJS solver error: $error")
-            initContinuation.resume(this)
+            ready.completeExceptionally(SabrException("Playback script initialization failed"))
         }
 
         suspend fun transformN(nValue: String): String {
@@ -242,35 +238,21 @@ function transformN(nValue) {
                 throw SabrException("EJS n-transform not available")
             }
 
-            return withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine { cont ->
-                    nContinuation = cont
-                    webView.evaluateJavascript(
-                        "transformN('${escapeJsString(nValue)}')",
-                        null
-                    )
-                }
+            return requests.request { id ->
+                webView.evaluateJavascript("transformN('$id', '${escapeJsString(nValue)}')", null)
             }
         }
 
         @JavascriptInterface
-        fun onNResult(result: String) {
-            Timber.tag(TAG).d("N-transform result: ${result.take(50)}")
-            nContinuation?.resume(result)
-            nContinuation = null
-        }
+        fun onNResult(id: String, result: String) = requests.success(id, result)
 
         @JavascriptInterface
-        fun onNError(error: String) {
-            Timber.tag(TAG).e("N-transform error: $error")
-            nContinuation?.resumeWithException(SabrException("EJS n-transform failed: $error"))
-            nContinuation = null
-        }
+        fun onNError(id: String, error: String) = requests.failure(id, SabrException("Playback transform failed"))
 
         fun close() {
-            webView.clearHistory()
-            webView.clearCache(true)
-            webView.loadUrl("about:blank")
+            requests.close()
+            webView.stopLoading()
+            webView.removeJavascriptInterface("EjsBridge")
             webView.onPause()
             webView.removeAllViews()
             webView.destroy()
@@ -286,12 +268,14 @@ function transformN(nValue) {
 
         companion object {
             suspend fun create(context: Context, playerJs: String): SolverWebView {
-                return withContext(Dispatchers.Main) {
-                    suspendCancellableCoroutine { cont ->
-                        val sv = SolverWebView(context, playerJs, cont)
-                        sv.loadSolverAndPlayer()
-                    }
-                }
+                return openPlaybackView(
+                    create = { SolverWebView(context, playerJs) },
+                    initialize = {
+                        it.loadSolverAndPlayer()
+                        it.ready.await()
+                    },
+                    close = { it.close() },
+                )
             }
         }
     }

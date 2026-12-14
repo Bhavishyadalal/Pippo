@@ -9,6 +9,8 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -86,6 +88,7 @@ fun PopupSheetState.showLibraryImportSheet() {
 @Composable
 private fun LibraryImportFlow(onClose: () -> Unit) {
     val vm: OnboardingViewModel = hiltViewModel()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val history = remember { mutableStateListOf(ImportStep.Providers) }
@@ -103,6 +106,7 @@ private fun LibraryImportFlow(onClose: () -> Unit) {
     val sessionState by stateFlow.collectAsState()
     val readyFlow = remember(session) { session?.ready ?: MutableStateFlow(null) }
     val readyImport by readyFlow.collectAsState()
+    var savingSync by remember(session) { mutableStateOf(false) }
     var syncChoices by remember { mutableStateOf(YouTubeSyncChoices()) }
 
     // ---- the browser sheet, inside this one ----
@@ -167,11 +171,33 @@ private fun LibraryImportFlow(onClose: () -> Unit) {
         }
     }
 
-    // the picked playlists are read: the importer takes them from here and the sheet is done
-    LaunchedEffect(readyImport) {
+    // A session can expire while the chooser or sync options are visible.
+    LaunchedEffect(sessionState, step, session) {
+        if (sessionState is AccountImportState.Failed && (step == ImportStep.WhatToSync || step == ImportStep.SyncOptions)) {
+            if (step == ImportStep.SyncOptions && history.size > 1) history.removeAt(history.lastIndex)
+            go(ImportStep.ProviderSetup, replaceCurrent = true)
+        }
+    }
+
+    LaunchedEffect(session) {
+        val owner = session ?: return@LaunchedEffect
+        owner.notice.collect { message ->
+            if (message != null && vm.session === session) {
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                owner.clearNotice()
+            }
+        }
+    }
+
+    LaunchedEffect(session, readyImport) {
         val parsed = readyImport ?: return@LaunchedEffect
-        vm.startImport(parsed)
-        session?.consumeReady()
+        if (session == null || vm.session !== session || session.ready.value !== parsed) return@LaunchedEffect
+        val accepted = vm.startImport(parsed)
+        session.consumeReady()
+        if (!accepted) {
+            Toast.makeText(context, "Another import is still running. Please try again when it finishes.", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
         finish()
     }
 
@@ -268,8 +294,19 @@ private fun LibraryImportFlow(onClose: () -> Unit) {
                         onSync = {
                             // synced playlists come in through sync itself, linked rather than copied
                             val selected = (sessionState as? AccountImportState.Choosing)?.selected.orEmpty()
-                            vm.startYouTubeSync(selected, likedId = "LM", choices = syncChoices)
-                            finish()
+                            if (!savingSync) {
+                                savingSync = true
+                                scope.launch {
+                                    try {
+                                        val accepted = vm.startYouTubeSync(selected, likedId = "LM", choices = syncChoices)
+                                        if (vm.session !== session || history.last() != ImportStep.SyncOptions) return@launch
+                                        if (accepted) finish()
+                                        else Toast.makeText(context, "Couldn't start sync. Check your account or try again shortly.", Toast.LENGTH_LONG).show()
+                                    } finally {
+                                        savingSync = false
+                                    }
+                                }
+                            }
                         },
                         onJustImport = { session?.readSelected() },
                         onBack = { if (sessionState is AccountImportState.Reading) session?.cancelReading() else back() },

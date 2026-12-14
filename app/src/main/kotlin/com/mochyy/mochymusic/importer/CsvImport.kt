@@ -2,12 +2,62 @@
 
 package com.mochyy.mochymusic.importer
 
-/** reads playlist csvs from tunemymusic, exportify and mochy's own export, columns are found by header name so order doesn't matter */
-fun parseImportCsv(text: String, fallbackPlaylistName: String = "Imported playlist"): ParsedImport {
-    val rows = parseCsvRows(text).filter { row -> row.any { it.isNotBlank() } }
-    if (rows.isEmpty()) return ParsedImport(emptyList(), emptyMap())
+import java.io.BufferedReader
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.Reader
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
-    val header = rows.first().map { normalizeHeader(it) }
+internal const val MAX_CSV_BYTES = 40L * 1024 * 1024
+
+// The byte limit alone permits millions of tiny records or millions of cells in a single row.
+private const val MAX_IMPORT_ROWS = 100_000
+private const val MAX_COLUMNS = 1024
+private const val MAX_RECORD_CHARS = 1024 * 1024
+private const val MAX_DURATION_MS = Int.MAX_VALUE * 1000L
+
+internal class CsvTooLarge : java.io.IOException("Playlist file exceeds the import limits")
+
+/** The caller owns the stream. Enforce the actual byte count even if SIZE is absent or stale. */
+internal suspend fun readImportCsv(
+    input: InputStream,
+    fallbackPlaylistName: String = "Imported playlist",
+): ParsedImport {
+    val context = currentCoroutineContext()
+    val bounded = object : FilterInputStream(input) {
+        private var remaining = MAX_CSV_BYTES
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            context.ensureActive()
+            val count = super.read(buffer, offset, minOf(length.toLong(), remaining + 1).toInt())
+            if (count > remaining) throw CsvTooLarge()
+            if (count > 0) remaining -= count
+            return count
+        }
+        override fun read(): Int {
+            context.ensureActive()
+            val byte = super.read()
+            if (byte != -1) {
+                if (remaining == 0L) throw CsvTooLarge()
+                remaining--
+            }
+            return byte
+        }
+    }
+    val result = parseImportCsv(bounded.reader(Charsets.UTF_8), fallbackPlaylistName)
+    context.ensureActive()
+    return result
+}
+
+/** reads playlist csvs from tunemymusic, exportify and mochy's own export, columns are found by header name so order doesn't matter */
+fun parseImportCsv(text: String, fallbackPlaylistName: String = "Imported playlist"): ParsedImport =
+    parseImportCsv(text.reader(), fallbackPlaylistName)
+
+private fun parseImportCsv(reader: Reader, fallbackPlaylistName: String): ParsedImport {
+    val rows = parseCsvRows(reader.buffered()).filter { row -> row.any { it.isNotBlank() } }.iterator()
+    if (!rows.hasNext()) return ParsedImport(emptyList(), emptyMap())
+
+    val header = rows.next().map { normalizeHeader(it) }
     fun column(vararg names: String): Int = names.firstNotNullOfOrNull { name ->
         header.indexOf(normalizeHeader(name)).takeIf { it >= 0 }
     } ?: -1
@@ -26,7 +76,9 @@ fun parseImportCsv(text: String, fallbackPlaylistName: String = "Imported playli
     val liked = mutableListOf<ImportedTrack>()
     val playlists = linkedMapOf<String, MutableList<ImportedTrack>>()
 
-    for (row in rows.drop(1)) {
+    var rowCount = 0
+    for (row in rows) {
+        if (++rowCount > MAX_IMPORT_ROWS) throw CsvTooLarge()
         fun cell(idx: Int): String? = idx.takeIf { it >= 0 }?.let { row.getOrNull(it)?.trim() }?.takeIf { it.isNotEmpty() }
 
         val type = cell(typeIdx)?.lowercase()
@@ -50,7 +102,8 @@ fun parseImportCsv(text: String, fallbackPlaylistName: String = "Imported playli
             title = title,
             artist = artist,
             album = cell(albumIdx),
-            durationMs = cell(durationMsIdx)?.toLongOrNull() ?: cell(durationIdx)?.let(::parseDurationMs),
+            durationMs = cell(durationMsIdx)?.toLongOrNull()?.takeIf { it in 1..MAX_DURATION_MS }
+                ?: cell(durationIdx)?.let(::parseDurationMs),
             videoId = videoId,
             thumbnailUrl = cell(thumbnailIdx)?.takeIf { it.startsWith("https://") },
         )
@@ -99,12 +152,14 @@ private fun normalizeHeader(name: String): String =
 
 /** "3:25", "1:02:03" or plain seconds */
 private fun parseDurationMs(text: String): Long? {
-    val parts = text.split(':').map { it.trim().toLongOrNull() ?: return null }
-    val seconds = when (parts.size) {
-        1 -> parts[0]
-        2 -> parts[0] * 60 + parts[1]
-        3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
-        else -> return null
+    val parts = text.split(':', limit = 4)
+    if (parts.size > 3) return null
+    var seconds = 0L
+    for ((index, part) in parts.withIndex()) {
+        val value = part.trim().toLongOrNull() ?: return null
+        if (value !in 0..Int.MAX_VALUE.toLong() || (index > 0 && value >= 60)) return null
+        seconds = seconds * 60 + value
+        if (seconds > Int.MAX_VALUE) return null
     }
     return (seconds * 1000).takeIf { it > 0 }
 }
@@ -121,51 +176,70 @@ private fun StringBuilder.appendCsvLine(fields: List<String>) {
     append("\r\n")
 }
 
-private fun parseCsvRows(text: String): List<List<String>> {
-    val content = text.removePrefix("﻿")
-    // excel in some locales saves "csv" with semicolons; pick whichever the header uses more
-    val headerLine = content.substringBefore('\n')
-    val delimiter = if (headerLine.count { it == ';' } > headerLine.count { it == ',' }) ';' else ','
-    val rows = mutableListOf<List<String>>()
-    var row = mutableListOf<String>()
+// Inspect one bounded header without retaining the entire input. Ignore quoted separators.
+private fun delimiter(reader: BufferedReader): Char {
+    val headerLimit = 64 * 1024
+    reader.mark(headerLimit + 1)
+    var quoted = false
+    var commas = 0
+    var semicolons = 0
+    var started = false
+    for (i in 0 until headerLimit) {
+        val c = reader.read()
+        if (c == -1) break
+        when (val char = c.toChar()) {
+            '"' -> quoted = !quoted
+            ';' -> if (!quoted) semicolons++
+            ',' -> if (!quoted) commas++
+            '\r', '\n' -> if (!quoted && (started || commas + semicolons > 0)) break
+            else -> if (!char.isWhitespace() && char != '\uFEFF') started = true
+        }
+    }
+    reader.reset()
+    return if (semicolons > commas) ';' else ','
+}
+
+private fun parseCsvRows(reader: BufferedReader): Sequence<List<String>> = sequence {
+    val delimiter = delimiter(reader)
     val field = StringBuilder()
+    var row = mutableListOf<String>()
     var inQuotes = false
-    var i = 0
+    var length = 0
+    var next = reader.read()
+    if (next == 0xFEFF) next = reader.read()
 
     fun endField() {
+        if (row.size >= MAX_COLUMNS) throw CsvTooLarge()
         row.add(field.toString())
         field.clear()
     }
 
-    fun endRow() {
-        endField()
-        rows.add(row)
-        row = mutableListOf()
-    }
-
-    while (i < content.length) {
-        val c = content[i]
-        if (inQuotes) {
-            when {
-                c == '"' && i + 1 < content.length && content[i + 1] == '"' -> {
-                    field.append('"')
-                    i++
-                }
-                c == '"' -> inQuotes = false
-                else -> field.append(c)
+    while (next != -1) {
+        if (++length > MAX_RECORD_CHARS) throw CsvTooLarge()
+        val c = next.toChar()
+        next = reader.read()
+        when {
+            c == '"' && inQuotes && next == '"'.code -> {
+                field.append('"')
+                next = reader.read()
+                if (++length > MAX_RECORD_CHARS) throw CsvTooLarge()
             }
-        } else {
-            when (c) {
-                '"' -> inQuotes = true
-                delimiter -> endField()
-                '\r' -> {}
-                '\n' -> endRow()
-                else -> field.append(c)
+            c == '"' -> inQuotes = !inQuotes
+            inQuotes -> field.append(c)
+            c == delimiter -> endField()
+            c == '\r' || c == '\n' -> {
+                if (c == '\r' && next == '\n'.code) next = reader.read()
+                endField()
+                yield(row)
+                row = mutableListOf()
+                length = 0
             }
+            else -> field.append(c)
         }
-        i++
     }
-    if (field.isNotEmpty() || row.isNotEmpty()) endRow()
-
-    return rows
+    require(!inQuotes) { "Unterminated quoted CSV field" }
+    if (field.isNotEmpty() || row.isNotEmpty()) {
+        endField()
+        yield(row)
+    }
 }

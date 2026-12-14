@@ -1,6 +1,8 @@
 package com.mochyy.mochymusic.ui.screens.setup
 
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -97,11 +99,12 @@ private val AutoSteps = setOf(Step.Hello, Step.Done, Step.Restoring)
 /** the onboarding flow: welcome, import or sync, sign in, playlists, profile card, hello, blur warning, last one, done */
 @Composable
 fun SetupWizardScreen(
-    onComplete: (String, Uri?) -> Unit,
+    onComplete: () -> Unit,
     onDrag: (Float) -> Unit,
     onDragRelease: () -> Unit,
 ) {
     val vm: OnboardingViewModel = hiltViewModel()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val history = remember { mutableStateListOf(Step.Welcome) }
@@ -194,6 +197,7 @@ fun SetupWizardScreen(
     val sessionState by stateFlow.collectAsState()
     val readyFlow = remember(session) { session?.ready ?: MutableStateFlow(null) }
     val readyImport by readyFlow.collectAsState()
+    var savingSync by remember(session) { mutableStateOf(false) }
     var syncChoices by remember { mutableStateOf(YouTubeSyncChoices()) }
 
     // ---- the browser sheet ----
@@ -245,11 +249,33 @@ fun SetupWizardScreen(
         }
     }
 
-    // the picked playlists are read: the importer takes them from here, onboarding moves on
-    LaunchedEffect(readyImport) {
+    // A session can expire while the chooser or sync options are visible.
+    LaunchedEffect(sessionState, step, session) {
+        if (sessionState is AccountImportState.Failed && (step == Step.WhatToSync || step == Step.SyncOptions)) {
+            if (step == Step.SyncOptions && history.size > 1) history.removeAt(history.lastIndex)
+            go(Step.ProviderSetup, replaceCurrent = true)
+        }
+    }
+
+    LaunchedEffect(session) {
+        val owner = session ?: return@LaunchedEffect
+        owner.notice.collect { message ->
+            if (message != null && vm.session === session) {
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                owner.clearNotice()
+            }
+        }
+    }
+
+    LaunchedEffect(session, readyImport) {
         val parsed = readyImport ?: return@LaunchedEffect
-        vm.startImport(parsed)
-        session?.consumeReady()
+        if (session == null || vm.session !== session || session.ready.value !== parsed) return@LaunchedEffect
+        val accepted = vm.startImport(parsed)
+        session.consumeReady()
+        if (!accepted) {
+            Toast.makeText(context, "Another import is still running. Please try again when it finishes.", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
         go(Step.Modules)
     }
 
@@ -407,8 +433,19 @@ fun SetupWizardScreen(
                             onSync = {
                                 // synced playlists come in through sync itself, linked rather than copied
                                 val selected = (sessionState as? AccountImportState.Choosing)?.selected.orEmpty()
-                                vm.startYouTubeSync(selected, likedId = "LM", choices = syncChoices)
-                                go(Step.Modules)
+                                if (!savingSync) {
+                                    savingSync = true
+                                    scope.launch {
+                                        try {
+                                            val accepted = vm.startYouTubeSync(selected, likedId = "LM", choices = syncChoices)
+                                            if (vm.session !== session || history.last() != Step.SyncOptions) return@launch
+                                            if (accepted) go(Step.Modules)
+                                            else Toast.makeText(context, "Couldn't start sync. Check your account or try again shortly.", Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            savingSync = false
+                                        }
+                                    }
+                                }
                             },
                             onJustImport = { session?.readSelected() },
                             onBack = { if (sessionState is AccountImportState.Reading) session?.cancelReading() else back() },
@@ -462,9 +499,16 @@ fun SetupWizardScreen(
                         Step.Done -> DoneStep(
                             card = card,
                             onFinished = {
-                                vm.saveCard()
-                                vm.closeProvider()
-                                onComplete(username.trim(), profilePicUri)
+                                scope.launch {
+                                    if (vm.finishSetup(username.trim(), profilePicUri)) {
+                                        vm.closeProvider()
+                                        onComplete()
+                                    } else {
+                                        Toast.makeText(context, "Could not save your profile. Check storage or choose another photo.", Toast.LENGTH_LONG).show()
+                                        forward = false
+                                        while (history.size > 1 && history.last() != Step.Profile) history.removeAt(history.lastIndex)
+                                    }
+                                }
                             },
                         )
                     }
