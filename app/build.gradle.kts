@@ -23,7 +23,7 @@ plugins {
 // Keep beta and stable source trees identical, while packaging the correct channel.
 // Actions checks out the selected ref as a detached HEAD, so use its branch context.
 // Local branch checkouts use Git; an unknown/detached checkout is a beta by default.
-val pippoBaseVersion = "0.1.9"
+val pippoBaseVersion = "2.0.0"
 val pippoBuildBranch = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
     providers.environmentVariable("GITHUB_REF").orNull
         ?.takeIf { it.startsWith("refs/heads/") }
@@ -52,7 +52,7 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.bhavishyadalal.pippo"
         minSdk = 24
         targetSdk = 37
-        versionCode = 84
+        versionCode = 85
         versionName = pippoVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
