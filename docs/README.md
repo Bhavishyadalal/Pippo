@@ -8,7 +8,7 @@
 | --- | --- |
 | Published APK and checksum | [Official download page](https://pippo-listening.vercel.app/download.html) · [GitHub release](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0) |
 | Latest Android source | [Main](https://github.com/Bhavishyadalal/Pippo/tree/main) · [Stable 2.0.0](https://github.com/Bhavishyadalal/Pippo/tree/stable-2.0.0) · [Beta 2.0.0](https://github.com/Bhavishyadalal/Pippo/tree/beta-2.0.0) |
-| Complete source ZIP | [Download main branch ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/main.zip) |
+| Complete source ZIP | [Download main branch ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-2.0.0.zip) |
 | Module architecture | [Module guide](../modules/README.md) |
 | Website | [Live website](https://pippo-listening.vercel.app) · [Website source branch](https://github.com/Bhavishyadalal/Pippo/tree/website-v3) |
 | Build and signing | [APK guide](OPTIMIZED-APK.md) · [Source archive index](../source%20code/README.md) |
