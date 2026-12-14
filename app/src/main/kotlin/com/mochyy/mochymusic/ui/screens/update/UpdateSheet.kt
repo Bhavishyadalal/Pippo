@@ -254,9 +254,10 @@ private fun ColumnScope.UpdateSheetContent(
                 onRetry = checkAgain,
             )
 
+            val offered = (sharedState as? UpdateState.Available)?.release
             activeTransfer.release?.takeIf {
-                (activeTransfer.running || activeTransfer.ready) &&
-                    (state as? UpdateState.Available)?.release?.assetId != it.assetId
+                (activeTransfer.running || (activeTransfer.ready && sharedState is UpdateState.Failed)) &&
+                    (offered == null || !activeTransfer.owns(offered))
             }?.let { active ->
                 Spacer(Modifier.height(10.dp))
                 ActionRow(
@@ -379,7 +380,11 @@ private fun UpdateStatusCard(
         ) { shown ->
             when (shown) {
                 is UpdateState.Available -> StatusRow(
-                    title = if (shown.release.apkUrl == null) stringResource(R.string.pippo_update_incompatible) else stringResource(R.string.update_status_new_update),
+                    title = when {
+                        shown.release.apkUrl == null -> stringResource(R.string.pippo_update_incompatible)
+                        shown.release.isReplacement -> stringResource(R.string.pippo_update_replacement_status)
+                        else -> stringResource(R.string.update_status_new_update)
+                    },
                     big = shortVersion(shown.release.version),
                     action = stringResource(R.string.update_action_update_now),
                     onAction = { onUpdate(shown.release) },
@@ -529,7 +534,7 @@ private fun ColumnScope.UpdateDetailContent(
     val scope = rememberCoroutineScope()
 
     val transfer by UpdateTransfer.state.collectAsStateWithLifecycle()
-    val owned = transfer.release?.assetId == release.assetId && transfer.release?.tag == release.tag
+    val owned = transfer.owns(release)
     val downloading = transfer.running && owned
     val ready = !downloading && isDownloaded(context, release)
     val error = transfer.error.takeIf { owned }
@@ -570,7 +575,7 @@ private fun ColumnScope.UpdateDetailContent(
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = release.title,
+            text = if (release.isReplacement) stringResource(R.string.pippo_update_replacement, release.version) else release.title,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 2,
@@ -588,6 +593,10 @@ private fun ColumnScope.UpdateDetailContent(
             .padding(16.dp)
             .animateContentSize()
     ) {
+        if (release.isReplacement) {
+            Text(stringResource(R.string.pippo_update_replacement_hint), fontSize = 14.sp)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         Text(text = stringResource(R.string.update_changelog), fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(4.dp))
         ChangelogMarkdown(

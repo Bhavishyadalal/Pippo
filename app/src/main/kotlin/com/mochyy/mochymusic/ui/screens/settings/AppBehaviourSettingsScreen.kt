@@ -28,7 +28,6 @@ import com.mochyy.mochymusic.constants.AlbumsFromLikedSongsKey
 import com.mochyy.mochymusic.constants.DataSaverKey
 import com.mochyy.mochymusic.constants.DataSaverMobileOnlyKey
 import com.mochyy.mochymusic.constants.HideSettingsDescriptionsKey
-import com.mochyy.mochymusic.constants.HideUpdateNoticeKey
 import com.mochyy.mochymusic.constants.LarpLevelKey
 import com.mochyy.mochymusic.constants.LarpModeKey
 import com.mochyy.mochymusic.constants.LocalSongAutoMetadataKey
@@ -38,7 +37,9 @@ import com.mochyy.mochymusic.constants.ProxyEnabledKey
 import com.mochyy.mochymusic.constants.ProxyUrlKey
 import com.mochyy.mochymusic.constants.SYSTEM_DEFAULT
 import com.mochyy.mochymusic.constants.YtReportPlaysKey
+import com.mochyy.mochymusic.core.updater.getUpdateNotificationsSetting
 import com.mochyy.mochymusic.core.updater.saveUpdateNotificationsSetting
+import com.mochyy.mochymusic.ui.screens.update.clearUpdateNotification
 import com.mochyy.mochymusic.i18n.AppLanguage
 import com.mochyy.mochymusic.i18n.activityOrNull
 import com.mochyy.mochymusic.ui.component.AppSwitch
@@ -113,9 +114,23 @@ private fun larpItems(): List<SettingsItem> {
 
 @Composable
 private fun generalItems(): List<SettingsItem> {
+    val context = LocalContext.current
+    var notifyUpdates by remember(context) { mutableStateOf(getUpdateNotificationsSetting(context)) }
     val (hideDescriptions, onHideDescriptions) = rememberPreference(HideSettingsDescriptionsKey, defaultValue = true)
     return listOf(
         languageItem(),
+        switchItem(
+            key = "Update notifications",
+            title = stringResource(R.string.update_notifications),
+            description = stringResource(R.string.update_notifications_subtitle),
+            icon = painterResource(R.drawable.notification),
+            checked = notifyUpdates,
+            onCheckedChange = { enabled ->
+                notifyUpdates = enabled
+                saveUpdateNotificationsSetting(context, enabled)
+                if (!enabled) clearUpdateNotification(context)
+            },
+        ),
         switchItem(
             key = "Disable description on settings",
             title = stringResource(R.string.settings_hide_descriptions),

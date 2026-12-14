@@ -13,7 +13,10 @@ data class UpdateTransferState(
     val progress: Float = 0f,
     val ready: Boolean = false,
     val error: String? = null,
-)
+) {
+    fun owns(candidate: GithubRelease): Boolean =
+        release != null && release.assetId == candidate.assetId && release.updateKey == candidate.updateKey
+}
 
 object UpdateTransfer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -97,6 +100,15 @@ object UpdateTransfer {
         mutable.value = UpdateTransferState(release, running = true)
         job = scope.launch {
             try {
+                // A sheet can stay open while its GitHub asset is replaced. The URL and tag
+                // may stay identical, so confirm the selected bytes before installer handoff.
+                if (install && release.isReplacement) {
+                    val latest = refreshAppUpdate(app, force = true)
+                    if (latest is UpdateState.Failed) throw java.io.IOException(latest.message)
+                    require(latest is UpdateState.Available && latest.release.updateKey == release.updateKey) {
+                        app.getString(com.mochyy.mochymusic.R.string.pippo_update_superseded)
+                    }
+                }
                 val file = downloadApk(app, release) { fraction ->
                     mutable.value = mutable.value.copy(progress = fraction)
                 }.getOrThrow()
@@ -107,7 +119,11 @@ object UpdateTransfer {
                     if (activity == null) app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
                     else downloadLock.withLock {
                         ensureActive()
-                        if (foregroundActivity(activity) == null || !file.isFile) {
+                        val latest = appUpdateState.value
+                        if (latest is UpdateState.Available && latest.release.tag == release.tag &&
+                            latest.release.updateKey != release.updateKey) {
+                            app.getString(com.mochyy.mochymusic.R.string.pippo_update_superseded)
+                        } else if (foregroundActivity(activity) == null || !file.isFile) {
                             app.getString(com.mochyy.mochymusic.R.string.pippo_update_return_to_app)
                         } else handOff(activity, file)
                     }
@@ -118,7 +134,12 @@ object UpdateTransfer {
                 mutable.value = UpdateTransferState(release, error = app.getString(com.mochyy.mochymusic.R.string.pippo_update_cancelled))
                 throw cancelled
             } catch (error: Exception) {
-                mutable.value = UpdateTransferState(release, error = error.message ?: app.getString(com.mochyy.mochymusic.R.string.pippo_update_failed))
+                // A failed metadata refresh leaves the already downloaded APK available for retry.
+                mutable.value = UpdateTransferState(
+                    release = release,
+                    ready = install && isDownloaded(app, release),
+                    error = error.message ?: app.getString(com.mochyy.mochymusic.R.string.pippo_update_failed),
+                )
             }
         }
     }

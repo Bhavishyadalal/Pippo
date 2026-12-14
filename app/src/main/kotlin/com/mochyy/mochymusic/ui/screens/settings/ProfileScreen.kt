@@ -823,8 +823,11 @@ fun ProfileScreen(navController: NavController) {
                         Spacer(Modifier.height(16.dp))
                         VersionCard(
                             updateHeadline = when (val state = updateState) {
-                                is com.mochyy.mochymusic.core.updater.UpdateState.Available ->
-                                    if (state.release.apkUrl != null) stringResource(R.string.pippo_update_available_version, state.release.version) else stringResource(R.string.pippo_update_incompatible)
+                                is com.mochyy.mochymusic.core.updater.UpdateState.Available -> when {
+                                    state.release.apkUrl == null -> stringResource(R.string.pippo_update_incompatible)
+                                    state.release.isReplacement -> stringResource(R.string.pippo_update_replacement, state.release.version)
+                                    else -> stringResource(R.string.pippo_update_available_version, state.release.version)
+                                }
                                 com.mochyy.mochymusic.core.updater.UpdateState.Checking -> stringResource(R.string.pippo_update_checking)
                                 com.mochyy.mochymusic.core.updater.UpdateState.UpToDate -> stringResource(R.string.pippo_update_current)
                                 is com.mochyy.mochymusic.core.updater.UpdateState.Failed -> stringResource(R.string.pippo_update_check_failed)

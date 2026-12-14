@@ -99,6 +99,9 @@ extensions.configure<ApplicationExtension> {
             }.standardOutput.asText.get().trim().toLong() * 1000L
         }.getOrDefault(0L)
         buildConfigField("long", "BUILD_TIME_MILLIS", "${buildTimeMillis}L")
+        // Carry the same source timestamp inside the signed APK for same-version updates.
+        // The prefix makes this a string regardless of Android's numeric resource parsing.
+        manifestPlaceholders["pippoUpdateSource"] = "git-$buildTimeMillis"
     }
     
 

@@ -1,8 +1,9 @@
-// update notifications, at most three per release, riding the launch-time release check with no background job (see docs/notes/update.md)
+// At most three reminders per APK, using the launch-time check without a background job.
 
 package com.mochyy.mochymusic.ui.screens.update
 
 import android.Manifest
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -17,10 +18,6 @@ import androidx.core.content.ContextCompat
 import com.mochyy.mochymusic.MainActivity
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.core.updater.GithubRelease
-import com.mochyy.mochymusic.core.updater.UpdateState
-import com.mochyy.mochymusic.core.updater.getLatestRelease
-import com.mochyy.mochymusic.core.updater.updateChannel
-import com.mochyy.mochymusic.core.updater.isNewerThanInstalled
 import com.mochyy.mochymusic.ui.component.LocalZoomOutOverlayState
 
 /** intent action the notification opens MainActivity with, it then shows the version sheet */
@@ -40,10 +37,14 @@ private val ReminderOffsets = longArrayOf(0L, 14 * DayMs, 90 * DayMs)
 private const val ChannelId = "updates"
 private const val NotificationId = 1001
 
-/** call after a launch-time check found release newer than what's installed, posts a notification if one of its three reminders is due */
+fun clearUpdateNotification(context: Context) {
+    NotificationManagerCompat.from(context).cancel(NotificationId)
+}
+
+/** Called only for an applicable update after a launch-time check. */
 fun maybeNotifyUpdate(context: Context, release: GithubRelease, now: Long = System.currentTimeMillis()) {
     val prefs = context.getSharedPreferences(PrefsName, Context.MODE_PRIVATE)
-    val releaseKey = release.tag.ifBlank { release.version }
+    val releaseKey = release.updateKey
 
     // a newer release than the one being tracked starts its own three reminders
     val sameRelease = prefs.getString(KeyRelease, null) == releaseKey
@@ -51,15 +52,10 @@ fun maybeNotifyUpdate(context: Context, release: GithubRelease, now: Long = Syst
     val posted = if (sameRelease) prefs.getInt(KeyPosted, 0) else 0
 
     val due = ReminderOffsets.count { now >= firstSeenAt + it }
-    if (due <= posted) {
-        if (!sameRelease) {
-            prefs.edit().putString(KeyRelease, releaseKey).putLong(KeyFirstSeenAt, firstSeenAt).putInt(KeyPosted, posted).apply()
-        }
-        return
-    }
+    if (due <= posted) return
 
     // only count it as sent if it actually was (no permission = try again next launch)
-    if (!postNotification(context, release)) return
+    if (!postNotification(context, release, sameRelease)) return
 
     prefs.edit()
         .putString(KeyRelease, releaseKey)
@@ -69,11 +65,17 @@ fun maybeNotifyUpdate(context: Context, release: GithubRelease, now: Long = Syst
         .apply()
 }
 
-private fun postNotification(context: Context, release: GithubRelease): Boolean {
+private fun postNotification(context: Context, release: GithubRelease, reminder: Boolean): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) {
         return false
+    }
+    val manager = NotificationManagerCompat.from(context)
+    if (!manager.areNotificationsEnabled()) return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel = manager.getNotificationChannel(ChannelId) ?: return false
+        if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
     }
 
     val intent = Intent(context, MainActivity::class.java)
@@ -86,18 +88,21 @@ private fun postNotification(context: Context, release: GithubRelease): Boolean 
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    val summary = changelogSummaryLine(release.body).ifBlank { "Tap to see what's new." }
+    val summary = if (release.isReplacement) context.getString(R.string.pippo_update_replacement_hint)
+        else changelogSummaryLine(release.body).ifBlank { "Tap to see what's new." }
+    val title = if (release.isReplacement) context.getString(R.string.pippo_update_replacement, release.version)
+        else "Pippo ${release.version} is out"
     val notification = NotificationCompat.Builder(context, ChannelId)
         .setSmallIcon(R.drawable.mochy_notification)
-        .setContentTitle("Pippo ${release.version} is out")
+        .setContentTitle(title)
         .setContentText(summary)
         .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
         .setContentIntent(pending)
         .setAutoCancel(true)
-        .setOnlyAlertOnce(true)
+        .setOnlyAlertOnce(reminder)
         .build()
 
-    return runCatching { NotificationManagerCompat.from(context).notify(NotificationId, notification) }.isSuccess
+    return runCatching { manager.notify(NotificationId, notification) }.isSuccess
 }
 
 /** opens the version sheet each time requests goes up (MainActivity bumps it when launched from the notification), place inside PopupSheetHost's content */
