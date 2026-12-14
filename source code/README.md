@@ -1,13 +1,15 @@
 # Pippo source download
 
-[Download Pippo-0.1.8-Source.zip](Pippo-0.1.8-Source.zip) · 22.1 MB
+## Current source — Pippo 2.0.0
 
-The ZIP contains the Android app, modules, providers, Gradle wrapper, runtime assets, and licenses from `stable-0.1.8` at [`f613a12d`](https://github.com/Bhavishyadalal/Pippo/commit/f613a12d6357c6917f0d392f92a98b9bf35e08c0). It excludes historical archives, design mockups, and store screenshots.
+[Download complete main branch source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/main.zip) · [Stable 2.0.0 branch ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-2.0.0.zip) · [Beta 2.0.0 branch ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/beta-2.0.0.zip)
 
-**SHA-256** `f6270c5530b0417dd5a05b5b142a387347928cbbea484c40a7f72b492252aad9`
+GitHub generates these archives from the selected branch. The main branch is synchronized with the completed stable-2.0.0 source.
 
-[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md)
+**Release:** [Pippo 2.0.0](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0) · **Build:** 85 · **APK:** [ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v2.0.0/Pippo-arm64-gms-release.apk)
 
-## December 3, 2026 source checkpoint
+## Historical custom source snapshot
 
-[Current stable branch archive](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/stable-0.1.8.zip) includes the latest tracked stable changes. [Playback hotfix source commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Previously recorded static ZIPs and their checksums are historical snapshots and have not been rebuilt. They are not the refreshed APK. The [published v0.1.8 APK](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.8) has its own separately recorded checksum on the [Download page](https://pippo-listening.vercel.app/download.html).
+The older custom source ZIP in this folder is retained as a historical snapshot and is not the v2.0.0 source. Use the branch ZIP links above for current code.
+
+[Project README](../README.md) · [Build guide](../docs/OPTIMIZED-APK.md) · [Published release](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0)
