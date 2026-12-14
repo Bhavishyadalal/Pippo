@@ -8,6 +8,7 @@ import com.mochyy.mochymusic.importer.string
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class AccountService(
     val route: String,
@@ -140,6 +141,13 @@ class CapturedCredentials {
         private set
 
     fun addHeader(name: String, value: String, url: String) {
+        if (url.length > 8192 || name.length > 64 || value.length > 256 * 1024) return
+        val origin = url.toHttpUrlOrNull() ?: return
+        if (!origin.isHttps || origin.port != 443 || origin.username.isNotEmpty() || origin.password.isNotEmpty()) return
+        val host = origin.host
+        val spotify = host.belongsTo("spotify.com")
+        val apple = host.belongsTo("apple.com")
+        if (!spotify && !apple && !host.belongsTo("tidal.com")) return
         val trimmed = value.trim()
         when (name.trim().lowercase()) {
             "authorization" -> {
@@ -148,21 +156,23 @@ class CapturedCredentials {
                 if (token.length < 20) return
                 synchronized(this) {
                     bearers.remove(token)
-                    bearers[token] = hostOf(url)
+                    bearers[token] = host
                     bearerSeenAt.getOrPut(token) { System.currentTimeMillis() }
                     while (bearers.size > MAX_TOKENS) {
                         val oldest = bearers.keys.first()
                         bearers.remove(oldest)
                         bearerSeenAt.remove(oldest)
+                        tried.remove(oldest)
                     }
                 }
             }
-            "media-user-token" -> if (trimmed.length >= 20) appleUserToken = trimmed
+            "media-user-token" -> if (apple && trimmed.length >= 20) appleUserToken = trimmed
             "client-token", "app-platform", "spotify-app-version" ->
-                if (trimmed.isNotEmpty()) synchronized(this) { sessionHeaders[name.trim().lowercase()] = trimmed }
-            WEB_PLAYER_QUERY_HEADER -> parseQuery(trimmed)?.let { query ->
+                if (spotify && trimmed.isNotEmpty()) synchronized(this) { sessionHeaders[name.trim().lowercase()] = trimmed }
+            WEB_PLAYER_QUERY_HEADER -> if (spotify) parseQuery(trimmed)?.let { query ->
                 synchronized(this) {
                     val known = queries[query.name]
+                    if (known == null && queries.size >= 200) return
                     // the first one sent wins; one sent beats one read out of the script
                     if (known == null || (known.guessed && !query.guessed)) queries[query.name] = query
                 }
@@ -182,26 +192,26 @@ class CapturedCredentials {
             name = json.string("name") ?: return null,
             hash = json.string("hash") ?: return null,
             variables = json["variables"].obj() ?: JsonObject(emptyMap()),
-            url = json.string("url")?.takeIf { it.startsWith("https://") } ?: return null,
+            url = json.string("url")?.takeIf(AccountHttp::isSpotifyQuery) ?: return null,
             post = (json["post"] as? JsonPrimitive)?.booleanOrNull ?: false,
             guessed = (json["guessed"] as? JsonPrimitive)?.booleanOrNull ?: false,
         )
     }
 
-    /** Newest first; a token whose request had no readable host counts for every service. */
+    /** Newest first, scoped to the service that supplied the token. */
     fun untriedBearers(hostSuffix: String): List<String> = synchronized(this) {
-        bearers.entries.filter { (token, host) -> token !in tried && (host.isEmpty() || host.endsWith(hostSuffix)) }
+        bearers.entries.filter { (token, host) -> token !in tried && host.belongsTo(hostSuffix) }
             .map { it.key }
             .asReversed()
     }
 
     fun newestBearer(hostSuffix: String): String? = synchronized(this) {
-        bearers.entries.lastOrNull { (_, host) -> host.isEmpty() || host.endsWith(hostSuffix) }?.key
+        bearers.entries.lastOrNull { (_, host) -> host.belongsTo(hostSuffix) }?.key
     }
 
     /** Every token seen for [hostSuffix], tried or not, newest first. */
     fun bearers(hostSuffix: String): List<String> = synchronized(this) {
-        bearers.entries.filter { (_, host) -> host.isEmpty() || host.endsWith(hostSuffix) }.map { it.key }.asReversed()
+        bearers.entries.filter { (_, host) -> host.belongsTo(hostSuffix) }.map { it.key }.asReversed()
     }
 
     /** How long ago [token] was first seen; 0 for one never seen. */
@@ -226,8 +236,7 @@ class CapturedCredentials {
         appleUserToken = null
     }
 
-    private fun hostOf(url: String): String =
-        runCatching { java.net.URI(url).host }.getOrNull()?.lowercase().orEmpty()
+    private fun String.belongsTo(domain: String): Boolean = this == domain || endsWith(".$domain")
 
     private companion object {
         const val MAX_TOKENS = 24

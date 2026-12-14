@@ -65,10 +65,14 @@ class YouTubeSyncManager @Inject constructor(
         scope.launch { _state.update { it.copy(canUndo = SyncUndo.canUndo(context)) } }
     }
 
-    fun syncNow() = launchTask("Syncing with YouTube…") { fullSync, owns ->
+    fun syncNow() {
+        trySyncNow()
+    }
+
+    internal fun trySyncNow(): Boolean = tryLaunchTask("Syncing with YouTube…") { fullSync, owns ->
         requireSignedIn()
         context.dataStore.edit { if (owns()) it[YtSyncHoldKey] = false }
-        if (!fullSync()) return@launchTask "Sync did not finish. Check your connection and try again."
+        if (!fullSync()) return@tryLaunchTask "Sync did not finish. Check your connection and try again."
         if (context.dataStore.get(YtPullHistoryKey, false)) {
             setLabel("Copying YouTube history…")
             val copied = pullHistory(owns)
@@ -134,10 +138,14 @@ class YouTubeSyncManager @Inject constructor(
     }
 
     private fun launchTask(label: String, block: suspend (suspend () -> Boolean, () -> Boolean) -> String) {
+        tryLaunchTask(label, block)
+    }
+
+    private fun tryLaunchTask(label: String, block: suspend (suspend () -> Boolean, () -> Boolean) -> String): Boolean {
         val previous = _state.value
         if (previous.running ||
             !_state.compareAndSet(previous, previous.copy(running = true, label = label, message = null))
-        ) return
+        ) return false
         val account = com.mochyy.mochymusic.App.currentAccountRevision()
         scope.launch {
             var message: String? = null
@@ -157,6 +165,7 @@ class YouTubeSyncManager @Inject constructor(
                     canUndo = runCatching { SyncUndo.canUndo(context) }.getOrDefault(false))
             }
         }
+        return true
     }
 
     /** copies youtube music history into ours, youtube only gives day-ish buckets (today, last week, march 2026) so each play gets a time inside its bucket, a song already played in that bucket is skipped so pulling again never doubles up */

@@ -8,24 +8,22 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
+import com.mochyy.mochymusic.utils.WebViewRequests
+import com.mochyy.mochymusic.utils.openPlaybackView
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 class CipherWebView private constructor(
     context: Context,
     private val playerJs: String,
     private val sigInfo: FunctionNameExtractor.SigFunctionInfo?,
     private val nFuncInfo: FunctionNameExtractor.NFunctionInfo?,
-    private val initContinuation: Continuation<CipherWebView>,
 ) {
     private val webView = WebView(context)
-    private var sigContinuation: Continuation<String>? = null
-    private var nContinuation: Continuation<String>? = null
+    private val ready = CompletableDeferred<Unit>()
+    private val requests = WebViewRequests()
 
     @Volatile
     var nFunctionAvailable: Boolean = false
@@ -49,51 +47,53 @@ class CipherWebView private constructor(
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                 if (m.message().contains("Uncaught") && !m.message().contains("is not defined")) {
-                    Timber.tag(TAG).e("WebView JS error: ${m.message()} at ${m.sourceId()}:${m.lineNumber()}")
+                    Timber.tag(TAG).e("WebView JS error at line %d", m.lineNumber())
                 }
-                return super.onConsoleMessage(m)
+                return true
             }
         }
     }
 
-    private fun loadPlayerJsFromFile() {
-        val sigFuncName = sigInfo?.name
-        val nFuncName = nFuncInfo?.name
-        val nArrayIdx = nFuncInfo?.arrayIndex
-        Timber.tag(TAG).d("Loading player JS from file (${playerJs.length} chars), exporting sig=$sigFuncName, nFunc=$nFuncName[$nArrayIdx]")
-
-        val exports = buildList {
-            if (sigFuncName != null) {
-                add("window._cipherSigFunc = typeof $sigFuncName !== 'undefined' ? $sigFuncName : null;")
-            }
-            if (nFuncName != null) {
-                val nExpr = if (nArrayIdx != null) {
-                    "$nFuncName[$nArrayIdx]"
-                } else {
-                    nFuncName
-                }
-                add("window._nTransformFunc = typeof $nFuncName !== 'undefined' ? $nExpr : null;")
-            }
-        }
-
-        val modifiedJs = if (exports.isNotEmpty()) {
-            val exportCode = "; " + exports.joinToString(" ")
-            playerJs.replace("})(_yt_player);", "$exportCode })(_yt_player);")
-        } else {
-            playerJs
-        }
-
+    private suspend fun loadPlayerJsFromFile() {
         val cacheDir = File(webView.context.cacheDir, "cipher")
-        cacheDir.mkdirs()
-        File(cacheDir, "player.js").writeText(modifiedJs)
+        withContext(Dispatchers.IO) {
+            val sigFuncName = sigInfo?.name
+            val nFuncName = nFuncInfo?.name
+            val nArrayIdx = nFuncInfo?.arrayIndex
+            Timber.tag(TAG).d("Loading player JS from file (${playerJs.length} chars), exporting sig=$sigFuncName, nFunc=$nFuncName[$nArrayIdx]")
+
+            val exports = buildList {
+                if (sigFuncName != null) {
+                    add("window._cipherSigFunc = typeof $sigFuncName !== 'undefined' ? $sigFuncName : null;")
+                }
+                if (nFuncName != null) {
+                    val nExpr = if (nArrayIdx != null) {
+                        "$nFuncName[$nArrayIdx]"
+                    } else {
+                        nFuncName
+                    }
+                    add("window._nTransformFunc = typeof $nFuncName !== 'undefined' ? $nExpr : null;")
+                }
+            }
+
+            val modifiedJs = if (exports.isNotEmpty()) {
+                val exportCode = "; " + exports.joinToString(" ")
+                playerJs.replace("})(_yt_player);", "$exportCode })(_yt_player);")
+            } else {
+                playerJs
+            }
+
+            cacheDir.mkdirs()
+            File(cacheDir, "player.js").writeText(modifiedJs)
+        }
 
         val html = """<!DOCTYPE html>
 <html><head><script>
-function deobfuscateSig(funcName, constantArg, obfuscatedSig) {
+function deobfuscateSig(requestId, funcName, constantArg, obfuscatedSig) {
     try {
         var func = window._cipherSigFunc;
         if (typeof func !== 'function') {
-            CipherBridge.onSigError("Sig func not found on window (type: " + typeof func + ")");
+            CipherBridge.onSigError(requestId, "Sig func not found on window (type: " + typeof func + ")");
             return;
         }
         var result;
@@ -103,30 +103,30 @@ function deobfuscateSig(funcName, constantArg, obfuscatedSig) {
             result = func(obfuscatedSig);
         }
         if (result === undefined || result === null) {
-            CipherBridge.onSigError("Function returned null/undefined");
+            CipherBridge.onSigError(requestId, "Function returned null/undefined");
             return;
         }
-        CipherBridge.onSigResult(String(result));
+        CipherBridge.onSigResult(requestId, String(result));
     } catch (error) {
-        CipherBridge.onSigError(error + "\n" + (error.stack || ""));
+        CipherBridge.onSigError(requestId, error + "\n" + (error.stack || ""));
     }
 }
 
-function transformN(nValue) {
+function transformN(requestId, nValue) {
     try {
         var func = window._nTransformFunc;
         if (typeof func !== 'function') {
-            CipherBridge.onNError("N-transform func not available (type: " + typeof func + ")");
+            CipherBridge.onNError(requestId, "N-transform func not available (type: " + typeof func + ")");
             return;
         }
         var result = func(nValue);
         if (result === undefined || result === null) {
-            CipherBridge.onNError("N-transform returned null/undefined");
+            CipherBridge.onNError(requestId, "N-transform returned null/undefined");
             return;
         }
-        CipherBridge.onNResult(String(result));
+        CipherBridge.onNResult(requestId, String(result));
     } catch (error) {
-        CipherBridge.onNError(error + "\n" + (error.stack || ""));
+        CipherBridge.onNError(requestId, error + "\n" + (error.stack || ""));
     }
 }
 
@@ -200,11 +200,11 @@ function discoverAndInit() {
     @JavascriptInterface
     fun onNDiscoveryDone(funcName: String, info: String) {
         if (funcName.isNotEmpty()) {
-            Timber.tag(TAG).d("N-function DISCOVERED: $funcName ($info)")
+            Timber.tag(TAG).d("Playback function loaded")
             discoveredNFuncName = funcName
             nFunctionAvailable = true
         } else {
-            Timber.tag(TAG).e("N-function NOT found ($info)")
+            Timber.tag(TAG).e("Playback function unavailable")
             nFunctionAvailable = false
         }
     }
@@ -212,13 +212,12 @@ function discoverAndInit() {
     @JavascriptInterface
     fun onPlayerJsLoaded() {
         Timber.tag(TAG).d("Player JS loaded, n-func=${discoveredNFuncName ?: "none"}")
-        initContinuation.resume(this)
+        ready.complete(Unit)
     }
 
     @JavascriptInterface
     fun onPlayerJsError(error: String) {
-        Timber.tag(TAG).e("Player JS load error: $error")
-        initContinuation.resumeWithException(CipherException("Player JS load failed: $error"))
+        ready.completeExceptionally(CipherException("Player script load failed"))
     }
 
     suspend fun deobfuscateSignature(obfuscatedSig: String): String {
@@ -226,66 +225,41 @@ function discoverAndInit() {
             throw CipherException("Signature function info not available")
         }
 
-        return withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont ->
-                sigContinuation = cont
-                val constArgJs = if (sigInfo.constantArg != null) "${sigInfo.constantArg}" else "null"
-                webView.evaluateJavascript(
-                    "deobfuscateSig('${sigInfo.name}', $constArgJs, '${escapeJsString(obfuscatedSig)}')",
-                    null
-                )
-            }
+        val constArgJs = sigInfo.constantArg?.toString() ?: "null"
+        return requests.request { id ->
+            webView.evaluateJavascript(
+                "deobfuscateSig('$id', '${sigInfo.name}', $constArgJs, '${escapeJsString(obfuscatedSig)}')",
+                null
+            )
         }
     }
 
     @JavascriptInterface
-    fun onSigResult(result: String) {
-        Timber.tag(TAG).d("Signature deobfuscated: ${result.take(30)}...")
-        sigContinuation?.resume(result)
-        sigContinuation = null
-    }
+    fun onSigResult(id: String, result: String) = requests.success(id, result)
 
     @JavascriptInterface
-    fun onSigError(error: String) {
-        Timber.tag(TAG).e("Signature deobfuscation error: $error")
-        sigContinuation?.resumeWithException(CipherException("Sig deobfuscation failed: $error"))
-        sigContinuation = null
-    }
+    fun onSigError(id: String, error: String) = requests.failure(id, CipherException("Signature processing failed"))
 
     suspend fun transformN(nValue: String): String {
         if (!nFunctionAvailable) {
             throw CipherException("N-transform function not discovered")
         }
 
-        return withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont ->
-                nContinuation = cont
-                webView.evaluateJavascript(
-                    "transformN('${escapeJsString(nValue)}')",
-                    null
-                )
-            }
+        return requests.request { id ->
+            webView.evaluateJavascript("transformN('$id', '${escapeJsString(nValue)}')", null)
         }
     }
 
     @JavascriptInterface
-    fun onNResult(result: String) {
-        Timber.tag(TAG).d("N-transform result: ${result.take(50)}...")
-        nContinuation?.resume(result)
-        nContinuation = null
-    }
+    fun onNResult(id: String, result: String) = requests.success(id, result)
 
     @JavascriptInterface
-    fun onNError(error: String) {
-        Timber.tag(TAG).e("N-transform error: $error")
-        nContinuation?.resumeWithException(CipherException("N-transform failed: $error"))
-        nContinuation = null
-    }
+    fun onNError(id: String, error: String) = requests.failure(id, CipherException("Playback transform failed"))
 
     fun close() {
-        webView.clearHistory()
-        webView.clearCache(true)
-        webView.loadUrl("about:blank")
+        requests.close()
+        webView.stopLoading()
+        webView.removeJavascriptInterface(JS_INTERFACE)
         webView.onPause()
         webView.removeAllViews()
         webView.destroy()
@@ -309,12 +283,14 @@ function discoverAndInit() {
             sigInfo: FunctionNameExtractor.SigFunctionInfo?,
             nFuncInfo: FunctionNameExtractor.NFunctionInfo? = null,
         ): CipherWebView {
-            return withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine { cont ->
-                    val wv = CipherWebView(context, playerJs, sigInfo, nFuncInfo, cont)
-                    wv.loadPlayerJsFromFile()
-                }
-            }
+            return openPlaybackView(
+                create = { CipherWebView(context, playerJs, sigInfo, nFuncInfo) },
+                initialize = {
+                    it.loadPlayerJsFromFile()
+                    it.ready.await()
+                },
+                close = { it.close() },
+            )
         }
     }
 }

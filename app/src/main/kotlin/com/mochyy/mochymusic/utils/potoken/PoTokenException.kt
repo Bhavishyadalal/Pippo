@@ -8,7 +8,7 @@ class BadWebViewException(message: String) : Exception(message)
 
 fun buildExceptionForJsError(error: String): Exception {
     return if (error.contains("SyntaxError"))
-        BadWebViewException(error)
+        BadWebViewException("WebView script syntax error")
     else
-        PoTokenException(error)
+        PoTokenException("WebView script execution failed")
 }

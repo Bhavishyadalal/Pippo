@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object AccountHttp {
 
@@ -28,14 +29,44 @@ internal object AccountHttp {
                 requestTimeoutMillis = 30_000
                 socketTimeoutMillis = 30_000
             }
+            // Never forward provider credentials, including custom headers, to a redirect.
+            followRedirects = false
+            engine {
+                config {
+                    followRedirects(false)
+                    followSslRedirects(false)
+                }
+            }
             expectSuccess = false
         }
+    }
+
+    // Pagination and web-player URLs originate outside the app. Check the final destination
+    // immediately before attaching any provider credentials, including on retried requests.
+    private fun endpoint(url: String, service: String): String {
+        val target = requireNotNull(url.toHttpUrlOrNull())
+        require(target.isHttps && target.port == 443 && target.username.isEmpty() && target.password.isEmpty())
+        val rest = target.encodedPath.startsWith("/v1/")
+        require(when (service) {
+            "Spotify" -> (target.host == "api.spotify.com" && rest) || isSpotifyQuery(url)
+            "Apple Music" -> target.host == "amp-api.music.apple.com" && rest
+            "Tidal" -> target.host == "api.tidal.com" && rest
+            else -> false
+        })
+        return target.toString()
+    }
+
+    fun isSpotifyQuery(url: String): Boolean {
+        val target = url.toHttpUrlOrNull() ?: return false
+        return target.isHttps && target.port == 443 && target.host == "api-partner.spotify.com" &&
+            target.username.isEmpty() && target.password.isEmpty() &&
+            target.encodedPath.startsWith("/pathfinder/")
     }
 
     class Response(val status: Int, val body: String, val retryAfterSeconds: Long?)
 
     suspend fun get(url: String, headers: Map<String, String>, service: String): Response = try {
-        val response = client.get(url) { headers.forEach { (name, value) -> header(name, value) } }
+        val response = client.get(endpoint(url, service)) { headers.forEach { (name, value) -> header(name, value) } }
         Response(response.status.value, response.bodyAsText(), response.headers["Retry-After"]?.trim()?.toLongOrNull())
     } catch (e: CancellationException) {
         throw e
@@ -44,7 +75,7 @@ internal object AccountHttp {
     }
 
     suspend fun post(url: String, headers: Map<String, String>, body: String, service: String): Response = try {
-        val response = client.post(url) {
+        val response = client.post(endpoint(url, service)) {
             headers.forEach { (name, value) -> header(name, value) }
             setBody(TextContent(body, ContentType.Application.Json))
         }
@@ -73,6 +104,7 @@ internal object AccountHttp {
                 response.status in 200..299 ->
                     return parse(response.body) ?: throw AccountImportException("$service sent something we couldn't read.")
                 response.status == 429 || response.status == 502 || response.status == 503 -> {
+                    if (attempt == MAX_ATTEMPTS - 1) return@repeat
                     val waitSeconds = (response.retryAfterSeconds ?: (2L shl attempt)).coerceIn(1, 30)
                     delay(waitSeconds * 1000)
                 }

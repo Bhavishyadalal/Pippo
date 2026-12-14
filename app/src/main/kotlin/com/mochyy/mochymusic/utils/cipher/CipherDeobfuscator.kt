@@ -4,7 +4,11 @@ package com.mochyy.mochymusic.utils.cipher
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -18,21 +22,26 @@ object CipherDeobfuscator {
         appContext = context.applicationContext
     }
 
+    private val access = Mutex()
     private var cipherWebView: CipherWebView? = null
     private var currentPlayerHash: String? = null
 
-    suspend fun deobfuscateStreamUrl(signatureCipher: String, videoId: String): String? {
-        return try {
+    suspend fun deobfuscateStreamUrl(signatureCipher: String, videoId: String): String? = access.withLock {
+        try {
             deobfuscateInternal(signatureCipher, videoId, isRetry = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Cipher deobfuscation failed, retrying with fresh JS: ${e.message}")
+            Timber.tag(TAG).e("Cipher deobfuscation failed, retrying with fresh JS (%s)", e.javaClass.simpleName)
 
             try {
                 PlayerJsFetcher.invalidateCache()
                 closeWebView()
                 deobfuscateInternal(signatureCipher, videoId, isRetry = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (retryE: Exception) {
-                Timber.tag(TAG).e(retryE, "Cipher deobfuscation retry also failed: ${retryE.message}")
+                Timber.tag(TAG).e("Cipher deobfuscation retry also failed (%s)", retryE.javaClass.simpleName)
                 null
             }
         }
@@ -50,8 +59,6 @@ object CipherDeobfuscator {
             return null
         }
 
-        Timber.tag(TAG).d("Deobfuscating cipher for $videoId: sig=${obfuscatedSig.take(20)}..., sp=$sigParam")
-
         val webView = getOrCreateWebView(forceRefresh = isRetry)
             ?: return null
 
@@ -64,11 +71,13 @@ object CipherDeobfuscator {
         return finalUrl
     }
 
-    suspend fun transformNParamInUrl(url: String): String {
-        return try {
+    suspend fun transformNParamInUrl(url: String): String = access.withLock {
+        try {
             transformNInternal(url)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "N-transform failed, returning original URL: ${e.message}")
+            Timber.tag(TAG).e("N-transform failed, returning original URL (%s)", e.javaClass.simpleName)
             url
         }
     }
@@ -81,7 +90,6 @@ object CipherDeobfuscator {
             return url
         }
         val nValue = Uri.decode(nMatch.groupValues[1])
-        Timber.tag(TAG).d("N-param found: $nValue")
 
         val webView = getOrCreateWebView(forceRefresh = false) ?: return url
 
@@ -91,7 +99,6 @@ object CipherDeobfuscator {
         }
 
         val transformedN = webView.transformN(nValue)
-        Timber.tag(TAG).d("N-param transformed: $nValue -> $transformedN")
 
         return url.replaceFirst(
             Regex("([?&])n=[^&]+"),
@@ -127,8 +134,6 @@ object CipherDeobfuscator {
             Timber.tag(TAG).e("Could not extract n-function info from player JS (will try brute-force)")
         }
 
-        Timber.tag(TAG).d("Creating CipherWebView with sig=${sigInfo.name}, constantArg=${sigInfo.constantArg}, nFunc=${nFuncInfo?.name}[${nFuncInfo?.arrayIndex}]")
-
         val webView = CipherWebView.create(
             context = appContext,
             playerJs = playerJs,
@@ -142,11 +147,11 @@ object CipherDeobfuscator {
     }
 
     private suspend fun closeWebView() {
-        withContext(Dispatchers.Main) {
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
             cipherWebView?.close()
+            cipherWebView = null
+            currentPlayerHash = null
         }
-        cipherWebView = null
-        currentPlayerHash = null
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {

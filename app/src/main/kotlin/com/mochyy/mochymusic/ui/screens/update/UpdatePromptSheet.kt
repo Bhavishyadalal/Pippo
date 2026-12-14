@@ -74,7 +74,7 @@ fun UpdatePromptSheet(
     val scope = rememberCoroutineScope()
 
     val transfer by UpdateTransfer.state.collectAsStateWithLifecycle()
-    val owned = transfer.release?.assetId == release.assetId && transfer.release?.tag == release.tag
+    val owned = transfer.owns(release)
     val downloading = transfer.running && owned
     val ready = !downloading && isDownloaded(context, release)
     val error = transfer.error.takeIf { owned }
@@ -130,12 +130,20 @@ fun UpdatePromptSheet(
                     .padding(16.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.pippo_update_whats_changed, release.version),
+                    text = stringResource(
+                        if (release.isReplacement) R.string.pippo_update_replacement
+                        else R.string.pippo_update_whats_changed,
+                        release.version,
+                    ),
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                if (release.isReplacement) {
+                    Text(stringResource(R.string.pippo_update_replacement_hint), color = Color.LightGray, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 ChangelogMarkdown(markdown = release.body)
             }
 

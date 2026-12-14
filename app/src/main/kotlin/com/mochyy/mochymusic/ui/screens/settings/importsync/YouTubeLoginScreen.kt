@@ -64,6 +64,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import timber.log.Timber
 
+private val musicOrigins = setOf("https://music.youtube.com")
 private const val LOGIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
 
 /** reads the session ids youtube music keeps in its page config */
@@ -163,16 +164,27 @@ fun YouTubeLoginWebContent(
         url: String,
     ) {
         if (saving || finished) return
-        val cookie = CookieManager.getInstance().getCookie(url) ?: return
-        if ("SAPISID" !in runCatching { parseCookieString(cookie) }.getOrDefault(emptyMap())) return
+        val before = CookieManager.getInstance().getCookie(url) ?: return
+        val accountCookie = parseCookieString(before)["SAPISID"]?.takeIf { it.isNotBlank() } ?: return
         saving = true
         val revision = App.beginAccountChange()
-        view.evaluateJavascript(READ_CONFIG_JS) { raw ->
-            val config = runCatching { JSONObject(raw) }.getOrNull()
-            val visitorData = config?.optString("visitorData")?.takeIf { it.isNotBlank() && it != "null" }
-            val dataSyncId = config?.optString("dataSyncId")?.takeIf { it.isNotBlank() && it != "null" }
-            scope.launch(Dispatchers.IO) {
-                try {
+        scope.launch {
+            try {
+                val configResult = kotlinx.coroutines.CompletableDeferred<String?>()
+                view.evaluateJavascript(READ_CONFIG_JS) { configResult.complete(it) }
+                val raw = kotlinx.coroutines.withTimeoutOrNull(8_000L) { configResult.await() }
+                val cookie = CookieManager.getInstance().getCookie(url)
+                if (view !== webView || !isPlayerPage(view.url, musicOrigins) ||
+                    !App.ownsAccountChange(revision) || cookie == null || parseCookieString(cookie)["SAPISID"] != accountCookie
+                ) {
+                    saving = false
+                    return@launch
+                }
+                // Configuration is optional. A slow script must not strand the sign-in overlay.
+                val config = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val visitorData = config?.optString("visitorData")?.takeIf { it.isNotBlank() && it != "null" }
+                val dataSyncId = config?.optString("dataSyncId")?.takeIf { it.isNotBlank() && it != "null" }
+                withContext(Dispatchers.IO) {
                     // Commit the encrypted session before publishing its live state.
                     // The app's existing preference observers own the YouTube globals.
                     if (!App.commitAccountChange(revision) { context.dataStore.edit { settings ->
@@ -184,7 +196,7 @@ fun YouTubeLoginWebContent(
                         settings.remove(AccountChannelHandleKey)
                     } }) {
                         withContext(Dispatchers.Main) { saving = false }
-                        return@launch
+                        return@withContext
                     }
                     val info = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                         while (YouTube.cookie != cookie) kotlinx.coroutines.delay(50)
@@ -206,15 +218,13 @@ fun YouTubeLoginWebContent(
                             saving = false
                         }
                     }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    Timber.e(e, "Saving YouTube login failed")
-                    withContext(Dispatchers.Main) {
-                        saving = false
-                        Toast.makeText(context, context.getString(R.string.yt_login_failed), Toast.LENGTH_LONG).show()
-                    }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Timber.e("Saving YouTube login failed (%s)", e.javaClass.simpleName)
+                saving = false
+                Toast.makeText(context, context.getString(R.string.yt_login_failed), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -272,7 +282,7 @@ fun YouTubeLoginWebContent(
                             ) {
                                 currentOnLoadingChange(false)
                                 url?.let(currentOnUrlChange)
-                                if (url != null && url.startsWith("https://music.youtube.com")) finishLogin(view, url)
+                                if (url != null && isPlayerPage(url, musicOrigins) && isPlayerPage(view.url, musicOrigins)) finishLogin(view, url)
                             }
                         }
                     loadUrl(LOGIN_URL)

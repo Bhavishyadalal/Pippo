@@ -379,7 +379,10 @@ class MainActivity : ComponentActivity() {
             lastLaunchUpdateCheck = now
             val result = com.mochyy.mochymusic.core.updater.refreshAppUpdate(applicationContext, force = true)
             val release = (result as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
-            if (release != null && getUpdateNotificationsSetting(applicationContext)) {
+            if (result is com.mochyy.mochymusic.core.updater.UpdateState.UpToDate ||
+                (release != null && release.apkUrl == null)) {
+                com.mochyy.mochymusic.ui.screens.update.clearUpdateNotification(applicationContext)
+            } else if (release?.apkUrl != null && getUpdateNotificationsSetting(applicationContext)) {
                 com.mochyy.mochymusic.ui.screens.update.maybeNotifyUpdate(applicationContext, release)
             }
         }
@@ -1000,22 +1003,8 @@ class MainActivity : ComponentActivity() {
                     )
                         SetupWizardContainer(
                             isVisible = !setupCompleted || !onboardedHere || forceShowSetup,
-                            onSetupCompleted = { username, uri ->
-                                markOnboardedOnThisInstall(context)
+                            onSetupCompleted = {
                                 onboardedHere = true
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    val savedUriStr = uri?.let { com.mochyy.mochymusic.ui.screens.profile.ProfileStore.copyPhoto(context, it) }.orEmpty()
-
-                                    dataStore.updateData { prefs ->
-                                        prefs.toMutablePreferences().apply {
-                                            set(com.mochyy.mochymusic.constants.SetupCompletedKey, true)
-                                            set(com.mochyy.mochymusic.constants.UsernameKey, username)
-                                            if (savedUriStr.isNotEmpty()) {
-                                                set(com.mochyy.mochymusic.constants.ProfilePicUriKey, savedUriStr)
-                                            }
-                                        }
-                                    }
-                                }
                                 forceShowSetup = false
                             }
                         ) {
@@ -1767,26 +1756,29 @@ private fun HomeUpdatePrompt(currentRoute: String?) {
     val (userName) = rememberPreference(com.mochyy.mochymusic.constants.UsernameKey, "")
 
     val transfer by com.mochyy.mochymusic.core.updater.UpdateTransfer.state.collectAsStateWithLifecycle()
-    val release = transfer.release.takeIf { transfer.running || transfer.ready }
-        ?: (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
-    var dismissed by rememberSaveable(release?.tag) { mutableStateOf(false) }
+    // A previously downloaded file must not hide a replacement published under the same tag.
+    val release = (updateState as? com.mochyy.mochymusic.core.updater.UpdateState.Available)?.release
+        ?: transfer.release.takeIf {
+            transfer.running || (transfer.ready && updateState is com.mochyy.mochymusic.core.updater.UpdateState.Failed)
+        }
+    var dismissedKey by rememberSaveable { mutableStateOf<String?>(null) }
     val snoozePrefs = remember(context) { context.getSharedPreferences("pippo_update_prompt", android.content.Context.MODE_PRIVATE) }
-    val snoozeTag = snoozePrefs.getString("tag", null)
-    val snoozeExpired = snoozeTag != release?.tag ||
+    val snoozeKey = snoozePrefs.getString("tag", null)
+    val snoozeExpired = snoozeKey != release?.updateKey ||
         System.currentTimeMillis() - snoozedAt !in 0L..UpdateSnoozeWindowMillis
 
-    if (currentRoute == Screens.Home.route && !noticeHidden && introReady && release != null && snoozeExpired && !dismissed) {
+    if (currentRoute == Screens.Home.route && !noticeHidden && introReady && release != null && snoozeExpired && dismissedKey != release.updateKey) {
         com.mochyy.mochymusic.ui.screens.update.UpdatePromptSheet(
             release = release,
             userName = userName,
             onSnooze = {
-                snoozePrefs.edit().putString("tag", release.tag).apply()
+                snoozePrefs.edit().putString("tag", release.updateKey).apply()
                 setSnoozedAt(System.currentTimeMillis())
-                dismissed = true
+                dismissedKey = release.updateKey
             },
-            onDismiss = { dismissed = true },
+            onDismiss = { dismissedKey = release.updateKey },
             onCredits = {
-                dismissed = true
+                dismissedKey = release.updateKey
                 popup.showAboutSheet()
             },
         )

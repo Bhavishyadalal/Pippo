@@ -9,8 +9,14 @@ import android.content.Context
 import android.net.Uri
 import androidx.datastore.preferences.core.edit
 import com.mochyy.mochymusic.constants.ProfilePicUriKey
+import com.mochyy.mochymusic.constants.ProfileCardNumberKey
+import com.mochyy.mochymusic.constants.ProfileJoinedEpochDayKey
+import com.mochyy.mochymusic.constants.SetupCompletedKey
+import com.mochyy.mochymusic.markOnboardedOnThisInstall
+import java.time.LocalDate
 import com.mochyy.mochymusic.constants.UsernameKey
 import com.mochyy.mochymusic.utils.dataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -23,46 +29,67 @@ object ProfileStore {
     private const val PhotoPrefix = "profile_pic_"
 
     /** Copies [uri] into the app's files and returns the new file's path, or null if it couldn't be read. */
-    fun copyPhoto(context: Context, uri: Uri): String? {
+    private fun copyPhoto(context: Context, uri: Uri): String? {
         val preset = ProfileAvatars.resourceIndex(context, uri)
         var copy: File? = null
-        return runCatching {
+        return try {
             // A fresh file keeps image caches in sync with the current picture.
             val prefix = preset?.let { "${PhotoPrefix}avatar_${it}_" } ?: PhotoPrefix
             val file = File.createTempFile(prefix, ".jpg", context.filesDir)
             copy = file
             val stream = if (preset != null) context.resources.openRawResource(ProfileAvatars.pictures[preset])
                 else requireNotNull(context.contentResolver.openInputStream(uri))
-            val bytes = stream.use { input -> file.outputStream().use { input.copyTo(it) } }
-            if (bytes == 0L) throw IOException("The profile picture was empty")
+            stream.use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count == -1) break
+                        total += count
+                        if (total > 32 * 1024 * 1024) throw IOException("Profile picture is too large")
+                        output.write(buffer, 0, count)
+                    }
+                    if (total == 0) throw IOException("The profile picture was empty")
+                }
+            }
             file.absolutePath
-        }.onFailure {
+        } catch (error: Exception) {
             copy?.delete()
-            Timber.w(it, "Couldn't copy the profile picture")
-        }.getOrNull()
+            if (error is CancellationException) throw error
+            Timber.w("Couldn't copy the profile picture (%s)", error.javaClass.simpleName)
+            null
+        }
     }
 
     /**
      * Saves [name], and [photo] if a new one was picked. It finishes even if the screen that asked
      * goes away halfway, so a closed sheet never leaves a picture copied but not saved.
      */
-    suspend fun save(context: Context, name: String, photo: Uri?): Boolean = withContext(NonCancellable + Dispatchers.IO) {
+    suspend fun save(context: Context, name: String, photo: Uri?, setupCard: String? = null): Boolean = withContext(NonCancellable + Dispatchers.IO) {
         val app = context.applicationContext
         val newPath = photo?.let { copyPhoto(app, it) ?: return@withContext false }
         var oldPath: String? = null
         try {
             app.dataStore.edit { prefs ->
                 prefs[UsernameKey] = name
+                if (setupCard != null) {
+                    prefs[ProfileCardNumberKey] = setupCard
+                    prefs[ProfileJoinedEpochDayKey] = LocalDate.now().toEpochDay()
+                    prefs[SetupCompletedKey] = true
+                }
                 if (newPath != null) {
                     oldPath = prefs[ProfilePicUriKey]
                     prefs[ProfilePicUriKey] = newPath
                 }
             }
-        } catch (error: IOException) {
+        } catch (error: Exception) {
             newPath?.let { deleteOldPhoto(app, it) }
-            Timber.w(error, "Couldn't save the profile")
+            if (error is CancellationException) throw error
+            Timber.w("Couldn't save the profile (%s)", error.javaClass.simpleName)
             return@withContext false
         }
+        if (setupCard != null) markOnboardedOnThisInstall(app)
         oldPath?.let { deleteOldPhoto(app, it) }
         true
     }

@@ -18,7 +18,8 @@ import com.mochyy.mochymusic.importer.MochyCsvExporter
 import com.mochyy.mochymusic.importer.ParsedImport
 import com.mochyy.mochymusic.importer.YouTubeSyncManager
 import com.mochyy.mochymusic.importer.YtSyncState
-import com.mochyy.mochymusic.importer.parseImportCsv
+import com.mochyy.mochymusic.importer.CsvTooLarge
+import com.mochyy.mochymusic.importer.readImportCsv
 import com.mochyy.mochymusic.utils.SyncUtils
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -32,7 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import com.mochyy.mochymusic.importer.MAX_CSV_BYTES
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -87,17 +88,18 @@ class ImportSyncViewModel @Inject constructor(
                 if (size != null && size > MAX_CSV_BYTES) {
                     PendingImport.Failed("That file is too big to be a playlist export.")
                 } else {
-                    val text = readBoundedCsv(uri)
-                        ?: return@launchPreview PendingImport.Failed("That file is too big to be a playlist export.")
                     val fileName = queryColumn(uri, OpenableColumns.DISPLAY_NAME)
                         ?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Imported playlist"
-                    val parsed = parseImportCsv(text, fallbackPlaylistName = fileName)
+                    val parsed = context.contentResolver.openInputStream(uri)?.use { readImportCsv(it, fileName) }
+                        ?: return@launchPreview PendingImport.Failed("Couldn't open that file.")
                     if (parsed.totalSongs == 0 && parsed.totalPlaylists == 0) {
                         PendingImport.Failed("No songs in that file. It needs a header row with at least a \"Track name\" column.")
                     } else {
                         PendingImport.Ready(parsed, sourceLabel)
                     }
                 }
+            } catch (e: CsvTooLarge) {
+                PendingImport.Failed("That playlist is too large. Split the CSV into smaller files.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -115,26 +117,6 @@ class ImportSyncViewModel @Inject constructor(
             val result = withContext(Dispatchers.IO) { read() }
             currentCoroutineContext().ensureActive()
             _pending.value = result
-        }
-    }
-
-    /** Providers may omit or misreport SIZE; enforce the byte budget while reading as well. */
-    private suspend fun readBoundedCsv(uri: Uri): String? {
-        val input = context.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("Couldn't open that file")
-        return input.use { stream ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(64 * 1024)
-            var total = 0L
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val count = stream.read(buffer)
-                if (count < 0) break
-                total += count
-                if (total > MAX_CSV_BYTES) return@use null
-                output.write(buffer, 0, count)
-            }
-            output.toString(Charsets.UTF_8.name())
         }
     }
 
@@ -208,8 +190,4 @@ class ImportSyncViewModel @Inject constructor(
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
         }
     }.getOrNull()
-
-    private companion object {
-        const val MAX_CSV_BYTES = 40L * 1024 * 1024
-    }
 }

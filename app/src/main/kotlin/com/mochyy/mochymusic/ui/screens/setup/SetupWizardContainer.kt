@@ -1,6 +1,5 @@
 package com.mochyy.mochymusic.ui.screens.setup
 
-import android.net.Uri
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
@@ -43,7 +42,7 @@ private const val SheetAfterIntroMillis = 120L
 fun SetupWizardContainer(
     isVisible: Boolean,
     isStacked: Boolean = false,
-    onSetupCompleted: (String, Uri?) -> Unit,
+    onSetupCompleted: () -> Unit,
     content: @Composable () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()

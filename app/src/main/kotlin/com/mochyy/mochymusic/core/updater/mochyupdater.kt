@@ -56,6 +56,9 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.mochyy.mochymusic.BuildConfig
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.constants.HideUpdateNoticeKey
+import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.utils.get
 import com.mochyy.mochymusic.ui.screens.update.showUpdateSheet
 import coil3.compose.AsyncImage
 import androidx.compose.ui.draw.clip
@@ -162,8 +165,12 @@ fun saveAutoUpdateCheckSetting(context: Context, enabled: Boolean) {
 
 const val KEY_UPDATE_NOTIFICATIONS = "update_notifications"
 
-fun getUpdateNotificationsSetting(context: Context): Boolean =
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_UPDATE_NOTIFICATIONS, false)
+fun getUpdateNotificationsSetting(context: Context): Boolean {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // Older builds linked the Home prompt and the notification switch. Keep existing opt-outs.
+    if (prefs.contains(KEY_UPDATE_NOTIFICATIONS)) return prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS, false)
+    return !context.dataStore.get(HideUpdateNoticeKey, false)
+}
 
 fun saveUpdateNotificationsSetting(context: Context, enabled: Boolean) {
     val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

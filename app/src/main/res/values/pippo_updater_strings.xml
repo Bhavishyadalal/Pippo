@@ -22,6 +22,10 @@
     <string name="pippo_update_channel_question">Change update channel?</string>
     <string name="pippo_update_checking">Checking for updates</string>
     <string name="pippo_update_current">Up to date</string>
+    <string name="pippo_update_replacement">New build of Pippo %1$s</string>
+    <string name="pippo_update_replacement_status">New build available</string>
+    <string name="pippo_update_replacement_hint">The version number is unchanged. GitHub has a different APK for your device.</string>
+    <string name="pippo_update_superseded">The APK has changed on GitHub. Reopen App updates for the latest build.</string>
     <string name="pippo_update_check_failed">Update check failed</string>
     <string name="pippo_update_available_version">Update available: %1$s</string>
     <string name="pippo_update_action">Update</string>
