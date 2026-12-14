@@ -57,6 +57,7 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.importer.account.DESKTOP_USER_AGENT
 import com.mochyy.mochymusic.importer.account.WEB_PLAYER_QUERY_HEADER
 import kotlinx.coroutines.delay
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import com.mochyy.mochymusic.ui.utils.stableStatusBarsPadding
 
@@ -83,7 +84,7 @@ private val HOOK_JS = """
       if (seen[key]) return;
       if (seenCount > 200) { seen = {}; seenCount = 0; }
       seen[key] = 1; seenCount++;
-      window.$BRIDGE_NAME.onHeader(name, String(value), String(url || location.href));
+      window.$BRIDGE_NAME.onHeader(name, String(value), new URL(url || location.href, location.href).href);
     } catch (e) {}
   }
   // Spotify's web player asks its GraphQL endpoint ("pathfinder") for the library by query name and
@@ -296,7 +297,7 @@ fun CaptureWebContent(
 
             // when a sign-in page stays blank, these say why (logcat tag SignInWeb, or chrome://inspect)
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-                if (request.isForMainFrame) Timber.tag(LOG_TAG).w("page failed: %s %s", error.errorCode, error.description)
+                if (request.isForMainFrame) Timber.tag(LOG_TAG).w("page failed: %s", error.errorCode)
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
@@ -333,7 +334,9 @@ fun CaptureWebContent(
             // the web players check for DRM before they start; WebView refuses it unless the app agrees
             override fun onPermissionRequest(request: PermissionRequest) {
                 val protectedMedia = arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)
-                if (request.resources.any { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }) {
+                if (isPlayerPage(request.origin.toString(), playerOrigins) &&
+                    request.resources.any { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
+                ) {
                     request.grant(protectedMedia)
                 } else {
                     request.deny()
@@ -342,9 +345,9 @@ fun CaptureWebContent(
 
             override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
                 if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
-                    Timber.tag(LOG_TAG).w("%s (%s:%d)", message.message(), message.sourceId(), message.lineNumber())
+                    Timber.tag(LOG_TAG).w("Sign-in script failed at line %d", message.lineNumber())
                 }
-                return false
+                return true
             }
 
             override fun onCloseWindow(window: WebView) {
@@ -434,8 +437,11 @@ fun WebLoginHeader(title: String, subtitle: String, onBack: () -> Unit) {
     }
 }
 
-private fun isPlayerPage(url: String?, playerOrigins: Set<String>): Boolean =
-    url != null && playerOrigins.any { url.startsWith(it) }
+internal fun isPlayerPage(url: String?, playerOrigins: Set<String>): Boolean {
+    val page = url?.toHttpUrlOrNull() ?: return false
+    return page.isHttps && page.port == 443 && page.username.isEmpty() && page.password.isEmpty() &&
+        "https://${page.host}" in playerOrigins
+}
 
 private const val LOG_TAG = "SignInWeb"
 

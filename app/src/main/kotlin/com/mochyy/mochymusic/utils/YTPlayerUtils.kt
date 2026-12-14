@@ -355,7 +355,6 @@ object YTPlayerUtils {
         Timber.tag(logTag).d("Fetching player response for videoId: $videoId, playlistId: $playlistId")
         PlaybackLogManager.log(PlaybackLogLevel.INFO, "Resolving playback data")
 
-        println("[PLAYBACK_DEBUG] playerResponseForPlayback called: videoId=$videoId, playlistId=$playlistId")
 
         val isUploadedTrack = playlistId == "MLPT" || playlistId?.contains("MLPT") == true
 
@@ -366,7 +365,7 @@ object YTPlayerUtils {
         if (!isLoggedIn && YouTube.visitorData.isNullOrEmpty()) {
             Timber.tag(logTag).d("No visitorData yet - fetching one before resolving playback")
             YouTube.refreshVisitorData()
-                .onFailure { Timber.tag(logTag).w(it, "Could not fetch visitorData: ${it.message}") }
+                .onFailure { Timber.tag(logTag).w("Could not fetch visitorData (%s)", it.javaClass.simpleName) }
         }
 
         // innertubex goes first; whatever it can't find goes on to the walk below exactly as before
@@ -394,8 +393,10 @@ object YTPlayerUtils {
                 if (poToken != null) {
                     Timber.tag(logTag).d("PoToken generated successfully")
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                Timber.tag(logTag).e(e, "PoToken generation failed: ${e.message}")
+                Timber.tag(logTag).e("PoToken generation failed (%s)", e.javaClass.simpleName)
             }
         }
 
@@ -422,7 +423,7 @@ object YTPlayerUtils {
             if (answer.isBotCheck()) {
                 PlaybackLogManager.log(PlaybackLogLevel.BOT, "Bot check from ${MAIN_CLIENT.clientName}", "minting a fresh visitor id and asking once more")
                 YouTube.refreshVisitorData(MAIN_CLIENT)
-                    .onFailure { Timber.tag(logTag).w(it, "Could not mint a fresh visitor id: ${it.message}") }
+                    .onFailure { Timber.tag(logTag).w("Could not mint a fresh visitor id (%s)", it.javaClass.simpleName) }
                 answer = askMainClient()
                 if (answer.isBotCheck()) {
                     visionOsRestingUntil = System.currentTimeMillis() + BOT_CHECK_REST_MS
@@ -448,8 +449,10 @@ object YTPlayerUtils {
                 if (METADATA_CLIENT.useWebPoTokens && metaSessionId != null) {
                     try {
                         metaPoToken = poTokenGenerator.poTokenFor(videoId, metaSessionId)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
-                        Timber.tag(logTag).e(e, "Metadata PoToken generation failed")
+                        Timber.tag(logTag).e("Metadata PoToken generation failed (%s)", e.javaClass.simpleName)
                     }
                 }
                 metadataResponse = YouTube.player(
@@ -458,18 +461,13 @@ object YTPlayerUtils {
                     metaPoToken?.playerRequestPoToken
                 ).getOrNull()
                 Timber.tag(logTag).d("Metadata response obtained: ${metadataResponse?.playabilityStatus?.status}")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                Timber.tag(logTag).e(e, "Failed to fetch metadata from METADATA_CLIENT")
+                Timber.tag(logTag).e("Failed to fetch metadata from METADATA_CLIENT (%s)", e.javaClass.simpleName)
             }
         }
 
-        if (isUploadedTrack || playlistId?.contains("MLPT") == true) {
-            println("[PLAYBACK_DEBUG] Main player response status: ${mainPlayerResponse?.playabilityStatus?.status}")
-            println("[PLAYBACK_DEBUG] Playability reason: ${mainPlayerResponse?.playabilityStatus?.reason}")
-            println("[PLAYBACK_DEBUG] Video details: title=${mainPlayerResponse?.videoDetails?.title}, videoId=${mainPlayerResponse?.videoDetails?.videoId}")
-            println("[PLAYBACK_DEBUG] Streaming data null? ${mainPlayerResponse?.streamingData == null}")
-            println("[PLAYBACK_DEBUG] Adaptive formats count: ${mainPlayerResponse?.streamingData?.adaptiveFormats?.size ?: 0}")
-        }
 
         var usedAgeRestrictedClient: YouTubeClient? = null
         val wasOriginallyAgeRestricted: Boolean
@@ -549,8 +547,10 @@ object YTPlayerUtils {
                     Timber.tag(logTag).d("Lazily generating PoToken for fallback web client: ${client.clientName}")
                     try {
                         poToken = poTokenGenerator.poTokenFor(videoId, sessionId)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
-                        Timber.tag(logTag).e(e, "Lazy PoToken generation failed")
+                        Timber.tag(logTag).e("Lazy PoToken generation failed (%s)", e.javaClass.simpleName)
                     }
                 }
 
@@ -637,8 +637,10 @@ object YTPlayerUtils {
                             streamUrl = transformed
                             Timber.tag(logTag).d("N-transform applied successfully")
                         }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
-                        Timber.tag(logTag).e(e, "N-transform failed: ${e.message}")
+                        Timber.tag(logTag).e("N-transform failed (%s)", e.javaClass.simpleName)
                     }
                 }
 
@@ -703,8 +705,10 @@ object YTPlayerUtils {
                                     Log.i(TAG, "Playback: client=${currentClient.clientName}, videoId=$videoId (cipher n-transform)")
                                 }
                             }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
                         } catch (e: Exception) {
-                            Timber.tag(logTag).e(e, "CipherDeobfuscator n-transform error")
+                            Timber.tag(logTag).e("CipherDeobfuscator n-transform error (%s)", e.javaClass.simpleName)
                         }
 
                         if (nTransformWorked) break
@@ -732,9 +736,6 @@ object YTPlayerUtils {
         // song couldn't play (VISIONOS refused it, the others cut off) never reached the user.
         if (successClient == null) {
             Timber.tag(logTag).e("All clients failed for $videoId: ${failures.joinToString(" | ")}")
-            if (isUploadedTrack) {
-                println("[PLAYBACK_DEBUG] FAILURE: All clients failed for uploaded track videoId=$videoId")
-            }
             val summary = failureSummary(failures)
             val last = streamPlayerResponse
             val failure = when {
@@ -758,9 +759,6 @@ object YTPlayerUtils {
         if (streamPlayerResponse.playabilityStatus.status != "OK") {
             val errorReason = streamPlayerResponse.playabilityStatus.reason
             Timber.tag(logTag).e("Playability status not OK: $errorReason")
-            if (isUploadedTrack) {
-                println("[PLAYBACK_DEBUG] FAILURE: Playability not OK for uploaded track - status=${streamPlayerResponse.playabilityStatus.status}, reason=$errorReason")
-            }
             throw PlaybackException(
                 errorReason,
                 null,
@@ -784,9 +782,6 @@ object YTPlayerUtils {
         }
 
         Timber.tag(logTag).d("Successfully obtained playback data with format: ${format.mimeType}, bitrate: ${format.bitrate}")
-        if (isUploadedTrack) {
-            println("[PLAYBACK_DEBUG] SUCCESS: Got playback data for uploaded track - format=${format.mimeType}")
-        }
         PlaybackData(
             audioConfig,
             videoDetails,
@@ -798,11 +793,9 @@ object YTPlayerUtils {
             streamHeaders = successClient.streamHeaders(),
         )
     }.onFailure { e ->
-        Timber.tag(logTag).e(e, "Playback resolution failed")
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        Timber.tag(logTag).e("Playback resolution failed (%s)", e.javaClass.simpleName)
         PlaybackLogManager.log(PlaybackLogLevel.ERROR, "Playback failed", e.javaClass.simpleName)
-
-        println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
-        e.printStackTrace()
     }
 
     private val VIDEO_BACKGROUND_CLIENTS: Array<YouTubeClient> = arrayOf(
@@ -819,7 +812,7 @@ object YTPlayerUtils {
             // without a visitorData the first client says UNPLAYABLE and the ones after it stop the video a few seconds in
             if (YouTube.cookie == null && YouTube.visitorData.isNullOrEmpty()) {
                 YouTube.refreshVisitorData()
-                    .onFailure { Timber.tag(logTag).w(it, "resolveVideoStreams: no visitorData: ${it.message}") }
+                    .onFailure { Timber.tag(logTag).w("resolveVideoStreams: no visitorData (%s)", it.javaClass.simpleName) }
             }
             val signatureTimestamp: SignatureTimestampResult by lazy { getSignatureTimestampOrNull(videoId) }
 
@@ -829,7 +822,7 @@ object YTPlayerUtils {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Timber.tag(logTag).d("resolveVideoStreams: client ${client.clientName} threw: ${e.message}")
+                    Timber.tag(logTag).d("resolveVideoStreams: client ${client.clientName} threw ${e.javaClass.simpleName}")
                     null
                 }
                 if (streams != null) {
@@ -839,6 +832,8 @@ object YTPlayerUtils {
             }
             throw Exception("Could not resolve a playable video stream for videoId=$videoId after trying ${VIDEO_BACKGROUND_CLIENTS.size} clients")
         }
+    }.onFailure { error ->
+        if (error is kotlinx.coroutines.CancellationException) throw error
     }
 
     // one client's sizes, or null when it can't play the video or its links stop early
@@ -855,11 +850,24 @@ object YTPlayerUtils {
         }
         val streaming = response.streamingData ?: return null
         suspend fun trackOf(format: PlayerResponse.StreamingData.Format): VideoTrack? {
-            var url = runCatching { findUrlOrNull(format, videoId, response, skipNewPipe = false) }.getOrNull()
-                ?: return null
-            if (client.useWebPoTokens) {
-                url = runCatching { EjsNTransformSolver.transformNParamInUrl(url) }.getOrDefault(url)
-            }
+            val original = try {
+                findUrlOrNull(format, videoId, response, skipNewPipe = false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Timber.tag(logTag).w("Video track lookup failed (%s)", error.javaClass.simpleName)
+                null
+            } ?: return null
+            val url = if (client.useWebPoTokens) {
+                try {
+                    EjsNTransformSolver.transformNParamInUrl(original)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Timber.tag(logTag).w("Video track transform failed (%s)", error.javaClass.simpleName)
+                    original
+                }
+            } else original
             return VideoTrack(
                 itag = format.itag,
                 url = url,
@@ -922,7 +930,7 @@ object YTPlayerUtils {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Timber.tag(logTag).w(e, "No PoToken for the play links of $videoId")
+                Timber.tag(logTag).w("No playback token (%s)", e.javaClass.simpleName)
                 null
             }
         } else {

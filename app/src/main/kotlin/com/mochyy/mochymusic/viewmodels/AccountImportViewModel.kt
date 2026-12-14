@@ -107,6 +107,10 @@ class AccountImportViewModel @Inject constructor(
         viewModelScope.launch { _resyncStart.value = playlistResync.startFromLink(playlistId, link) }
     }
 
+    override fun onCleared() {
+        session.cancel()
+    }
+
     /** A failed Re-sync start has been shown; the page stays for another try. */
     fun clearResyncStart() {
         _resyncStart.value = null

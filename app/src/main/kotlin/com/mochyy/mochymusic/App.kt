@@ -300,9 +300,16 @@ class App : Application(), SingletonImageLoader.Factory {
                     try {
                         YouTube.cookie = cookie
                     } catch (e: Exception) {
-                        Timber.e(e, "Could not parse cookie. Clearing existing cookie.")
+                        Timber.e("Invalid saved session (%s)", e.javaClass.simpleName)
                         val revision = accountRevision.get()
-                        forgetAccount(this@App, revision = revision, onlyIfCookie = cookie)
+                        try {
+                            forgetAccount(this@App, revision = revision, onlyIfCookie = cookie)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (cleanup: Exception) {
+                            // Keep watching for the next sign-in even if browser storage is unavailable.
+                            Timber.e("Invalid session cleanup failed (%s)", cleanup.javaClass.simpleName)
+                        }
                     }
                 }
         }
@@ -414,36 +421,29 @@ class App : Application(), SingletonImageLoader.Factory {
             if (!ownsAccountChange(revision)) return@withLock false
             if (onlyIfCookie != null && context.dataStore.data.first()[InnerTubeCookieKey] != onlyIfCookie) return@withLock false
             beforeClear()
-            Timber.d("forgetAccount: Starting logout process")
-
-            Timber.d("forgetAccount: Clearing DataStore preferences")
-            context.dataStore.editRemovingSecrets(InnerTubeCookieKey, VisitorDataKey, DataSyncIdKey) { settings ->
-                settings.remove(InnerTubeCookieKey)
-                settings.remove(VisitorDataKey)
-                settings.remove(DataSyncIdKey)
-                settings.remove(AccountNameKey)
-                settings.remove(AccountEmailKey)
-                settings.remove(AccountChannelHandleKey)
-            }
-            Timber.d("forgetAccount: DataStore preferences cleared")
-
-            Timber.d("forgetAccount: Clearing YouTube object auth state")
-            Timber.d("forgetAccount: Clearing cached authentication values")
-            YouTube.cookie = null
-            YouTube.visitorData = null
-            YouTube.dataSyncId = null
-            Timber.d("forgetAccount: Cached authentication values cleared")
-
-            Timber.d("forgetAccount: Clearing WebView CookieManager")
-            withContext(Dispatchers.Main) {
-                android.webkit.CookieManager.getInstance().apply {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                        suspendCancellableCoroutine<Unit> { continuation ->
-                            removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
-                        }
-                        flush()
-                    }
+            if (!ownsAccountChange(revision)) return@withLock false
+            // Once credentials are removed, leaving Settings must not interrupt browser cleanup.
+            withContext(kotlinx.coroutines.NonCancellable) {
+                context.dataStore.editRemovingSecrets(InnerTubeCookieKey, VisitorDataKey, DataSyncIdKey) { settings ->
+                    settings.remove(AccountNameKey)
+                    settings.remove(AccountEmailKey)
+                    settings.remove(AccountChannelHandleKey)
                 }
+                YouTube.cookie = null
+                YouTube.visitorData = null
+                YouTube.dataSyncId = null
+
+                val cookies = withContext(Dispatchers.Main.immediate) {
+                    val manager = android.webkit.CookieManager.getInstance()
+                    val completed = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                        suspendCancellableCoroutine<Unit> { continuation ->
+                            manager.removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
+                        }
+                    }
+                    if (completed == null) throw java.io.IOException("WebView cookie cleanup timed out")
+                    manager
+                }
+                withContext(Dispatchers.IO) { cookies.flush() }
             }
             Timber.d("forgetAccount: Logout process complete")
             ownsAccountChange(revision)

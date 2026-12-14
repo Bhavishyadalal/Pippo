@@ -3,6 +3,7 @@
 package com.mochyy.mochymusic.importer.account
 
 import android.content.Context
+import com.mochyy.mochymusic.App
 import com.mochyy.mochymusic.constants.AccountNameKey
 import com.mochyy.mochymusic.extensions.isUserLoggedIn
 import com.mochyy.mochymusic.importer.ImportSource
@@ -86,16 +87,29 @@ class AccountImportSession(
     private val _resyncReads = MutableStateFlow<ResyncReads?>(null)
     val resyncReads: StateFlow<ResyncReads?> = _resyncReads.asStateFlow()
 
-    private val credentials = CapturedCredentials()
+    @Volatile private var closed = false
+    @Volatile private var youtubeRevision: Long? = null
+
+    internal fun ownsYouTubeAccount(revision: Long): Boolean =
+        !closed && youtubeRevision == revision && App.ownsAccountChange(revision)
+
+    private fun checkAccount() {
+        if (service == AccountService.YOUTUBE_MUSIC && !ownsYouTubeAccount(App.currentAccountRevision())) {
+            throw AccountImportException("Your YouTube account changed. Sign in again.", signedOut = true)
+        }
+    }
+
+    @Volatile private var credentials = CapturedCredentials()
     private val connectSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile var library: AccountLibrary? = null
         private set
     private var connectJob: Job? = null
     private var workJob: Job? = null
-    private var lastChoosing: AccountImportState.Choosing? = null
+    @Volatile private var lastChoosing: AccountImportState.Choosing? = null
 
     fun start() {
+        if (closed) return
         if (service == AccountService.YOUTUBE_MUSIC) refreshYouTube() else startSignIn()
     }
 
@@ -112,11 +126,14 @@ class AccountImportSession(
         lastChoosing = null
         _state.value = AccountImportState.SigningIn
         connectJob?.cancel()
+        val attempt = credentials
         connectJob = scope.launch(Dispatchers.IO) {
             for (signal in connectSignal) {
                 if (library != null) break
                 try {
-                    val connected = connector?.connect(credentials) ?: continue
+                    val connected = connector?.connect(attempt) ?: continue
+                    ensureActive()
+                    if (closed || credentials !== attempt) return@launch
                     library = connected
                     afterConnect()
                     break
@@ -126,7 +143,7 @@ class AccountImportSession(
                     ensureActive()
                     Timber.w(e, "${service.label} connect attempt was cut short")
                 } catch (e: AccountRetryLater) {
-                    delay(e.seconds * 1000)
+                    delay(e.seconds.coerceIn(1L, 30L) * 1000)
                     connectSignal.trySend(Unit)
                 } catch (e: Exception) {
                     // offline for a moment, or the service hiccuped: the next captured request retries
@@ -137,15 +154,17 @@ class AccountImportSession(
     }
 
     /** From the web page's hook or request headers; may arrive on any thread. */
+    @Synchronized
     fun onHeader(name: String, value: String, url: String) {
-        if (library != null) return
+        if (closed || library != null) return
         credentials.addHeader(name, value, url)
         connectSignal.trySend(Unit)
     }
 
     /** Apple: tokens read straight from MusicKit in the page, as JSON {dev, user}. */
+    @Synchronized
     fun onApplePageProbe(raw: String?) {
-        if (library != null || raw.isNullOrBlank() || raw == "null") return
+        if (closed || library != null || raw.isNullOrBlank() || raw == "null") return
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
         json.optString("dev").takeIf { it.length > 20 && it != "null" }?.let {
             credentials.addHeader("authorization", "Bearer $it", "https://amp-api.music.apple.com/")
@@ -157,8 +176,9 @@ class AccountImportSession(
     }
 
     /** Apple also keeps the user token as a cookie on music.apple.com. */
+    @Synchronized
     fun onCookies(cookieHeader: String?) {
-        if (library != null || cookieHeader.isNullOrBlank()) return
+        if (closed || library != null || cookieHeader.isNullOrBlank()) return
         cookieHeader.split(';').forEach { pair ->
             if (pair.substringBefore('=').trim().equals("media-user-token", ignoreCase = true)) {
                 credentials.addHeader("media-user-token", pair.substringAfter('=').trim(), "https://music.apple.com/")
@@ -168,38 +188,61 @@ class AccountImportSession(
     }
 
     /** Forget this session (the caller clears the web cookies) and sign in again. */
+    @Synchronized
     fun signInAgain() {
+        if (closed) return
+        connectJob?.cancel()
         workJob?.cancel()
         credentials.clear()
+        credentials = CapturedCredentials()
+        _notice.value = null
+        _ready.value = null
+        _resyncReads.value = null
+        lastChoosing = null
         library = null
         start()
     }
 
     fun refreshYouTube() {
-        if (service != AccountService.YOUTUBE_MUSIC) return
-        scope.launch(Dispatchers.IO) {
-            if (!context.isUserLoggedIn()) {
-                _state.value = AccountImportState.NeedsYouTubeSignIn
-                return@launch
-            }
-            if (library == null) {
+        if (closed || service != AccountService.YOUTUBE_MUSIC) return
+        connectJob?.cancel()
+        workJob?.cancel()
+        youtubeRevision = App.currentAccountRevision()
+        connectJob = scope.launch(Dispatchers.IO) {
+            try {
+                if (!context.isUserLoggedIn()) {
+                    ensureActive()
+                    library = null
+                    _state.value = AccountImportState.NeedsYouTubeSignIn
+                    return@launch
+                }
                 val info = YouTube.accountInfo().getOrNull()
+                ensureActive()
+                checkAccount()
                 library = YouTubeMusicLibrary(
                     accountName = info?.name ?: context.dataStore.get(AccountNameKey, "").ifBlank { null },
                     accountPhotoUrl = info?.thumbnailUrl,
                 )
+                afterConnect()
+            } catch (e: Exception) {
+                ensureActive()
+                Timber.w("YouTube library connection failed (%s)", e.javaClass.simpleName)
+                _state.value = AccountImportState.Failed("Couldn't read your YouTube library.", signedOut = false)
             }
-            afterConnect()
         }
     }
 
     // ---- choosing ----
 
     fun retry() {
-        if (library != null) scope.launch(Dispatchers.IO) { afterConnect() } else signInAgain()
+        if (closed) return
+        if (library == null) return signInAgain()
+        connectJob?.cancel()
+        connectJob = scope.launch(Dispatchers.IO) { afterConnect() }
     }
 
     private suspend fun afterConnect() {
+        currentCoroutineContext().ensureActive()
         val targets = resyncTargets
         if (targets.isEmpty()) loadPlaylists() else readForResync(targets)
     }
@@ -208,7 +251,10 @@ class AccountImportSession(
         val lib = library ?: return
         _state.value = AccountImportState.Loading("Reading your ${service.label} library…")
         try {
+            checkAccount()
             val playlists = lib.playlists()
+            currentCoroutineContext().ensureActive()
+            checkAccount()
             val choosing = AccountImportState.Choosing(lib.accountName, playlists, emptySet())
             lastChoosing = choosing
             _state.value = choosing
@@ -217,9 +263,11 @@ class AccountImportSession(
             Timber.w(e, "${service.label} library read was cut short")
             _state.value = AccountImportState.Failed("Couldn't read your ${service.label} library.", signedOut = false)
         } catch (e: AccountImportException) {
+            currentCoroutineContext().ensureActive()
             if (e.signedOut) library = null
             _state.value = AccountImportState.Failed(e.message ?: "Couldn't read your library.", e.signedOut)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Timber.e(e, "${service.label} library read failed")
             _state.value = AccountImportState.Failed("Couldn't read your ${service.label} library.", signedOut = false)
         }
@@ -243,7 +291,7 @@ class AccountImportSession(
         val choosing = _state.value as? AccountImportState.Choosing ?: return
         val lib = library ?: return
         val chosen = choosing.playlists.filter { it.id in choosing.selected }
-        if (chosen.isEmpty()) return
+        if (closed || chosen.isEmpty() || workJob?.isActive == true) return
 
         workJob?.cancel()
         workJob = scope.launch(Dispatchers.IO) {
@@ -256,9 +304,13 @@ class AccountImportSession(
             var signedOut = false
 
             for ((index, playlist) in chosen.withIndex()) {
+                ensureActive()
                 _state.value = AccountImportState.Reading("Reading \"${playlist.name}\"", index, chosen.size)
                 try {
+                    checkAccount()
                     val tracks = lib.tracks(playlist)
+                    ensureActive()
+                    checkAccount()
                     when {
                         playlist.isLiked -> liked += tracks
                         playlist.isLibrary -> librarySongs += tracks
@@ -270,7 +322,8 @@ class AccountImportSession(
                         }
                     }
                 } catch (e: CancellationException) {
-                    throw e
+                    ensureActive()
+                    failed += playlist.name
                 } catch (e: AccountImportException) {
                     failed += playlist.name
                     if (e.signedOut) {
@@ -278,14 +331,16 @@ class AccountImportSession(
                         break
                     }
                 } catch (e: Exception) {
-                    Timber.w(e, "Reading ${playlist.name} failed")
+                    Timber.w("Playlist read failed (%s)", e.javaClass.simpleName)
                     failed += playlist.name
                 }
             }
 
+            ensureActive()
             if (signedOut) {
                 library = null
-                _state.value = AccountImportState.Failed("${service.label} signed you out while reading. Sign in again.", signedOut = true)
+                val message = "${service.label} signed you out while reading. Sign in again."
+                _state.value = AccountImportState.Failed(message, signedOut = true)
                 return@launch
             }
             _state.value = lastChoosing ?: choosing
@@ -311,6 +366,7 @@ class AccountImportSession(
         val lib = library ?: return
         val single = targets.singleOrNull()
         try {
+            checkAccount()
             val reads = linkedMapOf<String, ResyncRead>()
             val missing = mutableListOf<ResyncTarget>()
             var listed: List<RemotePlaylist>? = null
@@ -330,6 +386,8 @@ class AccountImportSession(
                 }
                 reads[target.playlistId] = ResyncRead(lib.tracks(found), PlaylistOrigin(remoteId = found.id))
             }
+            currentCoroutineContext().ensureActive()
+            checkAccount()
             if (single != null && missing.isNotEmpty()) {
                 // renamed on one side, or never in this account: the user says which one it is
                 val choosing = AccountImportState.Choosing(lib.accountName, listed.orEmpty(), emptySet(), pickingFor = single.name)
@@ -343,9 +401,11 @@ class AccountImportSession(
             Timber.w(e, "${service.label} re-sync read was cut short")
             _state.value = AccountImportState.Failed("Couldn't read your playlists on ${service.label}.", signedOut = false)
         } catch (e: AccountImportException) {
+            currentCoroutineContext().ensureActive()
             if (e.signedOut) library = null
             _state.value = AccountImportState.Failed(e.message ?: "Couldn't read your playlists.", e.signedOut)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Timber.e(e, "${service.label} re-sync read failed")
             _state.value = AccountImportState.Failed("Couldn't read your playlists on ${service.label}.", signedOut = false)
         }
@@ -370,15 +430,22 @@ class AccountImportSession(
         workJob = scope.launch(Dispatchers.IO) {
             try {
                 _state.value = AccountImportState.Reading("Reading \"${picked.name}\"", 0, 1)
+                checkAccount()
                 val read = ResyncRead(lib.tracks(picked), PlaylistOrigin(remoteId = picked.id))
+                ensureActive()
+                checkAccount()
                 _resyncReads.value = ResyncReads(mapOf(target.playlistId to read), missing = emptyList())
             } catch (e: CancellationException) {
-                throw e
+                ensureActive()
+                _state.value = choosing
+                _notice.value = "The read was interrupted. Please try again."
             } catch (e: AccountImportException) {
+                ensureActive()
                 if (e.signedOut) library = null
                 _state.value = AccountImportState.Failed(e.message ?: "Couldn't read \"${picked.name}\".", e.signedOut)
             } catch (e: Exception) {
-                Timber.e(e, "Reading ${picked.name} failed")
+                ensureActive()
+                Timber.e("Playlist re-sync failed (%s)", e.javaClass.simpleName)
                 _state.value = AccountImportState.Failed("Couldn't read \"${picked.name}\" on ${service.label}.", signedOut = false)
             }
         }
@@ -394,9 +461,19 @@ class AccountImportSession(
     }
 
     /** Stops anything in flight; used when onboarding switches to another service. */
+    @Synchronized
     fun cancel() {
+        closed = true
         connectJob?.cancel()
         workJob?.cancel()
+        connectSignal.close()
+        credentials.clear()
+        library = null
+        lastChoosing = null
+        youtubeRevision = null
+        _ready.value = null
+        _resyncReads.value = null
+        _notice.value = null
     }
 
     fun clearNotice() {
