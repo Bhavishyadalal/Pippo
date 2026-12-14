@@ -30,21 +30,32 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Stable APK:** [Pippo v0.1.9](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.9/Pippo-arm64-gms-release.apk) (40.98 MB; published December 4, 2026).
+- **Stable APK:** [Pippo v2.0.0](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v2.0.0/Pippo-arm64-gms-release.apk) (41.02 MB; published December 14, 2026).
 - **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
-- **Latest source: 0.1.9** on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.9](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The [development branch](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9) displays `0.1.9-beta`. The published stable APK is v0.1.9.
+- **Latest source: 2.0.0** on [main](https://github.com/Bhavishyadalal/Pippo/tree/main), [stable-2.0.0](https://github.com/Bhavishyadalal/Pippo/tree/stable-2.0.0) and [beta-2.0.0](https://github.com/Bhavishyadalal/Pippo/tree/beta-2.0.0). The published stable APK is v2.0.0. [Download the complete source ZIP](https://github.com/Bhavishyadalal/Pippo/archive/refs/heads/main.zip).
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
 
 ### Installation and Play Protect
 
 Android may request a Google Play Protect scan when installing an unfamiliar APK from outside Google Play. The maintainer previously reported that an earlier release passed a Play Protect scan; this does not verify v0.1.9. This is not a guarantee of safety or a Google Play endorsement. Keep Play Protect enabled, review its results, obtain the APK from the official release, and do not bypass harmful-app warnings. Back up important data before upgrading; the application ID and signing certificate must match for an in-place update.
 
-## December 3 maintenance checkpoint (historical)
+## December 14, 2026 — v2.0.0 release checkpoint
 
 - Android source: focused safeguards for premature track transitions and interrupted playback, including transition timing, incoming-player readiness and recovery. See the [hotfix commit](https://github.com/Bhavishyadalal/Pippo/commit/ea3e89cbba8176e18e9016509c7aad23c8bf3d52). Existing saved transition preferences remain supported; choose Off for non-overlapping playback.
-- Release: the owner refreshed the v0.1.8 APK on December 3. GitHub asset metadata was verified; the new binary was not independently compiled, inspected or playback-tested by the documentation author.
+- Release: v2.0.0 stable ARM64 GMS APK (build 85) published December 14, 2026. GitHub reports 41,024,707 bytes and SHA-256 `718fefcfd9f92dbcc9c44184d0c7894cdc7f355d68210994757621ba8e64ceee`.
 - Website: V4.1 is deployed on Vercel with updated release information and live checksum handling.
 - Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
+
+## What changed in 2.0.0
+
+- Smarter updater with SHA-256 replacement detection, duplicate-notification prevention and architecture-aware update selection.
+- More reliable playback request ownership, cancellation, helper timeouts and session cleanup.
+- Improved library synchronization and account-switch recovery.
+- More efficient CSV imports, including multiline and quoted values.
+- Stronger authentication validation, session isolation and diagnostic privacy.
+- More dependable onboarding, profile image handling and resource cleanup.
+
+[Official v2.0.0 release notes](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0). Source promotion does not imply a new APK build or independent hardware playback verification.
 
 ## What changed in 0.1.9
 
