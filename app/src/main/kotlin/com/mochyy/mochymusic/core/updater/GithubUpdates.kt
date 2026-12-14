@@ -18,6 +18,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.Locale
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -50,7 +52,17 @@ data class GithubRelease(
     val isNightly: Boolean = false,
     val apkSha256: String? = null,
     val assetId: Long = 0L,
-)
+    val assetCreatedAtMillis: Long = 0L,
+) {
+    // Re-uploading identical bytes can change the asset ID. Keep reminders tied to the content.
+    val updateKey: String
+        get() = apkSha256?.let { "$tag:$it" } ?: tag.ifBlank { version }
+
+    val isReplacement: Boolean
+        get() = orderedVersion(BuildConfig.VERSION_NAME)?.let { installed ->
+            orderedVersion(tag, isNightly) == installed && orderedVersion(version) == installed
+        } == true
+}
 
 sealed interface UpdateState {
     data object Checking : UpdateState
@@ -98,6 +110,7 @@ private const val ReleaseApi = "https://api.github.com/repos/$GithubOwner/$Githu
 private const val MaxUpdateBytes = 512L * 1024 * 1024
 private const val CacheTtlMillis = 5L * 60 * 1000
 private val releaseLock = Mutex()
+private val installedDigestLock = Mutex()
 internal val downloadLock = Mutex()
 private var cachedAt = 0L
 private var cachedReleases: List<GithubRelease>? = null
@@ -140,6 +153,14 @@ private fun isNewerRelease(release: GithubRelease): Boolean {
     val next = orderedVersion(release.tag, release.isNightly) ?: return false
     val current = orderedVersion(BuildConfig.VERSION_NAME) ?: return false
     return next > current
+}
+
+private fun assetCreatedAt(value: String): Long = try {
+    Instant.parse(value).toEpochMilli()
+} catch (_: DateTimeParseException) {
+    0L
+} catch (_: ArithmeticException) {
+    0L
 }
 
 private fun supportedBuild(): Boolean =
@@ -200,6 +221,8 @@ private suspend fun fetchReleases(): Result<List<GithubRelease>> = withContext(D
             connectTimeout = 10000
             readTimeout = 15000
             instanceFollowRedirects = false
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "Pippo-Android")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -239,7 +262,11 @@ private suspend fun fetchReleases(): Result<List<GithubRelease>> = withContext(D
                     if (!officialAssetUrl(asset.optString("browser_download_url")) ||
                         size !in 1L..MaxUpdateBytes || !digestPattern.matches(digest) ||
                         asset.optLong("id") <= 0L || asset.optString("state") != "uploaded") continue
-                    if (rank < bestRank) { best = asset; bestRank = rank }
+                    if (rank < bestRank || (rank == bestRank &&
+                            asset.optLong("id") > (best?.optLong("id") ?: 0L))) {
+                        best = asset
+                        bestRank = rank
+                    }
                 }
                 add(GithubRelease(
                     title = row.optString("name").ifBlank { tag },
@@ -254,6 +281,7 @@ private suspend fun fetchReleases(): Result<List<GithubRelease>> = withContext(D
                     isNightly = prerelease || orderedVersion(tag)?.stage != 2,
                     apkSha256 = best?.optString("digest")?.removePrefix("sha256:")?.lowercase(Locale.ROOT),
                     assetId = best?.optLong("id") ?: 0,
+                    assetCreatedAtMillis = best?.let { assetCreatedAt(it.optString("created_at")) } ?: 0L,
                 ))
             }
         }
@@ -267,13 +295,29 @@ private suspend fun fetchReleases(): Result<List<GithubRelease>> = withContext(D
     }
 }
 
-suspend fun getLatestRelease(channel: UpdateChannel, force: Boolean = false): Result<GithubRelease?> =
+private data class ReleaseChoices(
+    val latest: GithubRelease?,
+    val upgrade: GithubRelease?,
+    val replacement: GithubRelease?,
+)
+
+private suspend fun releaseChoices(channel: UpdateChannel, force: Boolean): Result<ReleaseChoices> =
     getReleases(force).map { releases ->
         val eligible = releases.filter { channel == UpdateChannel.Nightly || !it.isNightly }
-        val newest = eligible.maxByOrNull { orderedVersion(it.tag, it.isNightly)!! }
-        eligible.filter { it.apkUrl != null && isNewerRelease(it) }
-            .maxByOrNull { orderedVersion(it.tag, it.isNightly)!! } ?: newest
+        val order = compareBy<GithubRelease> { orderedVersion(it.tag, it.isNightly)!! }
+            .thenBy { it.apkUrl != null }
+            .thenBy { it.assetCreatedAtMillis }
+            .thenBy { it.assetId }
+        val upgrade = eligible.filter { it.apkUrl != null && isNewerRelease(it) }.maxWithOrNull(order)
+        // A newer tag with no APK for this device must not hide a hotfix for its current version.
+        val replacement = if (upgrade == null) eligible.filter {
+            it.apkUrl != null && it.apkName?.let(::assetRank) == 0 && it.isReplacement
+        }.maxWithOrNull(order) else null
+        ReleaseChoices(eligible.maxWithOrNull(order), upgrade, replacement)
     }
+
+suspend fun getLatestRelease(channel: UpdateChannel, force: Boolean = false): Result<GithubRelease?> =
+    releaseChoices(channel, force).map { it.upgrade ?: it.latest }
 
 @Suppress("UNUSED_PARAMETER")
 suspend fun getPreviousRelease(channel: UpdateChannel, force: Boolean = false): Result<GithubRelease?> =
@@ -294,10 +338,18 @@ suspend fun refreshAppUpdate(context: Context, force: Boolean = false): UpdateSt
             (!force || checkedAt >= requestedAt) && sharedUpdateState.value !is UpdateState.Failed) {
             return@withLock sharedUpdateState.value
         }
-        val result = getLatestRelease(channel, force).fold(
-            onSuccess = { release ->
-                if (release != null && isNewerRelease(release)) UpdateState.Available(release)
-                else UpdateState.UpToDate
+        val result = releaseChoices(channel, force).fold(
+            onSuccess = { choices ->
+                try {
+                    val release = choices.upgrade
+                        ?: choices.replacement?.takeIf { isApplicableUpdate(context, it) }
+                        ?: choices.latest?.takeIf(::isNewerRelease)
+                    if (release == null) UpdateState.UpToDate else UpdateState.Available(release)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    UpdateState.Failed(error.message ?: "Could not compare installed APK")
+                }
             },
             onFailure = { UpdateState.Failed(it.message ?: "Couldn't reach GitHub") },
         )
@@ -332,6 +384,45 @@ private suspend fun digestOf(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
 }
 
+// Android replaces the immutable base APK on installation. Cache only the installed digest,
+// never the digest of a download or an installer handoff (which the user can cancel).
+@Suppress("DEPRECATION")
+private suspend fun differsFromInstalled(context: Context, release: GithubRelease): Boolean =
+    withContext(Dispatchers.IO) {
+        installedDigestLock.withLock {
+            val installed = context.packageManager.getPackageInfo(context.packageName, 0)
+            val app = context.applicationInfo
+            if (!app.splitSourceDirs.isNullOrEmpty()) return@withLock false
+            val file = File(app.sourceDir)
+            val size = file.length()
+            if (!file.isFile || size <= 0L) throw IOException("Installed APK is unavailable")
+            if (size != release.apkSizeBytes) return@withLock true
+
+            val stamp = "${file.path}:${installed.lastUpdateTime}:${file.lastModified()}:$size"
+            val prefs = context.getSharedPreferences("pippo_installed_apk", Context.MODE_PRIVATE)
+            val cached = prefs.getString("sha256", null)?.takeIf {
+                prefs.getString("stamp", null) == stamp && digestPattern.matches(it)
+            }
+            val digest = cached ?: digestOf(file).also {
+                prefs.edit().putString("stamp", stamp).putString("sha256", it).apply()
+            }
+            digest != release.apkSha256
+        }
+    }
+
+private suspend fun isApplicableUpdate(context: Context, release: GithubRelease): Boolean {
+    if (isNewerRelease(release)) return true
+    // A different ABI (including the universal fallback) naturally has different bytes.
+    // Compare only the exact build. A local build may also be ahead of the published asset.
+    if (!release.isReplacement || !supportedBuild() || release.apkUrl == null ||
+        release.assetId <= 0 || release.apkName?.let(::assetRank) != 0 ||
+        release.apkSizeBytes !in 1L..MaxUpdateBytes ||
+        release.apkSha256?.let { digestPattern.matches(it) } != true ||
+        release.assetCreatedAtMillis <= 0L || release.assetCreatedAtMillis < BuildConfig.BUILD_TIME_MILLIS
+    ) return false
+    return differsFromInstalled(context, release)
+}
+
 // Presence check only; full verification runs on IO before install.
 fun isDownloaded(context: Context, release: GithubRelease): Boolean {
     val file = apkFileFor(context, release)
@@ -356,15 +447,28 @@ private suspend fun verifyApk(context: Context, release: GithubRelease, file: Fi
     require(release.apkSha256 != null && digestOf(file) == release.apkSha256) { "APK checksum mismatch" }
     val pm = context.packageManager
     val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-    val archive = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: throw IOException("Invalid APK")
+    val archive = pm.getPackageArchiveInfo(file.absolutePath, flags or PackageManager.GET_META_DATA)
+        ?: throw IOException("Invalid APK")
     val installed = pm.getPackageInfo(context.packageName, flags)
     require(archive.packageName == context.packageName) { "Update belongs to another app" }
     val actualVersion = archive.versionName ?: throw IOException("APK version missing")
-    require(orderedVersion(actualVersion) == orderedVersion(release.version) &&
-        isNewerVersionName(actualVersion, installed.versionName.orEmpty())) { "APK version does not match a newer release" }
+    val candidate = orderedVersion(actualVersion) ?: throw IOException("Invalid APK version")
+    val current = orderedVersion(installed.versionName.orEmpty()) ?: throw IOException("Invalid installed version")
+    require(candidate == orderedVersion(release.version) && candidate >= current) { "APK version does not match an eligible update" }
     require(versionCodeOf(archive) >= versionCodeOf(installed)) { "Android version code would downgrade the app" }
     val signer = signingCertificates(installed)
     require(signer.isNotEmpty() && signer == signingCertificates(archive)) { "APK signing certificate does not match the installed app" }
+    if (candidate == current) {
+        require(release.isReplacement && isApplicableUpdate(context, release)) { "APK is not a replacement build" }
+        // An old, correctly signed APK can be uploaded today. Compare the source timestamps
+        // inside the signed packages as well as the public upload time and version code.
+        val sourceTime = archive.applicationInfo?.metaData
+            ?.getString("com.bhavishyadalal.pippo.UPDATE_SOURCE")
+            ?.takeIf { it.startsWith("git-") }?.removePrefix("git-")?.toLongOrNull()
+        require(sourceTime != null && sourceTime > 0L && sourceTime >= BuildConfig.BUILD_TIME_MILLIS) {
+            "This APK has an older or unknown source revision"
+        }
+    }
 }
 
 private fun openAssetConnection(url: String): HttpURLConnection {
@@ -376,6 +480,8 @@ private fun openAssetConnection(url: String): HttpURLConnection {
             connectTimeout = 15000
             readTimeout = 20000
             instanceFollowRedirects = false
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("User-Agent", "Pippo-Android")
             setRequestProperty("Accept-Encoding", "identity")
         }
@@ -400,7 +506,7 @@ suspend fun downloadApk(context: Context, release: GithubRelease, onProgress: (F
             var temp: File? = null
             var connection: HttpURLConnection? = null
             try {
-                require(supportedBuild() && isNewerRelease(release)) { "No compatible newer update" }
+                require(supportedBuild() && isApplicableUpdate(context, release)) { "No compatible update" }
                 val url = release.apkUrl ?: throw IOException("No compatible verified APK in this release")
                 require(release.apkSizeBytes in 1L..MaxUpdateBytes &&
                     release.apkSha256?.let { digestPattern.matches(it) } == true &&
