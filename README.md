@@ -30,7 +30,7 @@ Pippo is a customizable music and audio player for Android phones, tablets and A
 ## Get Pippo
 
 - **Android 7.0 and up** on phones and tablets. Pippo also has an Android TV interface.
-- **Stable APK:** [Pippo v0.1.9](https://github.com/Bhavishyadalal/Pippo/releases/tag/v0.1.9) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v0.1.9/Pippo-arm64-gms-release.apk) (41.00 MB; APK updated December 4, 2026, 18:47 UTC).
+- **Stable APK:** [Pippo v2.0.0](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0) · [Download ARM64 GMS](https://github.com/Bhavishyadalal/Pippo/releases/download/v2.0.0/Pippo-arm64-gms-release.apk) (41.02 MB; published December 14, 2026).
 - **Official download information:** [Website download page](https://pippo-listening.vercel.app/download.html) synchronizes release metadata and the SHA-256 checksum from GitHub.
 - **0.1.9 source** is on [main](https://github.com/Bhavishyadalal/Pippo/tree/main) and [stable-0.1.9](https://github.com/Bhavishyadalal/Pippo/tree/stable-0.1.9). The development branch displays `0.1.9-beta`. [Beta source](https://github.com/Bhavishyadalal/Pippo/tree/beta-0.1.9)
 - **Build from source** with JDK 21 and Android Studio, or use the repository's manual GitHub Actions workflows. [Build and signing guide](docs/OPTIMIZED-APK.md)
@@ -45,6 +45,15 @@ Android may request a Google Play Protect scan when installing an unfamiliar APK
 - Release: the owner refreshed the v0.1.8 APK on December 3. GitHub asset metadata was verified; the new binary was not independently compiled, inspected or playback-tested by the documentation author.
 - Website: V4.1 is deployed on Vercel with updated release information and live checksum handling.
 - Modules: the three maintained gateways received separate security, configuration and reliability improvements. Deployments were reported successful by the owner; the Vercel module deployment was independently confirmed. See the [module guide](modules/README.md) for architecture and verification limits.
+
+## What changed in 2.0.0
+
+- SHA-256-aware updater and same-version replacement detection.
+- Improved playback cancellation, request ownership and session cleanup.
+- More reliable library synchronization and account switching.
+- Streaming CSV import and stronger authentication/session isolation.
+
+[Official v2.0.0 release notes](https://github.com/Bhavishyadalal/Pippo/releases/tag/v2.0.0).
 
 ## What changed in 0.1.9
 
